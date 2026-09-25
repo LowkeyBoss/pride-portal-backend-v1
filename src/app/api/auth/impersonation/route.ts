@@ -1,0 +1,70 @@
+import { eq } from "drizzle-orm";
+import { db } from "@/db";
+import { staffSessions } from "@/db/schema";
+import { ApiError, enumValue, json, readJson, str } from "@/lib/http";
+import { route } from "@/lib/route";
+import { assertMutationAllowed, publicStaff, requireActor, requirePermission } from "@/lib/auth";
+import { canActOn, isRank } from "@/lib/permissions";
+import { audit, getStaffOrThrow } from "@/lib/services";
+
+export { OPTIONS } from "@/lib/route";
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+export const POST = route(async (req: Request) => {
+  const actor = await requireActor(req);
+  assertMutationAllowed(req, actor);
+  if (actor.impersonating) throw new ApiError("conflict", "Impersonation cannot be nested.");
+  requirePermission(actor, "use:impersonation");
+
+  const body = await readJson(req);
+  const targetId = str(body, "staffId", { required: true })!;
+  const mode = enumValue(body, "mode", ["read_only", "master"] as const) ?? "read_only";
+  if (mode === "master") requirePermission(actor, "use:master_impersonation");
+
+  const target = await getStaffOrThrow(targetId);
+  if (target.id === actor.realAccount.id) throw new ApiError("bad_request", "Cannot impersonate yourself.");
+  const targetRank = isRank(target.rank) ? target.rank : "junior_mod";
+  if (!canActOn(actor.rank, targetRank)) {
+    throw new ApiError("forbidden", "Impersonation targets must be strictly lower rank.");
+  }
+
+  await db
+    .update(staffSessions)
+    .set({ impersonatingId: target.id, impersonationMode: mode, impersonationStartedAt: new Date() })
+    .where(eq(staffSessions.id, actor.sessionId));
+
+  await audit({
+    req,
+    actor,
+    action: "auth.impersonation_started",
+    severity: "critical",
+    entityType: "staff",
+    entityId: target.id,
+    metadata: { mode },
+  });
+
+  return json(req, { ok: true, mode, user: publicStaff(target) });
+});
+
+export const DELETE = route(async (req: Request) => {
+  const actor = await requireActor(req);
+  // Ending impersonation is always allowed, even in read-only mode.
+  assertMutationAllowed(req, null);
+  if (!actor.impersonating) throw new ApiError("conflict", "Not currently impersonating.");
+
+  await db
+    .update(staffSessions)
+    .set({ impersonatingId: null, impersonationMode: null, impersonationStartedAt: null })
+    .where(eq(staffSessions.id, actor.sessionId));
+
+  await audit({
+    req,
+    actor,
+    action: "auth.impersonation_stopped",
+    severity: "critical",
+    entityType: "staff",
+    entityId: actor.account.id,
+  });
+  return json(req, { ok: true });
+});
