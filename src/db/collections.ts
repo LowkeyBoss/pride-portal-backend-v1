@@ -115,12 +115,19 @@ export interface LoginEventFields {
 export type LoginEventDoc = Doc<LoginEventFields>;
 export type LoginEvent = Api<LoginEventFields>;
 
-export interface RateLimitHitFields {
+/**
+ * Fixed-window rate-limit counter. `_id` is `<bucket>::<windowStartMs>`, so a
+ * single atomic $inc claims a request's rank within the window. Legacy
+ * hit-log documents (one per request, pre-burst-fix) share the collection and
+ * expire away via the existing TTL index.
+ */
+export interface RateLimitBucketFields {
   bucket: string;
-  createdAt: Date;
+  windowStart: Date;
+  count: number;
   expiresAt: Date;
 }
-export type RateLimitHitDoc = Doc<RateLimitHitFields>;
+export type RateLimitBucketDoc = Doc<RateLimitBucketFields>;
 
 export interface PermissionOverrideFields {
   scope: string; // rank | user

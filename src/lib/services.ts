@@ -1,12 +1,10 @@
 import {
   collection,
-  countDocs,
-  deleteManyDocs,
   findById,
   findMany,
   insertDoc,
   type AuditLogDoc,
-  type RateLimitHitDoc,
+  type RateLimitBucketDoc,
   type StaffAccount,
   type StaffAccountDoc,
   type StaffActivityDoc,
@@ -84,37 +82,50 @@ export async function recordActivity(params: {
 
 /**
  * Cross-execution rate limiter backed by MongoDB (works across serverless
- * invocations, unlike an in-memory map). Hits expire automatically via a TTL
- * index; counting is approximate under heavy concurrency, which is acceptable
- * for abuse throttling.
+ * invocations, unlike an in-memory map).
+ *
+ * Fixed-window counter: one document per (bucket, window), incremented with a
+ * single atomic findOneAndUpdate. The increment result IS the request's rank,
+ * so at most `max` requests per window are ever allowed — a count-then-insert
+ * check, by contrast, lets a concurrent burst (the norm on serverless, where
+ * N instances race the same bucket) all observe `count < max` before any
+ * insert lands and slip through together. The counter document is created
+ * with a TTL `expiresAt`, so buckets clean themselves up.
+ *
+ * Trade-off: fixed windows permit up to 2× max across a window boundary.
+ * That is standard for abuse throttling and vastly preferable to a sliding
+ * log that fails open under burst.
  */
 export async function rateLimit(
   bucket: string,
   max: number,
   windowMs: number,
 ): Promise<{ allowed: boolean; remaining: number; retryAfterSeconds: number }> {
-  const now = new Date();
-  const since = new Date(now.getTime() - windowMs);
-  // Opportunistic cleanup of expired buckets (TTL index is the backstop).
-  await deleteManyDocs<RateLimitHitDoc>("rateLimitHits", { bucket, createdAt: { $lt: since } });
-  const count = await countDocs<RateLimitHitDoc>("rateLimitHits", {
-    bucket,
-    createdAt: { $gte: since },
-  });
-  if (count >= max) {
+  const nowMs = Date.now();
+  const windowStartMs = nowMs - (nowMs % windowMs);
+  const windowEndMs = windowStartMs + windowMs;
+  const col = await collection<RateLimitBucketDoc>("rateLimitHits");
+  const doc = await col.findOneAndUpdate(
+    { _id: `${bucket}::${windowStartMs}` },
+    {
+      $inc: { count: 1 },
+      $setOnInsert: {
+        bucket,
+        windowStart: new Date(windowStartMs),
+        expiresAt: new Date(windowEndMs),
+      },
+    },
+    { upsert: true, returnDocument: "after" },
+  );
+  const count = doc?.count ?? 1;
+  if (count > max) {
     return {
       allowed: false,
       remaining: 0,
-      retryAfterSeconds: Math.ceil(windowMs / 1000),
+      retryAfterSeconds: Math.max(1, Math.ceil((windowEndMs - nowMs) / 1000)),
     };
   }
-  await insertDoc<RateLimitHitDoc>("rateLimitHits", {
-    _id: newId("rl"),
-    bucket,
-    createdAt: now,
-    expiresAt: new Date(now.getTime() + windowMs),
-  });
-  return { allowed: true, remaining: max - count - 1, retryAfterSeconds: 0 };
+  return { allowed: true, remaining: max - count, retryAfterSeconds: 0 };
 }
 
 export async function enforceRateLimit(bucket: string, max: number, windowMs: number) {

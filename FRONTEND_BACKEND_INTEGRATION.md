@@ -154,7 +154,11 @@ CSRF header.
 ### Logout — `POST /api/auth/logout`
 
 Revokes the session server-side and clears cookies. Always call on logout click
-(best-effort is fine if offline — also drop local tokens).
+(best-effort is fine if offline — also drop local tokens). No CSRF header is
+required (a stale CSRF cookie must never trap a user in a session); instead,
+requests carrying an `Origin` that is not in `CORS_ORIGINS` are rejected with
+403 — always call it from your configured frontend origin, which the browser
+sends automatically.
 
 ### Passwords
 
@@ -292,7 +296,7 @@ user; otherwise the required permission. Every mutation needs the CSRF header
 | ------ | ---- | ---- | ----- |
 | GET | `/documents?slug&category&includeBody` | `view:documents` | `slug` → single doc (or `404`); otherwise `{ items }` (bodies omitted unless `includeBody`). Drafts hidden without `view:documents_drafts` (except own/authored). |
 | POST | `/documents` | `create:documents` | `{ slug, title, summary?, body?, category?, orderIndex? }` → `201` draft + revision v1 |
-| PATCH | `/documents` | author/collaborator/`manage:documents`; `publish:documents` to publish | `{ id, expectedVersion?, title?, summary?, body?, status?: "draft"|"published", note? }`. `409` on stale version. Write + revision are atomic. |
+| PATCH | `/documents` | author/collaborator/`manage:documents`; `publish:documents` to publish | `{ id, expectedVersion?, title?, summary?, body?, status?: "draft"|"published", note? }`. `409` on stale version — pass the version you loaded; on conflict, refetch and retry. The version guard is enforced atomically at write time, so concurrent editors can never silently overwrite each other. |
 | DELETE | `/documents?id=` | `delete:documents` | archive |
 | GET | `/documents/revisions?documentId=` | `view:document_revisions` | newest-first |
 | POST | `/documents/revisions` | `restore:document_revisions` + edit rights | `{ documentId, version }` → restores as new version (`201`) |

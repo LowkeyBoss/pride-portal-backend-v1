@@ -7,6 +7,7 @@ import {
   csrfCookie,
   sessionCookie,
   publicStaff,
+  equalizeLoginTiming,
   verifyPassword,
 } from "@/lib/auth";
 import { audit, enforceRateLimit, staffByUsername } from "@/lib/services";
@@ -47,6 +48,10 @@ export const POST = route(async (req: Request) => {
   const account = await staffByUsername(identifier);
 
   if (!account || account.archivedAt) {
+    // Spend the same scrypt work a real password comparison would, so an
+    // unknown username is indistinguishable from a wrong password. Without
+    // this, response timing reveals which usernames exist (user enumeration).
+    await equalizeLoginTiming(password);
     await logAttempt({ identifier, success: false, reason: "unknown_account", req });
     throw new ApiError("unauthorized", "Invalid username or password.");
   }

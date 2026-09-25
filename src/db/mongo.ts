@@ -335,6 +335,29 @@ export async function updateOneGet<T extends { _id: string }>(
   return doc ? api(doc as unknown as T) : null;
 }
 
+/**
+ * Atomically update the first document matching `filter` and return the
+ * UPDATED document in a single round trip (`findOneAndUpdate`). Null when
+ * nothing matched. Use this with a version predicate for optimistic
+ * concurrency: unlike update-then-read helpers, the match cannot be
+ * invalidated by a concurrent writer between the update and the read, so it
+ * stays correct even outside multi-document transactions.
+ */
+export async function findOneAndUpdateGet<T extends { _id: string }>(
+  name: CollectionName,
+  filter: Filter<T>,
+  set: Record<string, unknown>,
+  session?: ClientSession,
+): Promise<Api<Omit<T, "_id">> | null> {
+  const col = await collection(name);
+  const doc = await col.findOneAndUpdate(
+    filter as Filter<Document>,
+    { $set: set } as UpdateFilter<Document>,
+    { returnDocument: "after", ...(session ? { session } : {}) },
+  );
+  return doc ? api(doc as unknown as T) : null;
+}
+
 export async function updateManyDocs<T extends { _id: string }>(
   name: CollectionName,
   filter: Filter<T>,

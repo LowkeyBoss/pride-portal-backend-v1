@@ -48,6 +48,12 @@ describe("credentialed CORS", () => {
     setEnv({ NODE_ENV: "production", FRONTEND_ORIGIN: "https://legacy.example" });
     expect(isAllowedOrigin("https://legacy.example")).toBe(true);
   });
+
+  it("never trusts the `null` origin, even when literally configured", () => {
+    setEnv({ CORS_ORIGINS: "https://www.pridehaven.xyz, null", NODE_ENV: "production" });
+    expect(isAllowedOrigin("null")).toBe(false);
+    expect(corsHeaders(reqWithOrigin("null"))).toEqual({});
+  });
 });
 
 describe("public CORS", () => {
@@ -63,5 +69,10 @@ describe("public CORS", () => {
   it("stays closed by default", () => {
     setEnv({ CORS_ORIGINS: "https://www.pridehaven.xyz", NODE_ENV: "production" });
     expect(publicCorsHeaders(reqWithOrigin("https://other.example"))).toEqual({});
+  });
+
+  it("never reflects `null`, even in public-open mode", () => {
+    setEnv({ CORS_ORIGINS: "*", NODE_ENV: "production" });
+    expect(publicCorsHeaders(reqWithOrigin("null"))).toEqual({});
   });
 });

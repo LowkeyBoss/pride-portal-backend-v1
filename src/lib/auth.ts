@@ -40,6 +40,22 @@ export async function hashPassword(password: string): Promise<string> {
   return `scrypt$${salt}$${derived.toString("hex")}`;
 }
 
+/**
+ * Precomputed scrypt hash of a random, discarded password. Verifying against
+ * it costs exactly as much as verifying a real account's hash, so the login
+ * route can spend equal CPU time for unknown usernames — closing the
+ * response-timing side channel that would otherwise leak which usernames
+ * exist. It can never authenticate anyone: the plaintext was random, is
+ * unknown, and the comparison result is always discarded.
+ */
+const DUMMY_PASSWORD_HASH =
+  "scrypt$c59ba15b963a0150e05856c2c5e29346$32de1a171408f02652e0c72800f106b4d02713990cdc3c174a3adbb01dcadf59d371a3386ba2749a97f91c6ea7eb7182e579ad6c57a0e22888e4ec3604f791f5";
+
+/** Burn one scrypt verification to keep unknown-user logins timing-uniform. */
+export async function equalizeLoginTiming(password: string): Promise<void> {
+  await verifyPassword(password, DUMMY_PASSWORD_HASH);
+}
+
 export async function verifyPassword(password: string, stored: string): Promise<boolean> {
   const parts = stored.split("$");
   if (parts.length !== 3 || parts[0] !== "scrypt") return false;
@@ -281,6 +297,21 @@ export function requirePermission(actor: Actor, permission: string): void {
   }
 }
 
+/**
+ * Reject cross-origin requests the deployment does not trust. Requests with no
+ * Origin header (server-to-server, curl, server-side fetches) pass; requests
+ * carrying one must match the configured allow-list or the API's own origin.
+ * Use this for state-changing endpoints that intentionally skip the CSRF
+ * token (e.g. logout, login): it preserves CSRF protection for browsers,
+ * which always attach Origin to cross-site POSTs.
+ */
+export function assertOriginAllowed(req: Request): void {
+  const origin = req.headers.get("origin");
+  if (origin && !isAllowedOrigin(origin) && !sameOrigin(req, origin)) {
+    throw new ApiError("forbidden", "Origin is not allowed.");
+  }
+}
+
 export function assertMutationAllowed(
   req: Request,
   actor: Actor | null,
@@ -289,10 +320,7 @@ export function assertMutationAllowed(
   const method = req.method.toUpperCase();
   if (method === "GET" || method === "HEAD" || method === "OPTIONS") return;
 
-  const origin = req.headers.get("origin");
-  if (origin && !isAllowedOrigin(origin) && !sameOrigin(req, origin)) {
-    throw new ApiError("forbidden", "Origin is not allowed.");
-  }
+  assertOriginAllowed(req);
 
   // Cookie-authenticated browsers must present the double-submit CSRF token.
   // Bearer-authenticated (non-browser) clients have no ambient credentials, so
