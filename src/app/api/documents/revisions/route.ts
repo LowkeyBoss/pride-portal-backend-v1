@@ -1,6 +1,14 @@
-import { desc, eq, and } from "drizzle-orm";
-import { db } from "@/db";
-import { documentRevisions, documents } from "@/db/schema";
+import {
+  findById,
+  findMany,
+  findOne,
+  insertDoc,
+  updateById,
+  withTransaction,
+  type DocumentDoc,
+  type DocumentRevisionDoc,
+} from "@/db";
+import type { ClientSession } from "mongodb";
 import { ApiError, intValue, json, newId, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, requireActor, requirePermission } from "@/lib/auth";
@@ -16,13 +24,13 @@ export const GET = route(async (req: Request) => {
   requirePermission(actor, "view:document_revisions");
   const documentId = new URL(req.url).searchParams.get("documentId");
   if (!documentId) throw new ApiError("bad_request", "`documentId` is required.");
-  const [doc] = await db.select().from(documents).where(eq(documents.id, documentId));
+  const doc = await findById<DocumentDoc>("documents", documentId);
   if (!doc || !(await canViewDocument(actor, doc))) throw new ApiError("not_found", "Document not found.");
-  const rows = await db
-    .select()
-    .from(documentRevisions)
-    .where(eq(documentRevisions.documentId, documentId))
-    .orderBy(desc(documentRevisions.version));
+  const rows = await findMany<DocumentRevisionDoc>(
+    "documentRevisions",
+    { documentId },
+    { sort: { version: -1 } },
+  );
   return json(req, { items: rows, nextCursor: null });
 });
 
@@ -36,40 +44,44 @@ export const POST = route(async (req: Request) => {
   const version = intValue(body, "version");
   if (version === undefined) throw new ApiError("bad_request", "`version` is required.");
 
-  const [doc] = await db.select().from(documents).where(eq(documents.id, documentId));
+  const doc = await findById<DocumentDoc>("documents", documentId);
   if (!doc) throw new ApiError("not_found", "Document not found.");
   if (!(await canEditDocument(actor, doc))) throw new ApiError("forbidden", "You cannot edit this document.");
 
-  const [target] = await db
-    .select()
-    .from(documentRevisions)
-    .where(and(eq(documentRevisions.documentId, documentId), eq(documentRevisions.version, version)));
+  const target = await findOne<DocumentRevisionDoc>("documentRevisions", { documentId, version });
   if (!target) throw new ApiError("not_found", "Revision not found.");
 
   const nextVersion = doc.version + 1;
-  const updated = await db.transaction(async (tx) => {
-    const [row] = await tx
-      .update(documents)
-      .set({
+  const updated = await withTransaction(async (session: ClientSession | undefined) => {
+    const row = await updateById(
+      "documents",
+      documentId,
+      {
         title: target.title,
         body: target.body,
         summary: target.summary,
         version: nextVersion,
         updatedAt: new Date(),
         updatedBy: actor.realAccount.id,
-      })
-      .where(eq(documents.id, documentId))
-      .returning();
-    await tx.insert(documentRevisions).values({
-      id: newId("rev"),
-      documentId,
-      version: nextVersion,
-      title: target.title,
-      body: target.body,
-      summary: target.summary,
-      note: `Restored from v${version}`,
-      createdBy: actor.realAccount.id,
-    });
+      },
+      session,
+    );
+    if (!row) throw new ApiError("not_found", "Document not found.");
+    await insertDoc<DocumentRevisionDoc>(
+      "documentRevisions",
+      {
+        _id: newId("rev"),
+        documentId,
+        version: nextVersion,
+        title: target.title,
+        body: target.body,
+        summary: target.summary,
+        note: `Restored from v${version}`,
+        createdAt: new Date(),
+        createdBy: actor.realAccount.id,
+      },
+      session,
+    );
     return row;
   });
 

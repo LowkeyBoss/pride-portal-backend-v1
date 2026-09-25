@@ -1,6 +1,4 @@
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
-import { db } from "@/db";
-import { requests } from "@/db/schema";
+import { findById, findMany, insertDoc, updateById, type StaffRequestDoc } from "@/db";
 import { ApiError, enumValue, json, newId, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, requireActor, requirePermission } from "@/lib/auth";
@@ -20,17 +18,15 @@ export const GET = route(async (req: Request) => {
   const status = url.searchParams.get("status");
   const canSeeAll = actor.permissions.has("view:requests_all");
 
-  const rows = await db
-    .select()
-    .from(requests)
-    .where(
-      and(
-        isNull(requests.archivedAt),
-        canSeeAll ? sql`true` : eq(requests.staffId, actor.account.id),
-        status ? eq(requests.status, status) : sql`true`,
-      ),
-    )
-    .orderBy(desc(requests.createdAt));
+  const rows = await findMany<StaffRequestDoc>(
+    "requests",
+    {
+      archivedAt: null,
+      ...(canSeeAll ? {} : { staffId: actor.account.id }),
+      ...(status ? { status } : {}),
+    },
+    { sort: { createdAt: -1 } },
+  );
   return json(req, { items: rows, nextCursor: null });
 });
 
@@ -39,18 +35,23 @@ export const POST = route(async (req: Request) => {
   assertMutationAllowed(req, actor);
   requirePermission(actor, "create:requests");
   const body = await readJson(req);
-  const [row] = await db
-    .insert(requests)
-    .values({
-      id: newId("req"),
-      staffId: actor.account.id,
-      type: enumValue(body, "type", TYPES) ?? "general",
-      title: str(body, "title", { required: true, max: 200 })!,
-      body: str(body, "body", { max: 5000 }) ?? "",
-      createdBy: actor.realAccount.id,
-      updatedBy: actor.realAccount.id,
-    })
-    .returning();
+  const now = new Date();
+  const row = await insertDoc<StaffRequestDoc>("requests", {
+    _id: newId("req"),
+    staffId: actor.account.id,
+    type: enumValue(body, "type", TYPES) ?? "general",
+    title: str(body, "title", { required: true, max: 200 })!,
+    body: str(body, "body", { max: 5000 }) ?? "",
+    status: "open",
+    resolutionNote: null,
+    resolvedBy: null,
+    resolvedAt: null,
+    archivedAt: null,
+    createdAt: now,
+    updatedAt: now,
+    createdBy: actor.realAccount.id,
+    updatedBy: actor.realAccount.id,
+  });
   await recordActivity({
     staffId: actor.account.id,
     kind: "request",
@@ -68,8 +69,9 @@ export const PATCH = route(async (req: Request) => {
   const id = str(body, "id", { required: true })!;
   const status = enumValue(body, "status", STATUSES);
   const note = str(body, "resolutionNote", { max: 2000 });
+  const title = str(body, "title", { max: 200 });
 
-  const [existing] = await db.select().from(requests).where(eq(requests.id, id));
+  const existing = await findById<StaffRequestDoc>("requests", id);
   if (!existing || existing.archivedAt) throw new ApiError("not_found", "Request not found.");
   const own = existing.staffId === actor.account.id;
 
@@ -83,18 +85,15 @@ export const PATCH = route(async (req: Request) => {
   }
 
   const resolving = status && ["approved", "denied"].includes(status);
-  const [row] = await db
-    .update(requests)
-    .set({
-      ...(status ? { status } : {}),
-      ...(note !== undefined ? { resolutionNote: note } : {}),
-      ...(resolving ? { resolvedBy: actor.realAccount.id, resolvedAt: new Date() } : {}),
-      ...(str(body, "title", { max: 200 }) && own ? { title: str(body, "title")! } : {}),
-      updatedAt: new Date(),
-      updatedBy: actor.realAccount.id,
-    })
-    .where(eq(requests.id, id))
-    .returning();
+  const row = await updateById("requests", id, {
+    ...(status ? { status } : {}),
+    ...(note !== undefined ? { resolutionNote: note } : {}),
+    ...(resolving ? { resolvedBy: actor.realAccount.id, resolvedAt: new Date() } : {}),
+    ...(title && own ? { title } : {}),
+    updatedAt: new Date(),
+    updatedBy: actor.realAccount.id,
+  });
+  if (!row) throw new ApiError("not_found", "Request not found.");
   await audit({ req, actor, action: "requests.updated", severity: "moderate", entityId: id, metadata: { status } });
   return json(req, row);
 });

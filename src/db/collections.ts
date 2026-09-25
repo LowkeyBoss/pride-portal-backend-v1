@@ -1,0 +1,547 @@
+/**
+ * MongoDB collection typings for the Pride Haven Staff Portal backend.
+ *
+ * Conventions:
+ * - `_id` is a human-readable string id (`staff_<hex>`, `sess_<hex>`, ...).
+ *   This preserves the API contract: every resource keeps a stable string `id`.
+ * - Field names are camelCase and intentionally mirror the previous data model
+ *   so business logic and API responses are unchanged.
+ * - Join/edge documents use a composite `_id` (`<a>::<b>`) which enforces the
+ *   same uniqueness the relational composite keys provided.
+ */
+
+export type CollectionName =
+  | "staffAccounts"
+  | "staffSessions"
+  | "loginEvents"
+  | "rateLimitHits"
+  | "permissionOverrides"
+  | "auditLogs"
+  | "staffActivity"
+  | "staffRecords"
+  | "staffHistory"
+  | "evaluationTemplates"
+  | "evaluations"
+  | "evaluationSchedules"
+  | "trainingModules"
+  | "trainingAssignments"
+  | "documents"
+  | "documentRevisions"
+  | "documentCollaborators"
+  | "documentBookmarks"
+  | "teams"
+  | "teamMembers"
+  | "teamBulletins"
+  | "commendations"
+  | "announcements"
+  | "announcementReads"
+  | "requests"
+  | "suggestions"
+  | "suggestionVotes"
+  | "calendarEvents"
+  | "notifications"
+  | "changelogs"
+  | "applications"
+  | "applicationSubmissions"
+  | "profileLinks"
+  | "backgrounds";
+
+/** Stored shape (has `_id`). */
+export type Doc<T> = T & { _id: string };
+/** API shape returned to clients (has `id`, never `_id`). */
+export type Api<T> = T & { id: string };
+
+export interface StaffAccountFields {
+  staffCode: string;
+  username: string;
+  email: string | null;
+  displayName: string;
+  passwordHash: string;
+  rank: string;
+  status: string; // active | suspended | terminated | disabled
+  standing: string; // good | monitoring | probation | final
+  standingReason: string | null;
+  statusSince: Date;
+  mustChangePassword: boolean;
+  tokenVersion: number;
+  discordId: string | null;
+  discordUsername: string | null;
+  avatarUrl: string | null;
+  bannerUrl: string | null;
+  birthday: string | null; // MM-DD
+  timezone: string | null;
+  pronouns: string | null;
+  bio: string | null;
+  joinedAt: Date;
+  lastActiveAt: Date | null;
+  settings: Record<string, unknown>;
+  archivedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+  createdBy: string | null;
+  updatedBy: string | null;
+}
+export type StaffAccountDoc = Doc<StaffAccountFields>;
+export type StaffAccount = Api<StaffAccountFields>;
+
+export interface StaffSessionFields {
+  staffId: string;
+  tokenVersion: number;
+  userAgent: string | null;
+  ip: string | null;
+  label: string | null;
+  trusted: boolean;
+  createdAt: Date;
+  lastSeenAt: Date;
+  absoluteExpiresAt: Date;
+  revokedAt: Date | null;
+  impersonatingId: string | null;
+  impersonationMode: string | null; // read_only | master
+  impersonationStartedAt: Date | null;
+}
+export type StaffSessionDoc = Doc<StaffSessionFields>;
+export type StaffSession = Api<StaffSessionFields>;
+
+export interface LoginEventFields {
+  staffId: string | null;
+  identifier: string;
+  success: boolean;
+  reason: string | null;
+  ip: string | null;
+  userAgent: string | null;
+  method: string;
+  createdAt: Date;
+}
+export type LoginEventDoc = Doc<LoginEventFields>;
+export type LoginEvent = Api<LoginEventFields>;
+
+export interface RateLimitHitFields {
+  bucket: string;
+  createdAt: Date;
+  expiresAt: Date;
+}
+export type RateLimitHitDoc = Doc<RateLimitHitFields>;
+
+export interface PermissionOverrideFields {
+  scope: string; // rank | user
+  subject: string; // rank name or staff id
+  permission: string;
+  effect: string; // allow | deny
+  createdAt: Date;
+  createdBy: string | null;
+}
+export type PermissionOverrideDoc = Doc<PermissionOverrideFields>;
+export type PermissionOverride = Api<PermissionOverrideFields>;
+
+export interface AuditLogFields {
+  actorId: string | null;
+  impersonatedId: string | null;
+  action: string;
+  entityType: string | null;
+  entityId: string | null;
+  severity: string;
+  metadata: Record<string, unknown>;
+  ip: string | null;
+  createdAt: Date;
+}
+export type AuditLogDoc = Doc<AuditLogFields>;
+export type AuditLog = Api<AuditLogFields>;
+
+export interface StaffActivityFields {
+  staffId: string;
+  kind: string;
+  message: string;
+  href: string | null;
+  visibility: string; // staff | private
+  actorId: string | null;
+  createdAt: Date;
+}
+export type StaffActivityDoc = Doc<StaffActivityFields>;
+export type StaffActivity = Api<StaffActivityFields>;
+
+export interface StaffRecordFields {
+  staffId: string;
+  type: string;
+  visibility: string; // private | staff
+  severity: string;
+  title: string;
+  body: string;
+  linkedRecordId: string | null;
+  archivedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+  createdBy: string | null;
+  updatedBy: string | null;
+}
+export type StaffRecordDoc = Doc<StaffRecordFields>;
+export type StaffRecord = Api<StaffRecordFields>;
+
+export interface StaffHistoryFields {
+  staffId: string;
+  kind: string;
+  fromValue: string | null;
+  toValue: string | null;
+  reason: string | null;
+  occurredAt: Date;
+  archivedAt: Date | null;
+  createdAt: Date;
+  createdBy: string | null;
+  updatedBy: string | null;
+}
+export type StaffHistoryDoc = Doc<StaffHistoryFields>;
+export type StaffHistory = Api<StaffHistoryFields>;
+
+export interface EvaluationTemplateFields {
+  name: string;
+  description: string;
+  criteria: { key: string; label: string; weight: number }[];
+  archivedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+export type EvaluationTemplateDoc = Doc<EvaluationTemplateFields>;
+export type EvaluationTemplate = Api<EvaluationTemplateFields>;
+
+export interface EvaluationFields {
+  staffId: string;
+  templateId: string | null;
+  period: string | null;
+  status: string; // draft | completed
+  score: number | null;
+  scores: Record<string, number>;
+  summary: string;
+  completedAt: Date | null;
+  archivedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+  createdBy: string | null;
+  updatedBy: string | null;
+}
+export type EvaluationDoc = Doc<EvaluationFields>;
+export type Evaluation = Api<EvaluationFields>;
+
+export interface EvaluationScheduleFields {
+  staffId: string;
+  cadenceDays: number;
+  nextDueAt: Date;
+  lastCompletedAt: Date | null;
+  assigneeId: string | null;
+  archivedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+  createdBy: string | null;
+  updatedBy: string | null;
+}
+export type EvaluationScheduleDoc = Doc<EvaluationScheduleFields>;
+export type EvaluationSchedule = Api<EvaluationScheduleFields>;
+
+export interface TrainingModuleFields {
+  slug: string;
+  title: string;
+  summary: string;
+  body: string;
+  category: string;
+  required: boolean;
+  minutes: number;
+  orderIndex: number;
+  archivedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+  createdBy: string | null;
+  updatedBy: string | null;
+}
+export type TrainingModuleDoc = Doc<TrainingModuleFields>;
+export type TrainingModule = Api<TrainingModuleFields>;
+
+export interface TrainingAssignmentFields {
+  staffId: string;
+  moduleId: string;
+  status: string; // assigned | in_progress | completed
+  dueAt: Date | null;
+  completedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+  createdBy: string | null;
+  updatedBy: string | null;
+}
+export type TrainingAssignmentDoc = Doc<TrainingAssignmentFields>;
+export type TrainingAssignment = Api<TrainingAssignmentFields>;
+
+export interface DocumentFields {
+  slug: string;
+  aliases: string[];
+  title: string;
+  summary: string;
+  body: string;
+  category: string;
+  status: string; // draft | published
+  version: number;
+  orderIndex: number;
+  authorId: string | null;
+  publishedAt: Date | null;
+  archivedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+  createdBy: string | null;
+  updatedBy: string | null;
+}
+export type DocumentDoc = Doc<DocumentFields>;
+export type PortalDocument = Api<DocumentFields>;
+
+export interface DocumentRevisionFields {
+  documentId: string;
+  version: number;
+  title: string;
+  body: string;
+  summary: string;
+  note: string | null;
+  createdAt: Date;
+  createdBy: string | null;
+}
+export type DocumentRevisionDoc = Doc<DocumentRevisionFields>;
+export type DocumentRevision = Api<DocumentRevisionFields>;
+
+export interface DocumentCollaboratorFields {
+  documentId: string;
+  staffId: string;
+  role: string; // editor | viewer
+  createdAt: Date;
+  createdBy: string | null;
+}
+export type DocumentCollaboratorDoc = Doc<DocumentCollaboratorFields>;
+export type DocumentCollaborator = Api<DocumentCollaboratorFields>;
+
+export interface DocumentBookmarkFields {
+  documentId: string;
+  staffId: string;
+  createdAt: Date;
+}
+export type DocumentBookmarkDoc = Doc<DocumentBookmarkFields>;
+export type DocumentBookmark = Api<DocumentBookmarkFields>;
+
+export interface TeamFields {
+  slug: string;
+  name: string;
+  description: string;
+  color: string | null;
+  leadId: string | null;
+  archivedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+  createdBy: string | null;
+  updatedBy: string | null;
+}
+export type TeamDoc = Doc<TeamFields>;
+export type Team = Api<TeamFields>;
+
+export interface TeamMemberFields {
+  teamId: string;
+  staffId: string;
+  role: string;
+  createdAt: Date;
+  createdBy: string | null;
+}
+export type TeamMemberDoc = Doc<TeamMemberFields>;
+export type TeamMember = Api<TeamMemberFields>;
+
+export interface TeamBulletinFields {
+  teamId: string;
+  title: string;
+  body: string;
+  pinned: boolean;
+  archivedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+  createdBy: string | null;
+  updatedBy: string | null;
+}
+export type TeamBulletinDoc = Doc<TeamBulletinFields>;
+export type TeamBulletin = Api<TeamBulletinFields>;
+
+export interface CommendationFields {
+  staffId: string;
+  teamId: string | null;
+  message: string;
+  archivedAt: Date | null;
+  createdAt: Date;
+  createdBy: string | null;
+}
+export type CommendationDoc = Doc<CommendationFields>;
+export type Commendation = Api<CommendationFields>;
+
+export interface AnnouncementFields {
+  title: string;
+  body: string;
+  status: string; // draft | published | archived
+  pinned: boolean;
+  audience: string;
+  publishedAt: Date | null;
+  archivedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+  createdBy: string | null;
+  updatedBy: string | null;
+}
+export type AnnouncementDoc = Doc<AnnouncementFields>;
+export type Announcement = Api<AnnouncementFields>;
+
+export interface AnnouncementReadFields {
+  announcementId: string;
+  staffId: string;
+  readAt: Date;
+}
+export type AnnouncementReadDoc = Doc<AnnouncementReadFields>;
+
+export interface StaffRequestFields {
+  staffId: string;
+  type: string;
+  title: string;
+  body: string;
+  status: string; // open | in_review | approved | denied | cancelled
+  resolutionNote: string | null;
+  resolvedBy: string | null;
+  resolvedAt: Date | null;
+  archivedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+  createdBy: string | null;
+  updatedBy: string | null;
+}
+export type StaffRequestDoc = Doc<StaffRequestFields>;
+export type StaffRequest = Api<StaffRequestFields>;
+
+export interface SuggestionFields {
+  staffId: string;
+  title: string;
+  body: string;
+  status: string; // open | planned | implemented | declined
+  statusNote: string | null;
+  archivedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+  createdBy: string | null;
+  updatedBy: string | null;
+}
+export type SuggestionDoc = Doc<SuggestionFields>;
+export type Suggestion = Api<SuggestionFields>;
+
+export interface SuggestionVoteFields {
+  suggestionId: string;
+  staffId: string;
+  value: number;
+  createdAt: Date;
+}
+export type SuggestionVoteDoc = Doc<SuggestionVoteFields>;
+
+export interface CalendarEventFields {
+  title: string;
+  description: string;
+  kind: string;
+  startsAt: Date;
+  endsAt: Date | null;
+  allDay: boolean;
+  location: string | null;
+  teamId: string | null;
+  archivedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+  createdBy: string | null;
+  updatedBy: string | null;
+}
+export type CalendarEventDoc = Doc<CalendarEventFields>;
+export type CalendarEvent = Api<CalendarEventFields>;
+
+export interface NotificationFields {
+  staffId: string;
+  kind: string;
+  title: string;
+  body: string;
+  href: string | null;
+  readAt: Date | null;
+  createdAt: Date;
+}
+export type NotificationDoc = Doc<NotificationFields>;
+export type Notification = Api<NotificationFields>;
+
+export interface ChangelogFields {
+  version: string;
+  title: string;
+  body: string;
+  entries: { type: string; text: string }[];
+  releasedAt: Date;
+  archivedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+  createdBy: string | null;
+  updatedBy: string | null;
+}
+export type ChangelogDoc = Doc<ChangelogFields>;
+export type Changelog = Api<ChangelogFields>;
+
+export interface ApplicationFieldDef {
+  key: string;
+  label: string;
+  type: string;
+  required?: boolean;
+}
+
+export interface ApplicationFields {
+  slug: string;
+  title: string;
+  description: string;
+  status: string; // open | closed
+  form: ApplicationFieldDef[];
+  privacy: Record<string, unknown>;
+  archivedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+  createdBy: string | null;
+  updatedBy: string | null;
+}
+export type ApplicationDoc = Doc<ApplicationFields>;
+export type Application = Api<ApplicationFields>;
+
+export interface ApplicationSubmissionFields {
+  applicationId: string;
+  staffId: string | null;
+  applicantName: string;
+  applicantContact: string | null;
+  answers: Record<string, string>;
+  formSnapshot: ApplicationFieldDef[];
+  status: string; // submitted | reviewing | accepted | denied
+  reviewNote: string | null;
+  reviewedBy: string | null;
+  reviewedAt: Date | null;
+  ip: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+export type ApplicationSubmissionDoc = Doc<ApplicationSubmissionFields>;
+export type ApplicationSubmission = Api<ApplicationSubmissionFields>;
+
+export interface ProfileLinkFields {
+  staffId: string;
+  label: string;
+  url: string;
+  orderIndex: number;
+  createdAt: Date;
+  updatedAt: Date;
+}
+export type ProfileLinkDoc = Doc<ProfileLinkFields>;
+export type ProfileLink = Api<ProfileLinkFields>;
+
+export interface BackgroundFields {
+  name: string;
+  url: string;
+  publicId: string | null;
+  kind: string; // background | avatar | banner | media
+  ownerId: string | null;
+  shared: boolean;
+  archivedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+  createdBy: string | null;
+  updatedBy: string | null;
+}
+export type BackgroundDoc = Doc<BackgroundFields>;
+export type Background = Api<BackgroundFields>;

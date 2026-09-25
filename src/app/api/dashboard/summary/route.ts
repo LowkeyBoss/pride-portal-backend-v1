@@ -1,14 +1,13 @@
-import { and, asc, desc, eq, gte, isNull, sql } from "drizzle-orm";
-import { db } from "@/db";
 import {
-  announcements,
-  calendarEvents,
-  evaluations,
-  staffAccounts,
-  staffActivity,
-  trainingAssignments,
-  trainingModules,
-} from "@/db/schema";
+  collection,
+  findMany,
+  type AnnouncementDoc,
+  type CalendarEventDoc,
+  type StaffAccountDoc,
+  type StaffActivityDoc,
+  type TrainingAssignmentDoc,
+  type TrainingModuleDoc,
+} from "@/db";
 import { json } from "@/lib/http";
 import { route } from "@/lib/route";
 import { publicStaff, requireActor, requirePermission, type Actor } from "@/lib/auth";
@@ -53,10 +52,7 @@ export const GET = route(async (req: Request) => {
   const [staffPanel, evaluationsPanel, trainingPanel, calendarPanel, announcementsPanel, activityPanel] =
     await Promise.all([
       panel("staff", async () => {
-        const rows = await db
-          .select()
-          .from(staffAccounts)
-          .where(isNull(staffAccounts.archivedAt));
+        const rows = await findMany<StaffAccountDoc>("staffAccounts", { archivedAt: null });
         const byRank: Record<string, number> = {};
         const byStanding: Record<string, number> = {};
         for (const r of rows) {
@@ -70,61 +66,63 @@ export const GET = route(async (req: Request) => {
           byStanding,
           upcomingBirthdays: upcomingBirthdays(rows)
             .slice(0, 10)
-            .map((r) => publicStaff(r as typeof staffAccounts.$inferSelect)),
+            .map((r) => publicStaff(r as (typeof rows)[number])),
         };
       }),
       panel("evaluations", async () => {
-        const [row] = await db
-          .select({
-            total: sql<number>`count(*)::int`,
-            completed: sql<number>`count(*) filter (where status = 'completed')::int`,
-            draft: sql<number>`count(*) filter (where status = 'draft')::int`,
-          })
-          .from(evaluations)
-          .where(isNull(evaluations.archivedAt));
-        return row ?? { total: 0, completed: 0, draft: 0 };
+        const col = await collection("evaluations");
+        const rows = (await col
+          .aggregate([
+            { $match: { archivedAt: null } },
+            {
+              $group: {
+                _id: null,
+                total: { $sum: 1 },
+                completed: { $sum: { $cond: [{ $eq: ["$status", "completed"] }, 1, 0] } },
+                draft: { $sum: { $cond: [{ $eq: ["$status", "draft"] }, 1, 0] } },
+              },
+            },
+          ])
+          .toArray()) as { total: number; completed: number; draft: number }[];
+        return rows[0] ?? { total: 0, completed: 0, draft: 0 };
       }),
       panel("training", async () => {
-        const rows = await db
-          .select({ status: trainingAssignments.status, required: trainingModules.required })
-          .from(trainingAssignments)
-          .innerJoin(trainingModules, eq(trainingModules.id, trainingAssignments.moduleId));
-        const required = rows.filter((r) => r.required);
+        const [assignments, modules] = await Promise.all([
+          findMany<TrainingAssignmentDoc>("trainingAssignments", {}),
+          findMany<TrainingModuleDoc>("trainingModules", {}),
+        ]);
+        const requiredById = new Map(modules.filter((m) => m.required).map((m) => [m.id, true]));
+        const required = assignments.filter((a) => requiredById.has(a.moduleId));
         const completed = required.filter((r) => r.status === "completed").length;
         return {
-          assignments: rows.length,
+          assignments: assignments.length,
           requiredAssigned: required.length,
           requiredCompleted: completed,
           percent: required.length ? Math.round((completed / required.length) * 100) : 0,
         };
       }),
       panel("calendar", async () =>
-        db
-          .select()
-          .from(calendarEvents)
-          .where(and(isNull(calendarEvents.archivedAt), gte(calendarEvents.startsAt, new Date())))
-          .orderBy(asc(calendarEvents.startsAt))
-          .limit(5),
+        findMany<CalendarEventDoc>(
+          "calendarEvents",
+          { archivedAt: null, startsAt: { $gte: new Date() } },
+          { sort: { startsAt: 1 }, limit: 5 },
+        ),
       ),
       panel("announcements", async () =>
-        db
-          .select()
-          .from(announcements)
-          .where(and(isNull(announcements.archivedAt), eq(announcements.status, "published")))
-          .orderBy(desc(announcements.pinned), desc(announcements.createdAt))
-          .limit(5),
+        findMany<AnnouncementDoc>(
+          "announcements",
+          { archivedAt: null, status: "published" },
+          { sort: { pinned: -1, createdAt: -1 }, limit: 5 },
+        ),
       ),
       panel("activity", async () =>
-        db
-          .select()
-          .from(staffActivity)
-          .where(
-            actor.permissions.has("view:staff_activity_all")
-              ? sql`true`
-              : eq(staffActivity.staffId, actor.account.id),
-          )
-          .orderBy(desc(staffActivity.createdAt))
-          .limit(10),
+        findMany<StaffActivityDoc>(
+          "staffActivity",
+          actor.permissions.has("view:staff_activity_all")
+            ? {}
+            : { staffId: actor.account.id },
+          { sort: { createdAt: -1 }, limit: 10 },
+        ),
       ),
     ]);
 

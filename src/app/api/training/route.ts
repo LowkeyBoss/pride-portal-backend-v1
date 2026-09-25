@@ -1,6 +1,9 @@
-import { and, eq, isNull } from "drizzle-orm";
-import { db } from "@/db";
-import { trainingAssignments, trainingModules } from "@/db/schema";
+import {
+  findMany,
+  updateOneGet,
+  type TrainingAssignmentDoc,
+  type TrainingModuleDoc,
+} from "@/db";
 import { ApiError, enumValue, json, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, requireActor, requirePermission } from "@/lib/auth";
@@ -17,18 +20,27 @@ export const GET = route(async (req: Request) => {
   const requested = new URL(req.url).searchParams.get("staffId") ?? actor.account.id;
   if (requested !== actor.account.id) requirePermission(actor, "view:training_all");
 
-  const rows = await db
-    .select({ assignment: trainingAssignments, module: trainingModules })
-    .from(trainingAssignments)
-    .innerJoin(trainingModules, eq(trainingModules.id, trainingAssignments.moduleId))
-    .where(and(eq(trainingAssignments.staffId, requested), isNull(trainingModules.archivedAt)));
+  const assignments = await findMany<TrainingAssignmentDoc>("trainingAssignments", {
+    staffId: requested,
+  });
+  const moduleIds = [...new Set(assignments.map((a) => a.moduleId))];
+  const modules = moduleIds.length
+    ? await findMany<TrainingModuleDoc>("trainingModules", {
+        _id: { $in: moduleIds },
+        archivedAt: null,
+      })
+    : [];
+  const moduleById = new Map(modules.map((m) => [m.id, m]));
+  const rows = assignments
+    .filter((a) => moduleById.has(a.moduleId))
+    .map((a) => ({ ...a, module: moduleById.get(a.moduleId)! }));
 
   const requiredRows = rows.filter((r) => r.module.required);
-  const completedRequired = requiredRows.filter((r) => r.assignment.status === "completed").length;
+  const completedRequired = requiredRows.filter((r) => r.status === "completed").length;
 
   return json(req, {
     staffId: requested,
-    items: rows.map((r) => ({ ...r.assignment, module: r.module })),
+    items: rows,
     progress: {
       requiredAssigned: requiredRows.length,
       requiredCompleted: completedRequired,
@@ -50,16 +62,16 @@ export const POST = route(async (req: Request) => {
   if (staffId === actor.account.id) requirePermission(actor, "complete:training");
   else requirePermission(actor, "manage:training");
 
-  const [row] = await db
-    .update(trainingAssignments)
-    .set({
+  const row = await updateOneGet<TrainingAssignmentDoc>(
+    "trainingAssignments",
+    { staffId, moduleId },
+    {
       status,
       completedAt: status === "completed" ? new Date() : null,
       updatedAt: new Date(),
       updatedBy: actor.realAccount.id,
-    })
-    .where(and(eq(trainingAssignments.staffId, staffId), eq(trainingAssignments.moduleId, moduleId)))
-    .returning();
+    },
+  );
   if (!row) throw new ApiError("not_found", "Training assignment not found.");
 
   if (status === "completed") {

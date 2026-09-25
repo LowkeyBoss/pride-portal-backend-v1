@@ -1,6 +1,13 @@
-import { and, eq, isNull } from "drizzle-orm";
-import { db } from "@/db";
-import { staffAccounts, staffHistory, staffSessions } from "@/db/schema";
+import {
+  insertManyDocs,
+  updateById,
+  updateManyDocs,
+  withTransaction,
+  type StaffAccountDoc,
+  type StaffHistoryDoc,
+  type StaffSessionDoc,
+} from "@/db";
+import type { ClientSession } from "mongodb";
 import { ApiError, enumValue, json, newId, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, publicStaff, requireActor, requirePermission } from "@/lib/auth";
@@ -55,7 +62,7 @@ export const PATCH = route(async (req: Request) => {
   const now = new Date();
   const revokeSessions = Boolean(status && status !== "active");
 
-  const updated = await db.transaction(async (tx) => {
+  const updated = await withTransaction(async (session: ClientSession | undefined) => {
     const patch: Record<string, unknown> = { updatedAt: now, updatedBy: actor.realAccount.id };
     if (rank) patch.rank = rank;
     if (standing) {
@@ -68,53 +75,64 @@ export const PATCH = route(async (req: Request) => {
     }
     if (revokeSessions) patch.tokenVersion = target.tokenVersion + 1;
 
-    const [row] = await tx
-      .update(staffAccounts)
-      .set(patch)
-      .where(eq(staffAccounts.id, staffId))
-      .returning();
+    const row = await updateById<StaffAccountDoc>("staffAccounts", staffId, patch, session);
+    if (!row) throw new ApiError("not_found", "Staff account not found.");
 
-    const history: (typeof staffHistory.$inferInsert)[] = [];
+    const history: StaffHistoryDoc[] = [];
     if (rank) {
       history.push({
-        id: newId("hist"),
+        _id: newId("hist"),
         staffId,
         kind: RANK_ORDER[rank] > RANK_ORDER[targetRank] ? "promotion" : "demotion",
         fromValue: targetRank,
         toValue: rank,
         reason: reason ?? null,
+        occurredAt: now,
+        archivedAt: null,
+        createdAt: now,
         createdBy: actor.realAccount.id,
+        updatedBy: null,
       });
     }
     if (standing) {
       history.push({
-        id: newId("hist"),
+        _id: newId("hist"),
         staffId,
         kind: "standing",
         fromValue: target.standing,
         toValue: standing,
         reason: reason ?? null,
+        occurredAt: now,
+        archivedAt: null,
+        createdAt: now,
         createdBy: actor.realAccount.id,
+        updatedBy: null,
       });
     }
     if (status) {
       history.push({
-        id: newId("hist"),
+        _id: newId("hist"),
         staffId,
         kind: "status",
         fromValue: target.status,
         toValue: status,
         reason: reason ?? null,
+        occurredAt: now,
+        archivedAt: null,
+        createdAt: now,
         createdBy: actor.realAccount.id,
+        updatedBy: null,
       });
     }
-    if (history.length) await tx.insert(staffHistory).values(history);
+    if (history.length) await insertManyDocs<StaffHistoryDoc>("staffHistory", history, session);
 
     if (revokeSessions) {
-      await tx
-        .update(staffSessions)
-        .set({ revokedAt: now })
-        .where(and(eq(staffSessions.staffId, staffId), isNull(staffSessions.revokedAt)));
+      await updateManyDocs<StaffSessionDoc>(
+        "staffSessions",
+        { staffId, revokedAt: null },
+        { revokedAt: now },
+        session,
+      );
     }
     return row;
   });

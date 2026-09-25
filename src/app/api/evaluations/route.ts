@@ -1,7 +1,13 @@
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
-import { db } from "@/db";
-import { evaluations, evaluationSchedules } from "@/db/schema";
-import { enumValue, intValue, json, newId, readJson, str } from "@/lib/http";
+import {
+  findMany,
+  findOne,
+  insertDoc,
+  updateById,
+  type EvaluationDoc,
+  type EvaluationScheduleDoc,
+} from "@/db";
+import type { Filter } from "mongodb";
+import { ApiError, enumValue, intValue, json, newId, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, requireActor, requirePermission } from "@/lib/auth";
 import { audit, recordActivity } from "@/lib/services";
@@ -15,18 +21,15 @@ export const GET = route(async (req: Request) => {
   requirePermission(actor, "view:evaluations");
   const staffId = new URL(req.url).searchParams.get("staffId");
   const canSeeAll = actor.permissions.has("view:evaluations_all");
+  if (staffId && staffId !== actor.account.id && !canSeeAll) {
+    throw new ApiError("forbidden", "Missing required permission: view:evaluations_all.");
+  }
   const scope = staffId ?? (canSeeAll ? null : actor.account.id);
-  const rows = await db
-    .select()
-    .from(evaluations)
-    .where(
-      and(
-        isNull(evaluations.archivedAt),
-        scope ? eq(evaluations.staffId, scope) : sql`true`,
-        canSeeAll || !scope || scope === actor.account.id ? sql`true` : sql`false`,
-      ),
-    )
-    .orderBy(desc(evaluations.createdAt));
+  const filter: Filter<EvaluationDoc> = { archivedAt: null };
+  if (scope) filter.staffId = scope;
+  const rows = await findMany<EvaluationDoc>("evaluations", filter, {
+    sort: { createdAt: -1 },
+  });
   return json(req, { items: rows, nextCursor: null });
 });
 
@@ -37,41 +40,48 @@ export const POST = route(async (req: Request) => {
   const body = await readJson(req);
   const staffId = str(body, "staffId", { required: true })!;
   const status = enumValue(body, "status", ["draft", "completed"] as const) ?? "draft";
-  const scores = (body.scores && typeof body.scores === "object" ? body.scores : {}) as Record<string, number>;
+  const scoresRaw = (body.scores && typeof body.scores === "object" ? body.scores : {}) as Record<
+    string,
+    unknown
+  >;
+  // Scores must be a flat string->number map; anything else is rejected so
+  // hostile payloads cannot smuggle operators into stored documents.
+  const scores: Record<string, number> = {};
+  for (const [k, v] of Object.entries(scoresRaw)) {
+    if (typeof v !== "number" || !Number.isFinite(v)) {
+      throw new ApiError("bad_request", `\`scores.${k}\` must be a number.`);
+    }
+    scores[k] = v;
+  }
 
-  const [row] = await db
-    .insert(evaluations)
-    .values({
-      id: newId("eval"),
-      staffId,
-      templateId: str(body, "templateId") ?? null,
-      period: str(body, "period", { max: 40 }) ?? null,
-      status,
-      score: intValue(body, "score") ?? null,
-      scores,
-      summary: str(body, "summary", { max: 5000 }) ?? "",
-      completedAt: status === "completed" ? new Date() : null,
-      createdBy: actor.realAccount.id,
-      updatedBy: actor.realAccount.id,
-    })
-    .returning();
+  const now = new Date();
+  const row = await insertDoc<EvaluationDoc>("evaluations", {
+    _id: newId("eval"),
+    staffId,
+    templateId: str(body, "templateId") ?? null,
+    period: str(body, "period", { max: 40 }) ?? null,
+    status,
+    score: intValue(body, "score") ?? null,
+    scores,
+    summary: str(body, "summary", { max: 5000 }) ?? "",
+    completedAt: status === "completed" ? now : null,
+    archivedAt: null,
+    createdAt: now,
+    updatedAt: now,
+    createdBy: actor.realAccount.id,
+    updatedBy: actor.realAccount.id,
+  });
 
   if (status === "completed") {
     // Evaluation completion never changes staff standing automatically.
-    const [schedule] = await db
-      .select()
-      .from(evaluationSchedules)
-      .where(eq(evaluationSchedules.staffId, staffId));
+    const schedule = await findOne<EvaluationScheduleDoc>("evaluationSchedules", { staffId });
     if (schedule) {
-      await db
-        .update(evaluationSchedules)
-        .set({
-          lastCompletedAt: new Date(),
-          nextDueAt: new Date(Date.now() + schedule.cadenceDays * 86400000),
-          updatedAt: new Date(),
-          updatedBy: actor.realAccount.id,
-        })
-        .where(eq(evaluationSchedules.id, schedule.id));
+      await updateById("evaluationSchedules", schedule.id, {
+        lastCompletedAt: now,
+        nextDueAt: new Date(now.getTime() + schedule.cadenceDays * 86400000),
+        updatedAt: now,
+        updatedBy: actor.realAccount.id,
+      });
     }
     await recordActivity({
       staffId,

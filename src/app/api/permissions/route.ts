@@ -1,6 +1,9 @@
-import { and, eq } from "drizzle-orm";
-import { db } from "@/db";
-import { permissionOverrides } from "@/db/schema";
+import {
+  deleteOneDoc,
+  findMany,
+  upsertGet,
+  type PermissionOverrideDoc,
+} from "@/db";
 import { ApiError, enumValue, json, newId, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, requireActor, requirePermission } from "@/lib/auth";
@@ -21,7 +24,7 @@ export const dynamic = "force-dynamic";
 export const GET = route(async (req: Request) => {
   const actor = await requireActor(req);
   requirePermission(actor, "view:permissions");
-  const rows = await db.select().from(permissionOverrides);
+  const rows = await findMany<PermissionOverrideDoc>("permissionOverrides", {});
   return json(req, {
     catalog: PERMISSION_CATALOG,
     ownerOnly: OWNER_ONLY,
@@ -47,14 +50,12 @@ export const PUT = route(async (req: Request) => {
   }
   if (scope === "rank" && !isRank(subject)) throw new ApiError("bad_request", "Unknown rank.");
 
-  const [row] = await db
-    .insert(permissionOverrides)
-    .values({ id: newId("perm"), scope, subject, permission, effect, createdBy: actor.realAccount.id })
-    .onConflictDoUpdate({
-      target: [permissionOverrides.scope, permissionOverrides.subject, permissionOverrides.permission],
-      set: { effect, createdBy: actor.realAccount.id },
-    })
-    .returning();
+  const row = await upsertGet<PermissionOverrideDoc>(
+    "permissionOverrides",
+    { scope, subject, permission },
+    { effect, createdBy: actor.realAccount.id },
+    { _id: newId("perm"), scope, subject, permission, createdAt: new Date() },
+  );
 
   await audit({
     req,
@@ -79,15 +80,7 @@ export const DELETE = route(async (req: Request) => {
   if (!scope || !subject || !permission) {
     throw new ApiError("bad_request", "`scope`, `subject` and `permission` are required.");
   }
-  await db
-    .delete(permissionOverrides)
-    .where(
-      and(
-        eq(permissionOverrides.scope, scope),
-        eq(permissionOverrides.subject, subject),
-        eq(permissionOverrides.permission, permission),
-      ),
-    );
+  await deleteOneDoc<PermissionOverrideDoc>("permissionOverrides", { scope, subject, permission });
   await audit({
     req,
     actor,

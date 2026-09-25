@@ -1,6 +1,4 @@
-import { eq } from "drizzle-orm";
-import { db } from "@/db";
-import { loginEvents, staffAccounts } from "@/db/schema";
+import { insertDoc, updateById, type LoginEventDoc } from "@/db";
 import { ApiError, clientIp, json, newId, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import {
@@ -11,7 +9,7 @@ import {
   publicStaff,
   verifyPassword,
 } from "@/lib/auth";
-import { audit, enforceRateLimit } from "@/lib/services";
+import { audit, enforceRateLimit, staffByUsername } from "@/lib/services";
 
 export { OPTIONS } from "@/lib/route";
 export const runtime = "nodejs";
@@ -24,19 +22,21 @@ async function logAttempt(params: {
   reason?: string;
   req: Request;
 }) {
-  await db.insert(loginEvents).values({
-    id: newId("login"),
+  await insertDoc<LoginEventDoc>("loginEvents", {
+    _id: newId("login"),
     staffId: params.staffId ?? null,
     identifier: params.identifier,
     success: params.success,
     reason: params.reason ?? null,
     ip: clientIp(params.req),
     userAgent: params.req.headers.get("user-agent"),
+    method: "password",
+    createdAt: new Date(),
   });
 }
 
 export const POST = route(async (req: Request) => {
-  assertMutationAllowed(req, null);
+  assertMutationAllowed(req, null, { skipCsrf: true });
   const body = await readJson(req);
   const identifier = str(body, "username", { required: true, max: 120 })!.toLowerCase();
   const password = str(body, "password", { required: true, max: 200 })!;
@@ -44,10 +44,7 @@ export const POST = route(async (req: Request) => {
   await enforceRateLimit(`login:ip:${clientIp(req) ?? "unknown"}`, 20, 10 * 60 * 1000);
   await enforceRateLimit(`login:id:${identifier}`, 8, 10 * 60 * 1000);
 
-  const [account] = await db
-    .select()
-    .from(staffAccounts)
-    .where(eq(staffAccounts.username, identifier));
+  const account = await staffByUsername(identifier);
 
   if (!account || account.archivedAt) {
     await logAttempt({ identifier, success: false, reason: "unknown_account", req });
@@ -67,16 +64,16 @@ export const POST = route(async (req: Request) => {
   const session = await createSession(req, account);
   await logAttempt({ staffId: account.id, identifier, success: true, req });
   await audit({ req, actorId: account.id, action: "auth.login", severity: "moderate", entityType: "staff", entityId: account.id });
-  await db
-    .update(staffAccounts)
-    .set({ lastActiveAt: new Date() })
-    .where(eq(staffAccounts.id, account.id));
+  await updateById("staffAccounts", account.id, { lastActiveAt: new Date() });
 
   const res = json(req, {
     user: publicStaff(account, { includePrivate: true, includeContact: true }),
     mustChangePassword: account.mustChangePassword,
     csrfToken: session.csrf,
     absoluteExpiresAt: session.absoluteExpiresAt.toISOString(),
+    // Bearer credential for non-browser clients (browsers should use the HttpOnly cookie).
+    accessToken: session.token,
+    tokenType: "Bearer",
   });
   res.headers.append("Set-Cookie", sessionCookie(session.token));
   res.headers.append("Set-Cookie", csrfCookie(session.csrf));

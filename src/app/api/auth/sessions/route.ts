@@ -1,6 +1,11 @@
-import { and, desc, eq, isNull, ne } from "drizzle-orm";
-import { db } from "@/db";
-import { staffSessions } from "@/db/schema";
+import {
+  findById,
+  findMany,
+  updateById,
+  updateManyDocs,
+  type StaffSession,
+  type StaffSessionDoc,
+} from "@/db";
 import { ApiError, json, readJson, str, boolValue } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, requireActor } from "@/lib/auth";
@@ -10,7 +15,7 @@ export { OPTIONS } from "@/lib/route";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-function shape(row: typeof staffSessions.$inferSelect, currentId: string) {
+function shape(row: StaffSession, currentId: string) {
   return {
     id: row.id,
     current: row.id === currentId,
@@ -28,11 +33,11 @@ function shape(row: typeof staffSessions.$inferSelect, currentId: string) {
 
 export const GET = route(async (req: Request) => {
   const actor = await requireActor(req);
-  const rows = await db
-    .select()
-    .from(staffSessions)
-    .where(and(eq(staffSessions.staffId, actor.realAccount.id), isNull(staffSessions.revokedAt)))
-    .orderBy(desc(staffSessions.lastSeenAt));
+  const rows = await findMany<StaffSessionDoc>(
+    "staffSessions",
+    { staffId: actor.realAccount.id, revokedAt: null },
+    { sort: { lastSeenAt: -1 } },
+  );
   return json(req, { items: rows.map((r) => shape(r, actor.sessionId)), nextCursor: null });
 });
 
@@ -40,16 +45,11 @@ export const GET = route(async (req: Request) => {
 export const POST = route(async (req: Request) => {
   const actor = await requireActor(req);
   assertMutationAllowed(req, actor);
-  await db
-    .update(staffSessions)
-    .set({ revokedAt: new Date() })
-    .where(
-      and(
-        eq(staffSessions.staffId, actor.realAccount.id),
-        ne(staffSessions.id, actor.sessionId),
-        isNull(staffSessions.revokedAt),
-      ),
-    );
+  await updateManyDocs<StaffSessionDoc>(
+    "staffSessions",
+    { staffId: actor.realAccount.id, _id: { $ne: actor.sessionId }, revokedAt: null },
+    { revokedAt: new Date() },
+  );
   await audit({ req, actor, action: "auth.sessions_revoked_all", severity: "high" });
   return json(req, { ok: true });
 });
@@ -62,13 +62,13 @@ export const PATCH = route(async (req: Request) => {
   const label = str(body, "label", { max: 80 });
   const trusted = boolValue(body, "trusted");
 
-  const [row] = await db.select().from(staffSessions).where(eq(staffSessions.id, id));
+  const row = await findById<StaffSessionDoc>("staffSessions", id);
   if (!row || row.staffId !== actor.realAccount.id) throw new ApiError("not_found", "Session not found.");
 
-  await db
-    .update(staffSessions)
-    .set({ ...(label !== undefined ? { label } : {}), ...(trusted !== undefined ? { trusted } : {}) })
-    .where(eq(staffSessions.id, id));
+  await updateById("staffSessions", id, {
+    ...(label !== undefined ? { label } : {}),
+    ...(trusted !== undefined ? { trusted } : {}),
+  });
   return json(req, { ok: true });
 });
 
@@ -77,9 +77,9 @@ export const DELETE = route(async (req: Request) => {
   assertMutationAllowed(req, actor);
   const id = new URL(req.url).searchParams.get("id");
   if (!id) throw new ApiError("bad_request", "`id` is required.");
-  const [row] = await db.select().from(staffSessions).where(eq(staffSessions.id, id));
+  const row = await findById<StaffSessionDoc>("staffSessions", id);
   if (!row || row.staffId !== actor.realAccount.id) throw new ApiError("not_found", "Session not found.");
-  await db.update(staffSessions).set({ revokedAt: new Date() }).where(eq(staffSessions.id, id));
+  await updateById("staffSessions", id, { revokedAt: new Date() });
   await audit({ req, actor, action: "auth.session_revoked", severity: "moderate", entityId: id });
   return json(req, { ok: true });
 });

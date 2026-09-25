@@ -1,6 +1,11 @@
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
-import { db } from "@/db";
-import { staffRecords } from "@/db/schema";
+import {
+  findMany,
+  insertDoc,
+  updateById,
+  withTransaction,
+  type StaffRecordDoc,
+} from "@/db";
+import type { ClientSession } from "mongodb";
 import { ApiError, enumValue, json, newId, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, requireActor, requirePermission } from "@/lib/auth";
@@ -23,17 +28,11 @@ export const GET = route(async (req: Request) => {
   const actor = await requireActor(req);
   requirePermission(actor, "view:records");
   const staffId = new URL(req.url).searchParams.get("staffId");
-  const rows = await db
-    .select()
-    .from(staffRecords)
-    .where(
-      and(
-        isNull(staffRecords.archivedAt),
-        eq(staffRecords.visibility, "staff"),
-        staffId ? eq(staffRecords.staffId, staffId) : sql`true`,
-      ),
-    )
-    .orderBy(desc(staffRecords.createdAt));
+  const rows = await findMany<StaffRecordDoc>(
+    "staffRecords",
+    { archivedAt: null, visibility: "staff", ...(staffId ? { staffId } : {}) },
+    { sort: { createdAt: -1 } },
+  );
   return json(req, { items: rows, nextCursor: null });
 });
 
@@ -49,13 +48,16 @@ export const POST = route(async (req: Request) => {
   const text = str(body, "body", { max: 5000 }) ?? "";
   const mapped = WARNING_MAP[level];
 
-  const result = await db.transaction(async (tx) => {
+  // The warning and its private counterpart are created atomically so one can
+  // never exist without the other.
+  const warning = await withTransaction(async (session: ClientSession | undefined) => {
+    const now = new Date();
     const warningId = newId("rec");
     const privateId = newId("rec");
-    const [warning] = await tx
-      .insert(staffRecords)
-      .values({
-        id: warningId,
+    const row = await insertDoc<StaffRecordDoc>(
+      "staffRecords",
+      {
+        _id: warningId,
         staffId,
         type: mapped.type,
         severity: mapped.severity,
@@ -63,23 +65,34 @@ export const POST = route(async (req: Request) => {
         title,
         body: text,
         linkedRecordId: privateId,
+        archivedAt: null,
+        createdAt: now,
+        updatedAt: now,
         createdBy: actor.realAccount.id,
         updatedBy: actor.realAccount.id,
-      })
-      .returning();
-    await tx.insert(staffRecords).values({
-      id: privateId,
-      staffId,
-      type: mapped.type,
-      severity: mapped.severity,
-      visibility: "private",
-      title: `[private] ${title}`,
-      body: text,
-      linkedRecordId: warningId,
-      createdBy: actor.realAccount.id,
-      updatedBy: actor.realAccount.id,
-    });
-    return warning;
+      },
+      session,
+    );
+    await insertDoc<StaffRecordDoc>(
+      "staffRecords",
+      {
+        _id: privateId,
+        staffId,
+        type: mapped.type,
+        severity: mapped.severity,
+        visibility: "private",
+        title: `[private] ${title}`,
+        body: text,
+        linkedRecordId: warningId,
+        archivedAt: null,
+        createdAt: now,
+        updatedAt: now,
+        createdBy: actor.realAccount.id,
+        updatedBy: actor.realAccount.id,
+      },
+      session,
+    );
+    return row;
   });
 
   await recordActivity({
@@ -88,8 +101,8 @@ export const POST = route(async (req: Request) => {
     message: `${level} warning issued: ${title}`,
     actorId: actor.realAccount.id,
   });
-  await audit({ req, actor, action: "records.warning_issued", severity: "high", entityType: "staff_record", entityId: result.id, metadata: { level } });
-  return json(req, result, 201);
+  await audit({ req, actor, action: "records.warning_issued", severity: "high", entityType: "staff_record", entityId: warning.id, metadata: { level } });
+  return json(req, warning, 201);
 });
 
 export const PATCH = route(async (req: Request) => {
@@ -100,16 +113,12 @@ export const PATCH = route(async (req: Request) => {
   const id = str(body, "id", { required: true })!;
   const title = str(body, "title", { max: 160 });
   const text = str(body, "body", { max: 5000 });
-  const [row] = await db
-    .update(staffRecords)
-    .set({
-      ...(title ? { title } : {}),
-      ...(text !== undefined ? { body: text } : {}),
-      updatedAt: new Date(),
-      updatedBy: actor.realAccount.id,
-    })
-    .where(eq(staffRecords.id, id))
-    .returning();
+  const row = await updateById("staffRecords", id, {
+    ...(title ? { title } : {}),
+    ...(text !== undefined ? { body: text } : {}),
+    updatedAt: new Date(),
+    updatedBy: actor.realAccount.id,
+  });
   if (!row) throw new ApiError("not_found", "Record not found.");
   await audit({ req, actor, action: "records.updated", severity: "moderate", entityId: id });
   return json(req, row);

@@ -1,7 +1,9 @@
-import { and, desc, eq, sql } from "drizzle-orm";
-import { db } from "@/db";
-import { trainingAssignments } from "@/db/schema";
-import { dateValue, json, newId, readJson, str } from "@/lib/http";
+import {
+  collection,
+  findMany,
+  type TrainingAssignmentDoc,
+} from "@/db";
+import { ApiError, dateValue, json, newId, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, requireActor, requirePermission } from "@/lib/auth";
 import { audit, recordActivity } from "@/lib/services";
@@ -16,11 +18,11 @@ export const GET = route(async (req: Request) => {
   const staffId = new URL(req.url).searchParams.get("staffId");
   if (staffId && staffId !== actor.account.id) requirePermission(actor, "view:training_all");
   const scope = staffId ?? (actor.permissions.has("view:training_all") ? null : actor.account.id);
-  const rows = await db
-    .select()
-    .from(trainingAssignments)
-    .where(scope ? eq(trainingAssignments.staffId, scope) : sql`true`)
-    .orderBy(desc(trainingAssignments.createdAt));
+  const rows = await findMany<TrainingAssignmentDoc>(
+    "trainingAssignments",
+    scope ? { staffId: scope } : {},
+    { sort: { createdAt: -1 } },
+  );
   return json(req, { items: rows, nextCursor: null });
 });
 
@@ -30,32 +32,47 @@ export const POST = route(async (req: Request) => {
   requirePermission(actor, "assign:training");
   const body = await readJson(req);
   const staffIds = Array.isArray(body.staffIds)
-    ? (body.staffIds as string[])
+    ? (body.staffIds as unknown[]).map((v) => String(v))
     : [str(body, "staffId", { required: true })!];
   const moduleIds = Array.isArray(body.moduleIds)
-    ? (body.moduleIds as string[])
+    ? (body.moduleIds as unknown[]).map((v) => String(v))
     : [str(body, "moduleId", { required: true })!];
+  if (!staffIds.length || !moduleIds.length) {
+    throw new ApiError("bad_request", "At least one staff member and one module are required.");
+  }
+  if (staffIds.length * moduleIds.length > 500) {
+    throw new ApiError("bad_request", "Too many assignments in one request (max 500).");
+  }
   const dueAt = dateValue(body, "dueAt") ?? null;
+  const now = new Date();
 
-  const values = staffIds.flatMap((staffId) =>
-    moduleIds.map((moduleId) => ({
-      id: newId("tasg"),
-      staffId,
-      moduleId,
-      dueAt,
-      createdBy: actor.realAccount.id,
-      updatedBy: actor.realAccount.id,
-    })),
+  const col = await collection<TrainingAssignmentDoc>("trainingAssignments");
+  await col.bulkWrite(
+    staffIds.flatMap((staffId) =>
+      moduleIds.map((moduleId) => ({
+        updateOne: {
+          filter: { staffId, moduleId },
+          update: {
+            $set: { dueAt, updatedAt: now, updatedBy: actor.realAccount.id },
+            $setOnInsert: {
+              _id: newId("tasg"),
+              staffId,
+              moduleId,
+              status: "assigned",
+              completedAt: null,
+              createdAt: now,
+              createdBy: actor.realAccount.id,
+            },
+          },
+          upsert: true,
+        },
+      })),
+    ),
   );
-
-  const inserted = await db
-    .insert(trainingAssignments)
-    .values(values)
-    .onConflictDoUpdate({
-      target: [trainingAssignments.staffId, trainingAssignments.moduleId],
-      set: { dueAt, updatedAt: new Date(), updatedBy: actor.realAccount.id },
-    })
-    .returning();
+  const inserted = await findMany<TrainingAssignmentDoc>("trainingAssignments", {
+    staffId: { $in: staffIds },
+    moduleId: { $in: moduleIds },
+  });
 
   for (const staffId of staffIds) {
     await recordActivity({
@@ -68,5 +85,3 @@ export const POST = route(async (req: Request) => {
   await audit({ req, actor, action: "training.assigned", severity: "moderate", metadata: { staffIds, moduleIds } });
   return json(req, { items: inserted }, 201);
 });
-
-

@@ -1,6 +1,4 @@
-import { asc, isNull } from "drizzle-orm";
-import { db } from "@/db";
-import { staffAccounts } from "@/db/schema";
+import { findMany, type StaffAccountDoc } from "@/db";
 import { json } from "@/lib/http";
 import { route } from "@/lib/route";
 import { publicStaff, requireActor, requirePermission } from "@/lib/auth";
@@ -13,11 +11,11 @@ export const dynamic = "force-dynamic";
 export const GET = route(async (req: Request) => {
   const actor = await requireActor(req);
   requirePermission(actor, "view:permissions");
-  const rows = await db
-    .select()
-    .from(staffAccounts)
-    .where(isNull(staffAccounts.archivedAt))
-    .orderBy(asc(staffAccounts.staffCode));
+  const rows = await findMany<StaffAccountDoc>(
+    "staffAccounts",
+    { archivedAt: null },
+    { sort: { staffCode: 1 } },
+  );
   return json(req, {
     ranks: RANKS,
     assignableRanks: assignableRanks(actor.rank),

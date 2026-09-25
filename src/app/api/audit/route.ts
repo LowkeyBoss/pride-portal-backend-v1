@@ -1,6 +1,5 @@
-import { and, desc, eq, lt, or, sql } from "drizzle-orm";
-import { db } from "@/db";
-import { auditLogs } from "@/db/schema";
+import { findMany, type AuditLogDoc } from "@/db";
+import type { Filter } from "mongodb";
 import { clampLimit, decodeCursor, encodeCursor, json } from "@/lib/http";
 import { route } from "@/lib/route";
 import { requireActor, requirePermission } from "@/lib/auth";
@@ -21,31 +20,28 @@ export const GET = route(async (req: Request) => {
   const actorId = url.searchParams.get("actorId");
   const showIp = actor.permissions.has("view:ip_details");
 
-  const rows = await db
-    .select()
-    .from(auditLogs)
-    .where(
-      and(
-        action ? eq(auditLogs.action, action) : sql`true`,
-        severity ? eq(auditLogs.severity, severity) : sql`true`,
-        actorId ? eq(auditLogs.actorId, actorId) : sql`true`,
-        cursor
-          ? or(
-              lt(auditLogs.createdAt, cursor.createdAt),
-              and(eq(auditLogs.createdAt, cursor.createdAt), lt(auditLogs.id, cursor.id)),
-            )
-          : sql`true`,
-      ),
-    )
-    .orderBy(desc(auditLogs.createdAt), desc(auditLogs.id))
-    .limit(limit + 1);
+  const filter: Filter<AuditLogDoc> = {};
+  if (action) filter.action = action;
+  if (severity) filter.severity = severity;
+  if (actorId) filter.actorId = actorId;
+  if (cursor) {
+    filter.$or = [
+      { createdAt: { $lt: cursor.createdAt } },
+      { createdAt: cursor.createdAt, _id: { $lt: cursor.id } },
+    ];
+  }
+
+  const rows = await findMany<AuditLogDoc>("auditLogs", filter, {
+    sort: { createdAt: -1, _id: -1 },
+    limit: limit + 1,
+  });
 
   const page = rows.slice(0, limit);
   return json(req, {
     items: page.map((r) => ({ ...r, ip: showIp ? r.ip : null })),
     nextCursor:
       rows.length > limit && page.length
-        ? encodeCursor(page[page.length - 1].createdAt, page[page.length - 1].id)
+        ? encodeCursor(new Date(page[page.length - 1].createdAt), page[page.length - 1].id)
         : null,
   });
 });

@@ -1,6 +1,4 @@
-import { eq } from "drizzle-orm";
-import { db } from "@/db";
-import { applications } from "@/db/schema";
+import { findById, updateById, type ApplicationDoc } from "@/db";
 import { ApiError, json, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, requireActor, requirePermission } from "@/lib/auth";
@@ -15,7 +13,7 @@ export const GET = route(async (req: Request) => {
   requirePermission(actor, "view:applications");
   const id = new URL(req.url).searchParams.get("applicationId");
   if (!id) throw new ApiError("bad_request", "`applicationId` is required.");
-  const [row] = await db.select().from(applications).where(eq(applications.id, id));
+  const row = await findById<ApplicationDoc>("applications", id);
   if (!row) throw new ApiError("not_found", "Application not found.");
   return json(req, { applicationId: row.id, privacy: row.privacy });
 });
@@ -30,11 +28,11 @@ export const PUT = route(async (req: Request) => {
   if (typeof privacy !== "object" || Array.isArray(privacy)) {
     throw new ApiError("bad_request", "`privacy` must be an object.");
   }
-  const [row] = await db
-    .update(applications)
-    .set({ privacy, updatedAt: new Date(), updatedBy: actor.realAccount.id })
-    .where(eq(applications.id, id))
-    .returning();
+  const row = await updateById("applications", id, {
+    privacy,
+    updatedAt: new Date(),
+    updatedBy: actor.realAccount.id,
+  });
   if (!row) throw new ApiError("not_found", "Application not found.");
   await audit({ req, actor, action: "applications.privacy_updated", severity: "high", entityId: id });
   return json(req, { applicationId: row.id, privacy: row.privacy });

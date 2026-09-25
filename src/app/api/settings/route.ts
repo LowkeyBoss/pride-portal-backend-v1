@@ -1,9 +1,8 @@
-import { eq } from "drizzle-orm";
-import { db } from "@/db";
-import { staffAccounts } from "@/db/schema";
+import { updateById } from "@/db";
 import { json, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, requireActor, requirePermission } from "@/lib/auth";
+import { assertCloudinaryUrl } from "@/lib/media";
 import { audit } from "@/lib/services";
 
 export { OPTIONS } from "@/lib/route";
@@ -63,16 +62,17 @@ export const PUT = route(async (req: Request) => {
     updatedAt: new Date(),
     updatedBy: actor.realAccount.id,
   };
-  for (const key of ["displayName", "pronouns", "bio", "timezone", "avatarUrl", "bannerUrl"]) {
+  for (const key of ["displayName", "pronouns", "bio", "timezone"]) {
     const v = str(profile, key, { max: 1000 });
     if (v !== undefined) patch[key] = v;
   }
+  // Avatar/banner URLs must be genuine Cloudinary assets.
+  const avatarUrl = str(profile, "avatarUrl", { max: 700 });
+  if (avatarUrl !== undefined) patch.avatarUrl = assertCloudinaryUrl(avatarUrl, "`avatarUrl`");
+  const bannerUrl = str(profile, "bannerUrl", { max: 700 });
+  if (bannerUrl !== undefined) patch.bannerUrl = assertCloudinaryUrl(bannerUrl, "`bannerUrl`");
 
-  const [row] = await db
-    .update(staffAccounts)
-    .set(patch)
-    .where(eq(staffAccounts.id, actor.account.id))
-    .returning();
+  const row = await updateById("staffAccounts", actor.account.id, patch);
   await audit({ req, actor, action: "settings.updated", severity: "low", entityId: actor.account.id });
-  return json(req, { ok: true, settings: normalise(row.settings) });
+  return json(req, { ok: true, settings: normalise(row?.settings) });
 });
