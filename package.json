@@ -11,7 +11,9 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "seed": "node --env-file=.env scripts/seed.mjs"
+    "seed": "node --env-file=.env scripts/seed.mjs",
+    "seed:test": "node scripts/seed-test-data.mjs",
+    "inspect:test": "node scripts/inspect-test-db.mjs"
   },
   "dependencies": {
     "mongodb": "6.20.0",

@@ -52,6 +52,8 @@ an owner already exists.
 | `npm run typecheck` | `tsc --noEmit`                                     |
 | `npm test`        | Vitest: unit tests + MongoDB integration tests       |
 | `npm run seed`    | Create the initial owner account                     |
+| `npm run seed:test` | TEST-ONLY: seed fictional fixtures into `pridehaven_test` |
+| `npm run inspect:test` | TEST-ONLY: print collection counts + indexes for a test DB |
 
 Integration tests need a MongoDB. By default they use `mongodb-memory-server`
 (downloads a `mongod` binary on first run); if the download is blocked they
@@ -187,7 +189,9 @@ src/
     http.ts           Response helpers, validation, pagination, body limits
     route.ts          Handler wrapper: errors, request IDs, access logs
                     (+ centralized OPTIONS preflight, re-exported by every route)
-scripts/seed.mjs      Idempotent owner-account seeding
+scripts/seed.mjs          Idempotent owner-account seeding (reads MONGODB_URI)
+scripts/seed-test-data.mjs  TEST-ONLY fictional fixture seeder (TEST_MONGODB_URI)
+scripts/inspect-test-db.mjs TEST-ONLY collection/index inspector (TEST_MONGODB_URI)
 ```
 
 ### Collections (34)
@@ -202,6 +206,49 @@ applications applicationSubmissions profileLinks backgrounds`
 
 Indexes are created automatically (idempotently, once per warm instance) —
 no migration step. TTL indexes expire rate-limit hits and dead sessions.
+
+### Test-only data tooling (`pridehaven_test`)
+
+`scripts/seed-test-data.mjs` populates a **test** database with fictional,
+obviously fake fixtures so the frontend has realistic data to render: 10 staff
+accounts covering every rank and status (owner → junior mod, plus disabled,
+suspended, terminated and archived), sessions, login events, permission
+overrides, audit/activity/records/history, evaluations + schedules, training
+modules + assignments, documents + revisions + collaborators + bookmarks,
+teams + members + bulletins + commendations, announcements + reads, requests,
+suggestions + votes, calendar events, notifications, changelogs, application
+forms + submissions, profile links, and background/media metadata — plus the
+same indexes the app creates at runtime. It is idempotent (deterministic ids,
+upserts) and never prints secrets.
+
+All fixture accounts share one fictional password, printed by the script
+(`TestPride!Portal-2026` at the time of writing) — it is test data, not a
+secret. Usernames look like `test.owner`, `test.admin`, `test.senior`,
+`test.mod`, `test.junior`, `test.member`, `test.disabled`, `test.suspended`,
+`test.terminated`, `test.archived`.
+
+```bash
+# Seed the test database (requires an explicit TEST_MONGODB_URI):
+TEST_MONGODB_URI="mongodb+srv://USER:PASS@cluster.../pridehaven_test?..." \
+  npm run seed:test
+
+# Preview without connecting: SEED_DRY_RUN=1 npm run seed:test
+# Start from scratch:      SEED_RESET=1 npm run seed:test   (drops ONLY the test DB)
+
+# Inspect what exists (counts + indexes only, never document contents):
+TEST_MONGODB_URI="..." npm run inspect:test
+```
+
+Both scripts refuse to run unless **all** of the following hold — verified by
+`src/test-data-script-guards.test.ts`:
+
+- `TEST_MONGODB_URI` is set (they **never** read `MONGODB_URI`, and say so if
+  that is the only variable present)
+- the target database name contains `test` (checked before connecting *and*
+  again on the connected database)
+- `NODE_ENV` is not `production`
+- the connection string is a well-formed `mongodb://` / `mongodb+srv://` URI
+
 
 ---
 
