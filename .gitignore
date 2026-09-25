@@ -13,3 +13,4 @@ out/
 *.log
 coverage/
 .DS_Store
+tsconfig.tsbuildinfo
