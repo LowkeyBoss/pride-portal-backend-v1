@@ -2,8 +2,8 @@ import {
   findById,
   findMany,
   findOne,
+  findOneAndUpdateGet,
   insertDoc,
-  updateById,
   withTransaction,
   type DocumentDoc,
   type DocumentRevisionDoc,
@@ -53,9 +53,12 @@ export const POST = route(async (req: Request) => {
 
   const nextVersion = doc.version + 1;
   const updated = await withTransaction(async (session: ClientSession | undefined) => {
-    const row = await updateById(
+    // Atomic version guard: only one writer (edit or restore) can advance the
+    // document from the version we read — the loser gets a 409, never a
+    // silently lost update.
+    const row = await findOneAndUpdateGet<DocumentDoc>(
       "documents",
-      documentId,
+      { _id: documentId, version: doc.version },
       {
         title: target.title,
         body: target.body,
@@ -66,7 +69,9 @@ export const POST = route(async (req: Request) => {
       },
       session,
     );
-    if (!row) throw new ApiError("not_found", "Document not found.");
+    if (!row) {
+      throw new ApiError("conflict", "This document was modified by someone else.");
+    }
     await insertDoc<DocumentRevisionDoc>(
       "documentRevisions",
       {

@@ -3,6 +3,7 @@ import { ApiError, clientIp, newId } from "@/lib/http";
 import { route } from "@/lib/route";
 import { createSession, csrfCookie, sessionCookie, verifyToken } from "@/lib/auth";
 import { discordClientId, discordClientSecret, discordRedirectUri, frontendBaseUrl } from "@/lib/env";
+import { parseDiscordProfile, parseDiscordTokenResponse } from "@/lib/discord";
 import { audit } from "@/lib/services";
 
 export { OPTIONS } from "@/lib/route";
@@ -60,14 +61,20 @@ export const GET = route(async (req: Request) => {
     }),
   });
   if (!tokenRes.ok) return redirect(`${frontendBase()}/login?error=discord_exchange`);
-  const tokens = (await tokenRes.json()) as { access_token?: string };
-  if (!tokens.access_token) return redirect(`${frontendBase()}/login?error=discord_exchange`);
+  // The exchange response is third-party input: a 200 can still carry an
+  // unexpected body, and .json() throws on non-JSON (which would surface as a
+  // 500 instead of a login error). Validate the shape before trusting it.
+  const tokens = parseDiscordTokenResponse(await tokenRes.json().catch(() => null));
+  if (!tokens) return redirect(`${frontendBase()}/login?error=discord_exchange`);
 
   const meRes = await fetch("https://discord.com/api/users/@me", {
-    headers: { Authorization: `Bearer ${tokens.access_token}` },
+    headers: { Authorization: `Bearer ${tokens.accessToken}` },
   });
   if (!meRes.ok) return redirect(`${frontendBase()}/login?error=discord_profile`);
-  const me = (await meRes.json()) as { id: string; username: string };
+  // Must be a genuine Discord profile (real snowflake id) before it is used
+  // in a database query or written to login events.
+  const me = parseDiscordProfile(await meRes.json().catch(() => null));
+  if (!me) return redirect(`${frontendBase()}/login?error=discord_profile`);
 
   const matches = await findMany<StaffAccountDoc>("staffAccounts", { discordId: me.id });
   const account = matches[0] ?? null;

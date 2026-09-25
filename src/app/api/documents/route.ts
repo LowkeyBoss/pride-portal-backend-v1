@@ -2,6 +2,7 @@ import {
   findById,
   findMany,
   findOne,
+  findOneAndUpdateGet,
   insertDoc,
   updateById,
   withTransaction,
@@ -132,19 +133,29 @@ export const PATCH = route(async (req: Request) => {
   const note = str(body, "note", { max: 200 }) ?? null;
   const nextVersion = doc.version + 1;
 
-  // The version check is part of the update filter so concurrent writers
-  // cannot both win (optimistic concurrency).
+  // Optimistic concurrency, enforced ATOMICALLY: the expected version is part
+  // of the update filter, so exactly one writer can move the document from
+  // `doc.version` to `nextVersion` — even without multi-document transactions
+  // (standalone servers) and regardless of when the pre-check above ran.
   const updated = await withTransaction(async (session: ClientSession | undefined) => {
-    const row = await updateById("documents", id, {
-      ...(title ? { title } : {}),
-      ...(summary !== undefined ? { summary } : {}),
-      ...(text !== undefined ? { body: text } : {}),
-      ...(status ? { status, publishedAt: status === "published" ? new Date() : null } : {}),
-      version: nextVersion,
-      updatedAt: new Date(),
-      updatedBy: actor.realAccount.id,
-    }, session);
-    if (!row) throw new ApiError("not_found", "Document not found.");
+    const row = await findOneAndUpdateGet<DocumentDoc>(
+      "documents",
+      { _id: id, version: doc.version },
+      {
+        ...(title ? { title } : {}),
+        ...(summary !== undefined ? { summary } : {}),
+        ...(text !== undefined ? { body: text } : {}),
+        ...(status ? { status, publishedAt: status === "published" ? new Date() : null } : {}),
+        version: nextVersion,
+        updatedAt: new Date(),
+        updatedBy: actor.realAccount.id,
+      },
+      session,
+    );
+    if (!row) {
+      // Someone else won the race between our read and this update.
+      throw new ApiError("conflict", "This document was modified by someone else.");
+    }
     await insertDoc<DocumentRevisionDoc>(
       "documentRevisions",
       {

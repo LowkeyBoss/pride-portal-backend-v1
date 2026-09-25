@@ -9,11 +9,16 @@ export const CORS_HEADERS = "Content-Type, X-CSRF-Token, X-Requested-With, Autho
 export const CORS_MAX_AGE = "600";
 
 export function allowedOrigins(): string[] {
-  return corsOrigins().filter((o) => o !== "*");
+  // "null" is filtered defensively: if it were ever listed (misconfiguration),
+  // sandboxed iframes and redirect-tainted contexts from ANY site would gain
+  // credentialed access. The "null" origin must never be trusted.
+  return corsOrigins().filter((o) => o !== "*" && o !== "null");
 }
 
 export function isAllowedOrigin(origin: string | null): boolean {
-  if (!origin) return false;
+  // `Origin: null` (sandboxed iframe, redirect, file://) carries no trustworthy
+  // provenance — fail closed regardless of configuration.
+  if (!origin || origin === "null") return false;
   return allowedOrigins().includes(origin);
 }
 
@@ -46,7 +51,10 @@ export function publicCorsHeaders(req: Request): Record<string, string> {
   const credentialed = corsHeaders(req);
   if (Object.keys(credentialed).length) return credentialed;
   const origin = req.headers.get("origin");
-  if (origin && isPublicOpen()) {
+  // Never reflect "null" even in public-open mode: Access-Control-Allow-Origin:
+  // null is a flagged misconfiguration that lets any sandboxed context read the
+  // response. Everything else is unchanged.
+  if (origin && origin !== "null" && isPublicOpen()) {
     return {
       "Access-Control-Allow-Origin": origin,
       "Access-Control-Allow-Methods": "GET,POST,OPTIONS",

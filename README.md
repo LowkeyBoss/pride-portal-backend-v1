@@ -53,9 +53,19 @@ an owner already exists.
 | `npm test`        | Vitest: unit tests + MongoDB integration tests       |
 | `npm run seed`    | Create the initial owner account                     |
 
-Integration tests use `mongodb-memory-server` (downloads a `mongod` binary
-on first run). If the download is blocked, they skip with a warning and the
-unit tests still run.
+Integration tests need a MongoDB. By default they use `mongodb-memory-server`
+(downloads a `mongod` binary on first run); if the download is blocked they
+skip with a warning and the unit tests still run. To run them against any
+reachable MongoDB instead — e.g. a CI service container or local docker:
+
+```bash
+docker run --rm -d -p 27017:27017 mongo:7
+TEST_MONGODB_URI=mongodb://localhost:27017 npm test
+```
+
+The suite uses its own database (`TEST_MONGODB_DB`, default
+`pridehaven-integration-test`) and **drops it on completion** — only ever
+point `TEST_MONGODB_URI` at a disposable instance.
 
 ---
 
@@ -152,7 +162,9 @@ Media:  client ──signed grant──▶ backend ──direct upload──▶ 
 - **Multi-document safety:** related writes (staff administration, warning
   pairs, document+revision, session revocation) run in MongoDB transactions
   when the deployment supports them (Atlas always does), with a safe fallback
-  for standalone servers.
+  for standalone servers. Document version guards are enforced atomically in
+  the update filter itself, so optimistic concurrency holds even without
+  transactions.
 
 ### Repository layout
 
@@ -197,8 +209,14 @@ no migration step. TTL indexes expire rate-limit hits and dead sessions.
 
 - scrypt password hashing; HMAC-signed opaque session tokens; absolute (12h)
   + idle (45m) expiry; token-version revocation on password/status change.
+  Login burns equal hash work for unknown usernames, so response timing does
+  not reveal which accounts exist.
 - Double-submit CSRF (`ph_csrf` cookie + `X-CSRF-Token` header) for all
-  cookie-authenticated mutations; strict origin checking.
+  cookie-authenticated mutations; strict origin checking (the `null` origin
+  is never trusted or reflected), with origin-only checks where a stale CSRF
+  cookie must not matter (login, logout).
+- Rate limiting is persisted in MongoDB and burst-safe: concurrent serverless
+  invocations racing the same bucket can never collectively exceed the limit.
 - Rank hierarchy + deny-wins permission overrides; owner-only permissions can
   never be delegated; read-only impersonation blocks all mutations and strips
   sensitive permissions; audit always records the **real** actor.

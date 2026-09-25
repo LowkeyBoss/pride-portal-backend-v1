@@ -1,7 +1,17 @@
 /**
- * End-to-end API integration tests against an in-memory MongoDB.
+ * End-to-end API integration tests against a live MongoDB.
  * Exercises auth, authorization, CRUD, security controls, and media signing
  * through the real route handlers.
+ *
+ * Database selection, in order:
+ *  1. TEST_MONGODB_URI — any reachable MongoDB (CI service container, or
+ *     `docker run --rm -p 27017:27017 mongo:7` locally). The suite uses its
+ *     own database — TEST_MONGODB_DB, default "pridehaven-integration-test" —
+ *     and DROPS that database when finished. Never point this at data you
+ *     care about.
+ *  2. mongodb-memory-server (downloads a mongod binary on first run;
+ *     environments blocking fastdl.mongodb.org cannot use this path).
+ *  3. Skip cleanly with a warning, so unit tests always run.
  */
 import { afterAll, describe, expect, it } from "vitest";
 import { MongoMemoryServer } from "mongodb-memory-server";
@@ -12,10 +22,23 @@ process.env.CORS_ORIGINS = "https://app.example.test";
 
 let mongod: MongoMemoryServer | undefined;
 let mongoReady = false;
+let externalMongo = false;
 try {
-  mongod = await MongoMemoryServer.create();
-  process.env.MONGODB_URI = mongod.getUri("pridehaven-test");
-  mongoReady = true;
+  const external = process.env.TEST_MONGODB_URI?.trim();
+  if (external) {
+    // The data layer reads MONGODB_URI/MONGODB_DB lazily per request, so
+    // pointing them at the disposable test database here is sufficient.
+    process.env.MONGODB_URI = external;
+    process.env.MONGODB_DB =
+      process.env.TEST_MONGODB_DB?.trim() || "pridehaven-integration-test";
+    mongoReady = true;
+    externalMongo = true;
+  } else {
+    mongod = await MongoMemoryServer.create();
+    process.env.MONGODB_URI = mongod.getUri();
+    process.env.MONGODB_DB = "pridehaven-test";
+    mongoReady = true;
+  }
 } catch (err) {
   console.warn(
     `[integration] Skipping MongoDB-backed tests: ${err instanceof Error ? err.message : String(err)}`,
@@ -23,15 +46,30 @@ try {
 }
 
 afterAll(async () => {
+  if (externalMongo) {
+    try {
+      // Leave the shared test MongoDB clean: drop ONLY the database the suite
+      // used (unique indexes would otherwise fail the next run).
+      const { getDb } = await import("@/db/mongo");
+      const db = await getDb();
+      await db.dropDatabase();
+    } catch (err) {
+      console.warn(
+        `[integration] Could not drop the test database: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
   await mongod?.stop();
 });
 
 describe("integration prerequisites", () => {
-  it("reports whether the in-memory MongoDB started", () => {
+  it("reports whether a MongoDB is available for API tests", () => {
     if (!mongoReady) {
       console.warn(
-        "[integration] MongoMemoryServer unavailable (binary download blocked?). " +
-          "Unit tests still ran; run `npm test` in CI for full integration coverage.",
+        "[integration] No MongoDB available: TEST_MONGODB_URI is unset and " +
+          "mongodb-memory-server could not start (binary download blocked?). " +
+          "Unit tests still ran. For full integration coverage, set TEST_MONGODB_URI " +
+          "(e.g. `docker run --rm -p 27017:27017 mongo:7`) or allow fastdl.mongodb.org.",
       );
     }
     expect(typeof mongoReady).toBe("boolean");
@@ -377,6 +415,43 @@ describe.runIf(mongoReady)("security controls", () => {
     expect(third.retryAfterSeconds).toBeGreaterThan(0);
   });
 
+  it("admits at most `max` requests of a concurrent burst", async () => {
+    // A count-then-insert limiter lets every request of a simultaneous burst
+    // pass before any hit is recorded; the claim-then-rank limiter must not.
+    const burst = await Promise.all(
+      Array.from({ length: 8 }, () => rateLimit("test:burst", 3, 60_000)),
+    );
+    expect(burst.filter((r) => r.allowed)).toHaveLength(3);
+    expect(burst.filter((r) => !r.allowed)).toHaveLength(5);
+  });
+
+  it("refuses logout from disallowed origins without revoking the session", async () => {
+    const { POST: login } = await import("@/app/api/auth/login/route");
+    const { POST: logout } = await import("@/app/api/auth/logout/route");
+    const { GET } = await import("@/app/api/auth/session/route");
+    const logged = await call(login, "POST", "/api/auth/login", {
+      body: { username: "junior1", password: "correct-horse-password-12" },
+    });
+    const cookies = parseSetCookies(logged.res);
+
+    // Forced-logout CSRF: a cross-site POST must be rejected…
+    const evil = await call(logout, "POST", "/api/auth/logout", {
+      cookies,
+      origin: "https://evil.example",
+    });
+    expect(evil.status).toBe(403);
+    // …and the session must survive it.
+    const still = await call(GET, "GET", "/api/auth/session", { cookies });
+    expect(still.body.authenticated).toBe(true);
+
+    // The real frontend origin (and clients with no Origin header) pass.
+    const ok = await call(logout, "POST", "/api/auth/logout", {
+      cookies,
+      origin: "https://app.example.test",
+    });
+    expect(ok.status).toBe(200);
+  });
+
   it("validates media URLs as genuine Cloudinary assets", async () => {
     const { POST: login } = await import("@/app/api/auth/login/route");
     const { POST: saveMedia } = await import("@/app/api/backgrounds/route");
@@ -523,5 +598,49 @@ describe.runIf(mongoReady)("documents workflow", () => {
     expect(restored.status).toBe(201);
     expect(restored.body.version).toBe(3);
     expect(restored.body.body).toBe("v1");
+  });
+
+  it("lets exactly one of two concurrent edits win", async () => {
+    const { POST: login } = await import("@/app/api/auth/login/route");
+    const { POST: createDoc, PATCH: editDoc } = await import("@/app/api/documents/route");
+
+    const admin = await call(login, "POST", "/api/auth/login", {
+      body: { username: "admin1", password: "correct-horse-password-12" },
+    });
+    const cookies = parseSetCookies(admin.res);
+    const csrf = admin.body.csrfToken as string;
+
+    const created = await call(createDoc, "POST", "/api/documents", {
+      cookies,
+      csrf,
+      body: { slug: "concurrency-handbook", title: "Race me", body: "v1" },
+    });
+    expect(created.status).toBe(201);
+    const id = created.body.id as string;
+
+    // Both writers read version 1; the version-guarded update must let only
+    // one of them advance it (the other gets 409 — never a lost update).
+    const [a, b] = await Promise.all([
+      call(editDoc, "PATCH", "/api/documents", {
+        cookies,
+        csrf,
+        body: { id, body: "edit-a", expectedVersion: 1 },
+      }),
+      call(editDoc, "PATCH", "/api/documents", {
+        cookies,
+        csrf,
+        body: { id, body: "edit-b", expectedVersion: 1 },
+      }),
+    ]);
+    expect([a.status, b.status].sort()).toEqual([200, 409]);
+
+    const winnerBody = (a.status === 200 ? a.body : b.body).body as string;
+    const { GET: getDoc } = await import("@/app/api/documents/route");
+    const final = await call(getDoc, "GET", "/api/documents?slug=concurrency-handbook", {
+      cookies,
+    });
+    expect(final.status).toBe(200);
+    expect(final.body.version).toBe(2);
+    expect(final.body.body).toBe(winnerBody);
   });
 });
