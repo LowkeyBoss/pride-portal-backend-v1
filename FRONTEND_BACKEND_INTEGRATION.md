@@ -198,7 +198,8 @@ Accounts must have a linked Discord ID; otherwise login fails with
 
 - `POST /api/auth/impersonation { staffId, mode: "read_only"|"master" }`
   (`use:impersonation`; `use:master_impersonation` for master). Targets must be
-  strictly lower rank. Response: `{ ok, mode, user }`.
+  strictly lower rank and currently active; archived or suspended/terminated/
+  disabled staff are refused with `409`. Response: `{ ok, mode, user }`.
 - `DELETE /api/auth/impersonation` → stop (always allowed).
 - Effects: `GET /api/auth/session` shows the impersonated `user` + `realUser`;
   read-only mode blocks ALL mutations (`403`) and strips sensitive

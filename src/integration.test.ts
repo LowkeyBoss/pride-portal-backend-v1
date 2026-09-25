@@ -359,6 +359,37 @@ describe.runIf(mongoReady)("authorization", () => {
     const ended = await call(stop, "DELETE", "/api/auth/impersonation", { cookies, csrf });
     expect(ended.status).toBe(200);
   });
+
+  it("refuses to impersonate archived or non-active staff", async () => {
+    const { POST: login } = await import("@/app/api/auth/login/route");
+    const { POST: start } = await import("@/app/api/auth/impersonation/route");
+
+    const admin = await call(login, "POST", "/api/auth/login", {
+      body: { username: "admin1", password: "correct-horse-password-12" },
+    });
+    const cookies = parseSetCookies(admin.res);
+    const csrf = admin.body.csrfToken as string;
+
+    // Archived target (would silently no-op in getActor once started).
+    const archived = await seedAccount({ username: "imp-archived", archivedAt: new Date() });
+    const begunArchived = await call(start, "POST", "/api/auth/impersonation", {
+      cookies,
+      csrf,
+      body: { staffId: archived.id, mode: "read_only" },
+    });
+    expect(begunArchived.status).toBe(409);
+    expect(begunArchived.body.code).toBe("conflict");
+
+    // Suspended target (archivedAt is null, so getActor would let it through).
+    const suspended = await seedAccount({ username: "imp-suspended", status: "suspended" });
+    const begunSuspended = await call(start, "POST", "/api/auth/impersonation", {
+      cookies,
+      csrf,
+      body: { staffId: suspended.id, mode: "read_only" },
+    });
+    expect(begunSuspended.status).toBe(409);
+    expect(begunSuspended.body.code).toBe("conflict");
+  });
 });
 
 describe.runIf(mongoReady)("security controls", () => {
