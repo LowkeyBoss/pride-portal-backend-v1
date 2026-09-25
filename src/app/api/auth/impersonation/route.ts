@@ -22,6 +22,14 @@ export const POST = route(async (req: Request) => {
 
   const target = await getStaffOrThrow(targetId);
   if (target.id === actor.realAccount.id) throw new ApiError("bad_request", "Cannot impersonate yourself.");
+  // Archived or non-active staff are never valid targets: they cannot log in
+  // themselves, so they must not be impersonatable either. getActor() already
+  // ignores an archived target when resolving a running session — reject the
+  // state up front instead of letting the impersonation silently no-op (or,
+  // for a suspended-but-unarchived target, fully take effect).
+  if (target.archivedAt || target.status !== "active") {
+    throw new ApiError("conflict", "Cannot impersonate an archived or non-active staff member.");
+  }
   const targetRank = isRank(target.rank) ? target.rank : "junior_mod";
   if (!canActOn(actor.rank, targetRank)) {
     throw new ApiError("forbidden", "Impersonation targets must be strictly lower rank.");
