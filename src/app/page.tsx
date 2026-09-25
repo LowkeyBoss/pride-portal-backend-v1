@@ -1,21 +1,28 @@
-import { db } from "@/db";
-import { sql } from "drizzle-orm";
+/**
+ * Static backend landing page. Deliberately does NO database work so the
+ * production build never requires MongoDB, Cloudinary, or any other runtime
+ * service. All real functionality lives under /api/*.
+ */
+export const dynamic = "force-static";
 
-export const dynamic = "force-dynamic";
-
-export default async function HomePage() {
-  await db.execute(sql`select 1`);
-
+export default function HomePage() {
   return (
-    <main className="grid min-h-screen place-items-center px-6 py-12">
-      <section className="w-full max-w-2xl rounded-3xl bg-white p-10 shadow-[0_24px_60px_rgba(16,24,40,0.12)]">
-        <p className="m-0 text-sm uppercase tracking-[0.08em] text-slate-600">Starter template</p>
-        <h1 className="mt-4 text-[clamp(2rem,5vw,3.25rem)] font-semibold leading-[1.05] text-slate-950">
-          Arena Next.js PostgreSQL Starter
-        </h1>
-        <p className="mt-4 text-base text-slate-700">
-          Server-rendered with Next.js after a successful PostgreSQL query through Drizzle.
+    <main className="wrap">
+      <section className="card">
+        <p className="eyebrow">Pride Haven Staff Portal</p>
+        <h1>Backend API</h1>
+        <p>
+          This deployment serves the Staff Portal API only. There is no UI here — the frontend is a
+          separate project that talks to this backend over HTTPS.
         </p>
+        <ul>
+          <li>
+            Health check: <a href="/api/health">/api/health</a>
+          </li>
+          <li>
+            Authenticated API base: <code>/api/*</code>
+          </li>
+        </ul>
       </section>
     </main>
   );

@@ -1,10 +1,9 @@
-import { eq } from "drizzle-orm";
-import { db } from "@/db";
-import { staffAccounts } from "@/db/schema";
+import { updateById, type StaffAccountDoc } from "@/db";
 import { ApiError, json, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, publicStaff, requireActor, requirePermission } from "@/lib/auth";
 import { audit, getStaffOrThrow } from "@/lib/services";
+import { assertCloudinaryUrl } from "@/lib/media";
 import { canActOn, isRank } from "@/lib/permissions";
 
 export { OPTIONS } from "@/lib/route";
@@ -59,10 +58,12 @@ export const PATCH = route<Ctx>(async (req, ctx) => {
     if (!/^\d{2}-\d{2}$/.test(birthday)) throw new ApiError("bad_request", "`birthday` must be MM-DD.");
     patch.birthday = birthday;
   }
-  const avatarUrl = str(body, "avatarUrl", { max: 500 });
-  if (avatarUrl !== undefined) patch.avatarUrl = avatarUrl;
-  const bannerUrl = str(body, "bannerUrl", { max: 500 });
-  if (bannerUrl !== undefined) patch.bannerUrl = bannerUrl;
+  // Avatar/banner URLs must be genuine Cloudinary assets — arbitrary external
+  // URLs are rejected to prevent malicious resource embedding.
+  const avatarUrl = str(body, "avatarUrl", { max: 700 });
+  if (avatarUrl !== undefined) patch.avatarUrl = assertCloudinaryUrl(avatarUrl, "`avatarUrl`");
+  const bannerUrl = str(body, "bannerUrl", { max: 700 });
+  if (bannerUrl !== undefined) patch.bannerUrl = assertCloudinaryUrl(bannerUrl, "`bannerUrl`");
   const email = str(body, "email", { max: 160 });
   if (email !== undefined) patch.email = email;
 
@@ -70,11 +71,8 @@ export const PATCH = route<Ctx>(async (req, ctx) => {
   patch.updatedAt = new Date();
   patch.updatedBy = actor.realAccount.id;
 
-  const [updated] = await db
-    .update(staffAccounts)
-    .set(patch)
-    .where(eq(staffAccounts.id, id))
-    .returning();
+  const updated = await updateById<StaffAccountDoc>("staffAccounts", id, patch);
+  if (!updated) throw new ApiError("not_found", "Staff account not found.");
   await audit({ req, actor, action: "staff.updated", severity: "low", entityType: "staff", entityId: id, metadata: { fields: Object.keys(patch) } });
   return json(req, publicStaff(updated, { includePrivate: true, includeContact: true }));
 });

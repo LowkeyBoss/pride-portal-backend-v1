@@ -1,6 +1,13 @@
-import { and, desc, eq, isNull, sql } from "drizzle-orm";
-import { db } from "@/db";
-import { staffAccounts, staffSessions } from "@/db/schema";
+import {
+  findById,
+  findMany,
+  updateById,
+  updateManyDocs,
+  withTransaction,
+  type StaffAccountDoc,
+  type StaffSessionDoc,
+} from "@/db";
+import type { ClientSession } from "mongodb";
 import { ApiError, json, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, publicStaff, requireActor, requirePermission } from "@/lib/auth";
@@ -16,19 +23,22 @@ export const GET = route(async (req: Request) => {
   requirePermission(actor, "view:admin_sessions");
   const staffId = new URL(req.url).searchParams.get("staffId");
   const showIp = actor.permissions.has("view:ip_details");
-  const rows = await db
-    .select({ session: staffSessions, staff: staffAccounts })
-    .from(staffSessions)
-    .innerJoin(staffAccounts, eq(staffAccounts.id, staffSessions.staffId))
-    .where(and(isNull(staffSessions.revokedAt), staffId ? eq(staffSessions.staffId, staffId) : sql`true`))
-    .orderBy(desc(staffSessions.lastSeenAt))
-    .limit(200);
+  const rows = await findMany<StaffSessionDoc>(
+    "staffSessions",
+    { revokedAt: null, ...(staffId ? { staffId } : {}) },
+    { sort: { lastSeenAt: -1 }, limit: 200 },
+  );
+  const staffIds = [...new Set(rows.map((r) => r.staffId))];
+  const staffRows = await findMany<StaffAccountDoc>("staffAccounts", { _id: { $in: staffIds } });
+  const staffById = new Map(staffRows.map((s) => [s.id, s]));
   return json(req, {
-    items: rows.map((r) => ({
-      ...r.session,
-      ip: showIp ? r.session.ip : null,
-      staff: publicStaff(r.staff),
-    })),
+    items: rows
+      .filter((r) => staffById.has(r.staffId))
+      .map((r) => ({
+        ...r,
+        ip: showIp ? r.ip : null,
+        staff: publicStaff(staffById.get(r.staffId)!),
+      })),
     nextCursor: null,
   });
 });
@@ -46,15 +56,19 @@ export const POST = route(async (req: Request) => {
     throw new ApiError("forbidden", "Target is at or above your rank.");
   }
 
-  await db.transaction(async (tx) => {
-    await tx
-      .update(staffSessions)
-      .set({ revokedAt: new Date() })
-      .where(and(eq(staffSessions.staffId, staffId), isNull(staffSessions.revokedAt)));
-    await tx
-      .update(staffAccounts)
-      .set({ tokenVersion: target.tokenVersion + 1, updatedBy: actor.realAccount.id })
-      .where(eq(staffAccounts.id, staffId));
+  await withTransaction(async (session: ClientSession | undefined) => {
+    await updateManyDocs<StaffSessionDoc>(
+      "staffSessions",
+      { staffId, revokedAt: null },
+      { revokedAt: new Date() },
+      session,
+    );
+    await updateById(
+      "staffAccounts",
+      staffId,
+      { tokenVersion: target.tokenVersion + 1, updatedBy: actor.realAccount.id },
+      session,
+    );
   });
 
   await audit({ req, actor, action: "admin.sessions_revoked", severity: "critical", entityType: "staff", entityId: staffId });

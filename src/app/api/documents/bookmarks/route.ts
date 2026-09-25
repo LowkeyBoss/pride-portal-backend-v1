@@ -1,6 +1,12 @@
-import { and, eq } from "drizzle-orm";
-import { db } from "@/db";
-import { documentBookmarks } from "@/db/schema";
+import {
+  deleteOneDoc,
+  edgeId,
+  findMany,
+  findOne,
+  insertDoc,
+  isDupKeyError,
+  type DocumentBookmarkDoc,
+} from "@/db";
 import { boolValue, json, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, requireActor, requirePermission } from "@/lib/auth";
@@ -12,10 +18,9 @@ export const dynamic = "force-dynamic";
 export const GET = route(async (req: Request) => {
   const actor = await requireActor(req);
   requirePermission(actor, "view:documents");
-  const rows = await db
-    .select()
-    .from(documentBookmarks)
-    .where(eq(documentBookmarks.staffId, actor.account.id));
+  const rows = await findMany<DocumentBookmarkDoc>("documentBookmarks", {
+    staffId: actor.account.id,
+  });
   return json(req, { items: rows, nextCursor: null });
 });
 
@@ -28,22 +33,28 @@ export const POST = route(async (req: Request) => {
   const documentId = str(body, "documentId", { required: true })!;
   const bookmarked = boolValue(body, "bookmarked");
 
-  const [existing] = await db
-    .select()
-    .from(documentBookmarks)
-    .where(
-      and(eq(documentBookmarks.documentId, documentId), eq(documentBookmarks.staffId, actor.account.id)),
-    );
+  const existing = await findOne<DocumentBookmarkDoc>("documentBookmarks", {
+    documentId,
+    staffId: actor.account.id,
+  });
   const shouldExist = bookmarked ?? !existing;
 
   if (shouldExist && !existing) {
-    await db.insert(documentBookmarks).values({ documentId, staffId: actor.account.id });
+    try {
+      await insertDoc<DocumentBookmarkDoc>("documentBookmarks", {
+        _id: edgeId(documentId, actor.account.id),
+        documentId,
+        staffId: actor.account.id,
+        createdAt: new Date(),
+      });
+    } catch (err) {
+      if (!isDupKeyError(err)) throw err; // concurrent toggle — already exists
+    }
   } else if (!shouldExist && existing) {
-    await db
-      .delete(documentBookmarks)
-      .where(
-        and(eq(documentBookmarks.documentId, documentId), eq(documentBookmarks.staffId, actor.account.id)),
-      );
+    await deleteOneDoc<DocumentBookmarkDoc>("documentBookmarks", {
+      documentId,
+      staffId: actor.account.id,
+    });
   }
   return json(req, { documentId, bookmarked: shouldExist });
 });

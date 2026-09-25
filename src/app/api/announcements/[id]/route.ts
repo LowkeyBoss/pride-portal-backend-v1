@@ -1,6 +1,4 @@
-import { eq } from "drizzle-orm";
-import { db } from "@/db";
-import { announcements } from "@/db/schema";
+import { updateById } from "@/db";
 import { ApiError, boolValue, enumValue, json, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, requireActor, requirePermission } from "@/lib/auth";
@@ -30,7 +28,7 @@ export const PATCH = route<Ctx>(async (req, ctx) => {
     patch.status = status;
     if (status === "published") patch.publishedAt = new Date();
   }
-  const [row] = await db.update(announcements).set(patch).where(eq(announcements.id, id)).returning();
+  const row = await updateById("announcements", id, patch);
   if (!row) throw new ApiError("not_found", "Announcement not found.");
   await audit({ req, actor, action: "announcements.updated", severity: "moderate", entityId: id });
   return json(req, row);
@@ -41,11 +39,11 @@ export const DELETE = route<Ctx>(async (req, ctx) => {
   assertMutationAllowed(req, actor);
   requirePermission(actor, "delete:announcements");
   const { id } = await ctx.params;
-  const [row] = await db
-    .update(announcements)
-    .set({ archivedAt: new Date(), status: "archived", updatedBy: actor.realAccount.id })
-    .where(eq(announcements.id, id))
-    .returning();
+  const row = await updateById("announcements", id, {
+    archivedAt: new Date(),
+    status: "archived",
+    updatedBy: actor.realAccount.id,
+  });
   if (!row) throw new ApiError("not_found", "Announcement not found.");
   await audit({ req, actor, action: "announcements.deleted", severity: "high", entityId: id });
   return json(req, { ok: true });

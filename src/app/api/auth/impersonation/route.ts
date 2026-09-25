@@ -1,6 +1,4 @@
-import { eq } from "drizzle-orm";
-import { db } from "@/db";
-import { staffSessions } from "@/db/schema";
+import { updateById } from "@/db";
 import { ApiError, enumValue, json, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, publicStaff, requireActor, requirePermission } from "@/lib/auth";
@@ -29,10 +27,11 @@ export const POST = route(async (req: Request) => {
     throw new ApiError("forbidden", "Impersonation targets must be strictly lower rank.");
   }
 
-  await db
-    .update(staffSessions)
-    .set({ impersonatingId: target.id, impersonationMode: mode, impersonationStartedAt: new Date() })
-    .where(eq(staffSessions.id, actor.sessionId));
+  await updateById("staffSessions", actor.sessionId, {
+    impersonatingId: target.id,
+    impersonationMode: mode,
+    impersonationStartedAt: new Date(),
+  });
 
   await audit({
     req,
@@ -53,10 +52,11 @@ export const DELETE = route(async (req: Request) => {
   assertMutationAllowed(req, null);
   if (!actor.impersonating) throw new ApiError("conflict", "Not currently impersonating.");
 
-  await db
-    .update(staffSessions)
-    .set({ impersonatingId: null, impersonationMode: null, impersonationStartedAt: null })
-    .where(eq(staffSessions.id, actor.sessionId));
+  await updateById("staffSessions", actor.sessionId, {
+    impersonatingId: null,
+    impersonationMode: null,
+    impersonationStartedAt: null,
+  });
 
   await audit({
     req,

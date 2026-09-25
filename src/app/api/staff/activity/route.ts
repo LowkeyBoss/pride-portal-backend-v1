@@ -1,6 +1,5 @@
-import { and, desc, eq, lt, or, sql } from "drizzle-orm";
-import { db } from "@/db";
-import { staffActivity } from "@/db/schema";
+import { findMany, type StaffActivityDoc } from "@/db";
+import type { Filter } from "mongodb";
 import { ApiError, clampLimit, decodeCursor, encodeCursor, json } from "@/lib/http";
 import { route } from "@/lib/route";
 import { requireActor, requirePermission } from "@/lib/auth";
@@ -22,30 +21,28 @@ export const GET = route(async (req: Request) => {
     throw new ApiError("forbidden", "Missing required permission: view:staff_activity_all.");
   }
 
-  const rows = await db
-    .select()
-    .from(staffActivity)
-    .where(
-      and(
-        staffId ? eq(staffActivity.staffId, staffId) : canSeeAll ? sql`true` : eq(staffActivity.staffId, actor.account.id),
-        canSeeAll ? sql`true` : eq(staffActivity.visibility, "staff"),
-        cursor
-          ? or(
-              lt(staffActivity.createdAt, cursor.createdAt),
-              and(eq(staffActivity.createdAt, cursor.createdAt), lt(staffActivity.id, cursor.id)),
-            )
-          : sql`true`,
-      ),
-    )
-    .orderBy(desc(staffActivity.createdAt), desc(staffActivity.id))
-    .limit(limit + 1);
+  const filter: Filter<StaffActivityDoc> = {};
+  if (staffId) filter.staffId = staffId;
+  else if (!canSeeAll) filter.staffId = actor.account.id;
+  if (!canSeeAll) filter.visibility = "staff";
+  if (cursor) {
+    filter.$or = [
+      { createdAt: { $lt: cursor.createdAt } },
+      { createdAt: cursor.createdAt, _id: { $lt: cursor.id } },
+    ];
+  }
+
+  const rows = await findMany<StaffActivityDoc>("staffActivity", filter, {
+    sort: { createdAt: -1, _id: -1 },
+    limit: limit + 1,
+  });
 
   const page = rows.slice(0, limit);
   return json(req, {
     items: page,
     nextCursor:
       rows.length > limit && page.length
-        ? encodeCursor(page[page.length - 1].createdAt, page[page.length - 1].id)
+        ? encodeCursor(new Date(page[page.length - 1].createdAt), page[page.length - 1].id)
         : null,
   });
 });

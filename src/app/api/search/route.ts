@@ -1,7 +1,11 @@
-import { and, eq, ilike, isNull, or, sql } from "drizzle-orm";
-import { db } from "@/db";
-import { calendarEvents, changelogs, documents, staffAccounts } from "@/db/schema";
-import { ApiError, json } from "@/lib/http";
+import {
+  findMany,
+  type CalendarEventDoc,
+  type ChangelogDoc,
+  type DocumentDoc,
+  type StaffAccountDoc,
+} from "@/db";
+import { ApiError, escapeRegex, json } from "@/lib/http";
 import { route } from "@/lib/route";
 import { requireActor, requirePermission } from "@/lib/auth";
 import { enforceRateLimit } from "@/lib/services";
@@ -25,24 +29,20 @@ export const GET = route(async (req: Request) => {
     .split(",")
     .map((t) => t.trim())
     .filter((t): t is (typeof ALL_TYPES)[number] => (ALL_TYPES as readonly string[]).includes(t));
-  const pattern = `%${q.replace(/[%_]/g, (m) => `\\${m}`)}%`;
+  const rx = { $regex: escapeRegex(q), $options: "i" };
   const results: { type: string; id: string; title: string; snippet: string; href: string }[] = [];
 
   if (requested.includes("documents") && actor.permissions.has("view:documents")) {
     const canSeeDrafts = actor.permissions.has("view:documents_drafts");
-    const rows = await db
-      .select()
-      .from(documents)
-      .where(
-        and(
-          isNull(documents.archivedAt),
-          canSeeDrafts
-            ? sql`true`
-            : or(eq(documents.status, "published"), eq(documents.authorId, actor.account.id)),
-          or(ilike(documents.title, pattern), ilike(documents.body, pattern), ilike(documents.summary, pattern)),
-        ),
-      )
-      .limit(20);
+    const rows = await findMany<DocumentDoc>(
+      "documents",
+      {
+        archivedAt: null,
+        ...(canSeeDrafts ? {} : { $or: [{ status: "published" }, { authorId: actor.account.id }] }),
+        $and: [{ $or: [{ title: rx }, { body: rx }, { summary: rx }] }],
+      },
+      { limit: 20 },
+    );
     results.push(
       ...rows.map((r) => ({
         type: "documents",
@@ -55,20 +55,14 @@ export const GET = route(async (req: Request) => {
   }
 
   if (requested.includes("staff") && actor.permissions.has("view:staff")) {
-    const rows = await db
-      .select()
-      .from(staffAccounts)
-      .where(
-        and(
-          isNull(staffAccounts.archivedAt),
-          or(
-            ilike(staffAccounts.displayName, pattern),
-            ilike(staffAccounts.username, pattern),
-            ilike(staffAccounts.staffCode, pattern),
-          ),
-        ),
-      )
-      .limit(20);
+    const rows = await findMany<StaffAccountDoc>(
+      "staffAccounts",
+      {
+        archivedAt: null,
+        $or: [{ displayName: rx }, { username: rx }, { staffCode: rx }],
+      },
+      { limit: 20 },
+    );
     results.push(
       ...rows.map((r) => ({
         type: "staff",
@@ -81,16 +75,14 @@ export const GET = route(async (req: Request) => {
   }
 
   if (requested.includes("changelog") && actor.permissions.has("view:changelog")) {
-    const rows = await db
-      .select()
-      .from(changelogs)
-      .where(
-        and(
-          isNull(changelogs.archivedAt),
-          or(ilike(changelogs.title, pattern), ilike(changelogs.body, pattern), ilike(changelogs.version, pattern)),
-        ),
-      )
-      .limit(20);
+    const rows = await findMany<ChangelogDoc>(
+      "changelogs",
+      {
+        archivedAt: null,
+        $or: [{ title: rx }, { body: rx }, { version: rx }],
+      },
+      { limit: 20 },
+    );
     results.push(
       ...rows.map((r) => ({
         type: "changelog",
@@ -103,16 +95,14 @@ export const GET = route(async (req: Request) => {
   }
 
   if (requested.includes("calendar") && actor.permissions.has("view:calendar")) {
-    const rows = await db
-      .select()
-      .from(calendarEvents)
-      .where(
-        and(
-          isNull(calendarEvents.archivedAt),
-          or(ilike(calendarEvents.title, pattern), ilike(calendarEvents.description, pattern)),
-        ),
-      )
-      .limit(20);
+    const rows = await findMany<CalendarEventDoc>(
+      "calendarEvents",
+      {
+        archivedAt: null,
+        $or: [{ title: rx }, { description: rx }],
+      },
+      { limit: 20 },
+    );
     results.push(
       ...rows.map((r) => ({
         type: "calendar",

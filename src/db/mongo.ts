@@ -1,0 +1,460 @@
+/**
+ * Serverless-safe MongoDB access layer.
+ *
+ * - The client promise is cached on `globalThis`, so warm invocations reuse a
+ *   single connection pool instead of opening a new connection per request.
+ * - Nothing connects at import time: `next build` never touches MongoDB.
+ * - Missing configuration raises a safe 503 ApiError at request time.
+ * - All read helpers return API-shaped documents (`id`, never `_id`) so route
+ *   code and JSON responses never leak driver internals.
+ */
+import {
+  MongoClient,
+  type ClientSession,
+  type Collection,
+  type CreateIndexesOptions,
+  type Document,
+  type Filter,
+  type FindOptions,
+  type IndexDirection,
+  type OptionalUnlessRequiredId,
+  type Sort,
+  type UpdateFilter,
+} from "mongodb";
+import { ApiError } from "@/lib/errors";
+import { mongoDbName, requireMongoUri } from "@/lib/env";
+import type { Api, CollectionName } from "@/db/collections";
+
+/* ------------------------------ connection --------------------------- */
+
+const globalForMongo = globalThis as typeof globalThis & {
+  __prideMongoClientPromise?: Promise<MongoClient>;
+  __prideMongoIndexesPromise?: Promise<void>;
+};
+
+function deriveDbName(uri: string): string {
+  try {
+    const path = new URL(uri.replace("mongodb+srv://", "https://").replace("mongodb://", "https://"))
+      .pathname.replace(/^\//, "");
+    if (path) return path.split("?")[0];
+  } catch {
+    /* fall through to default */
+  }
+  return "pridehaven";
+}
+
+function clientPromise(): Promise<MongoClient> {
+  if (!globalForMongo.__prideMongoClientPromise) {
+    const uri = requireMongoUri();
+    const client = new MongoClient(uri, {
+      maxPoolSize: 10,
+      minPoolSize: 0,
+      maxIdleTimeMS: 30_000,
+      serverSelectionTimeoutMS: 10_000,
+    });
+    globalForMongo.__prideMongoClientPromise = client.connect().catch((err) => {
+      // Allow a later request to retry instead of caching a dead client.
+      globalForMongo.__prideMongoClientPromise = undefined;
+      throw err;
+    });
+  }
+  return globalForMongo.__prideMongoClientPromise;
+}
+
+export async function getMongoClient(): Promise<MongoClient> {
+  try {
+    return await clientPromise();
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    throw new ApiError("service_unavailable", "The database is temporarily unavailable.");
+  }
+}
+
+export async function getDb() {
+  const client = await getMongoClient();
+  // clientPromise() already threw a safe error when unconfigured, so this path
+  // is unreachable without a URI.
+  const uri = process.env.MONGODB_URI ?? "";
+  const name = mongoDbName() || deriveDbName(uri);
+  const db = client.db(name);
+  await ensureIndexes(db);
+  return db;
+}
+
+export async function collection<T extends Document = Document>(
+  name: CollectionName,
+): Promise<Collection<T>> {
+  const db = await getDb();
+  return db.collection<T>(name);
+}
+
+/* -------------------------------- indexes ---------------------------- */
+
+type IndexDef = {
+  collection: CollectionName;
+  spec: { [key: string]: IndexDirection };
+  options?: CreateIndexesOptions;
+};
+
+const INDEXES: IndexDef[] = [
+  { collection: "staffAccounts", spec: { username: 1 }, options: { unique: true, name: "username_uq" } },
+  { collection: "staffAccounts", spec: { staffCode: 1 }, options: { unique: true, name: "staff_code_uq" } },
+  {
+    collection: "staffAccounts",
+    spec: { discordId: 1 },
+    options: {
+      unique: true,
+      name: "discord_uq",
+      partialFilterExpression: { discordId: { $type: "string" } },
+    },
+  },
+  { collection: "staffAccounts", spec: { rank: 1 }, options: { name: "rank_idx" } },
+  { collection: "staffAccounts", spec: { status: 1 }, options: { name: "status_idx" } },
+  { collection: "staffSessions", spec: { staffId: 1 }, options: { name: "staff_idx" } },
+  { collection: "staffSessions", spec: { revokedAt: 1 }, options: { name: "active_idx" } },
+  {
+    collection: "staffSessions",
+    spec: { absoluteExpiresAt: 1 },
+    options: { expireAfterSeconds: 0, name: "ttl_expires" },
+  },
+  { collection: "loginEvents", spec: { staffId: 1 }, options: { name: "staff_idx" } },
+  { collection: "loginEvents", spec: { createdAt: -1, _id: -1 }, options: { name: "created_idx" } },
+  {
+    collection: "rateLimitHits",
+    spec: { expiresAt: 1 },
+    options: { expireAfterSeconds: 0, name: "ttl_expires" },
+  },
+  { collection: "rateLimitHits", spec: { bucket: 1, createdAt: 1 }, options: { name: "bucket_idx" } },
+  {
+    collection: "permissionOverrides",
+    spec: { scope: 1, subject: 1, permission: 1 },
+    options: { unique: true, name: "override_uq" },
+  },
+  { collection: "auditLogs", spec: { createdAt: -1, _id: -1 }, options: { name: "created_idx" } },
+  { collection: "auditLogs", spec: { actorId: 1 }, options: { name: "actor_idx" } },
+  { collection: "auditLogs", spec: { action: 1 }, options: { name: "action_idx" } },
+  { collection: "staffActivity", spec: { createdAt: -1 }, options: { name: "created_idx" } },
+  { collection: "staffActivity", spec: { staffId: 1, createdAt: -1 }, options: { name: "staff_idx" } },
+  { collection: "staffRecords", spec: { staffId: 1, createdAt: -1 }, options: { name: "staff_idx" } },
+  { collection: "staffHistory", spec: { staffId: 1, occurredAt: -1 }, options: { name: "staff_idx" } },
+  { collection: "evaluations", spec: { staffId: 1, createdAt: -1 }, options: { name: "staff_idx" } },
+  {
+    collection: "evaluationSchedules",
+    spec: { staffId: 1 },
+    options: { unique: true, name: "staff_uq" },
+  },
+  { collection: "trainingModules", spec: { slug: 1 }, options: { unique: true, name: "slug_uq" } },
+  {
+    collection: "trainingAssignments",
+    spec: { staffId: 1, moduleId: 1 },
+    options: { unique: true, name: "assignment_uq" },
+  },
+  { collection: "documents", spec: { slug: 1 }, options: { unique: true, name: "slug_uq" } },
+  { collection: "documents", spec: { category: 1, status: 1 }, options: { name: "category_idx" } },
+  {
+    collection: "documentRevisions",
+    spec: { documentId: 1, version: -1 },
+    options: { unique: true, name: "revision_uq" },
+  },
+  { collection: "documentCollaborators", spec: { documentId: 1 }, options: { name: "doc_idx" } },
+  { collection: "documentCollaborators", spec: { staffId: 1 }, options: { name: "staff_idx" } },
+  { collection: "documentBookmarks", spec: { staffId: 1 }, options: { name: "staff_idx" } },
+  { collection: "teams", spec: { slug: 1 }, options: { unique: true, name: "slug_uq" } },
+  { collection: "teamMembers", spec: { teamId: 1 }, options: { name: "team_idx" } },
+  { collection: "teamBulletins", spec: { teamId: 1, createdAt: -1 }, options: { name: "team_idx" } },
+  { collection: "commendations", spec: { staffId: 1, createdAt: -1 }, options: { name: "staff_idx" } },
+  { collection: "announcements", spec: { status: 1, createdAt: -1 }, options: { name: "status_idx" } },
+  { collection: "announcementReads", spec: { announcementId: 1 }, options: { name: "ann_idx" } },
+  { collection: "requests", spec: { status: 1, createdAt: -1 }, options: { name: "status_idx" } },
+  { collection: "suggestions", spec: { status: 1, createdAt: -1 }, options: { name: "status_idx" } },
+  { collection: "suggestionVotes", spec: { suggestionId: 1 }, options: { name: "sug_idx" } },
+  { collection: "calendarEvents", spec: { startsAt: 1 }, options: { name: "start_idx" } },
+  { collection: "notifications", spec: { staffId: 1, createdAt: -1 }, options: { name: "staff_idx" } },
+  { collection: "changelogs", spec: { releasedAt: -1 }, options: { name: "released_idx" } },
+  { collection: "applications", spec: { slug: 1 }, options: { unique: true, name: "slug_uq" } },
+  {
+    collection: "applicationSubmissions",
+    spec: { applicationId: 1, createdAt: -1 },
+    options: { name: "app_idx" },
+  },
+  {
+    collection: "applicationSubmissions",
+    spec: { createdAt: -1, _id: -1 },
+    options: { name: "created_idx" },
+  },
+  { collection: "profileLinks", spec: { staffId: 1 }, options: { name: "staff_idx" } },
+  { collection: "backgrounds", spec: { ownerId: 1 }, options: { name: "owner_idx" } },
+];
+
+/** Idempotent index setup, executed once per warm serverless instance. */
+export async function ensureIndexes(db: ReturnType<MongoClient["db"]>): Promise<void> {
+  if (!globalForMongo.__prideMongoIndexesPromise) {
+    globalForMongo.__prideMongoIndexesPromise = (async () => {
+      const byCollection = new Map<CollectionName, IndexDef[]>();
+      for (const def of INDEXES) {
+        const list = byCollection.get(def.collection) ?? [];
+        list.push(def);
+        byCollection.set(def.collection, list);
+      }
+      await Promise.all(
+        [...byCollection.entries()].map(async ([name, defs]) => {
+          try {
+            await db
+              .collection(name)
+              .createIndexes(defs.map((d) => ({ key: d.spec, ...d.options })));
+          } catch (err) {
+            // Index builds must never break request handling (e.g. during a
+            // rolling deploy against an older data shape). Log and continue.
+            console.error(
+              JSON.stringify({
+                level: "warn",
+                category: "index_build_failed",
+                collection: name,
+                timestamp: new Date().toISOString(),
+                message: err instanceof Error ? err.message : String(err),
+              }),
+            );
+          }
+        }),
+      );
+    })().catch((err) => {
+      globalForMongo.__prideMongoIndexesPromise = undefined;
+      throw err;
+    });
+  }
+  await globalForMongo.__prideMongoIndexesPromise;
+}
+
+/* ------------------------------ serialization ------------------------ */
+
+export function api<T extends { _id: string }>(doc: T): Api<Omit<T, "_id">> {
+  const { _id, ...rest } = doc;
+  return { ...(rest as Omit<T, "_id">), id: _id };
+}
+
+export function apiList<T extends { _id: string }>(docs: T[]): Api<Omit<T, "_id">>[] {
+  return docs.map(api);
+}
+
+/* ------------------------------- CRUD helpers ------------------------ */
+
+export type ListOptions = {
+  sort?: Sort;
+  limit?: number;
+  projection?: FindOptions["projection"];
+};
+
+export async function findById<T extends { _id: string }>(
+  name: CollectionName,
+  id: string,
+): Promise<Api<Omit<T, "_id">> | null> {
+  const col = await collection(name);
+  const doc = await col.findOne({ _id: id } as unknown as Filter<Document>);
+  return doc ? api(doc as unknown as T) : null;
+}
+
+export async function findOne<T extends { _id: string }>(
+  name: CollectionName,
+  filter: Filter<T>,
+): Promise<Api<Omit<T, "_id">> | null> {
+  const col = await collection(name);
+  const doc = await col.findOne(filter as Filter<Document>);
+  return doc ? api(doc as unknown as T) : null;
+}
+
+export async function findMany<T extends { _id: string }>(
+  name: CollectionName,
+  filter: Filter<T> = {},
+  opts: ListOptions = {},
+): Promise<Api<Omit<T, "_id">>[]> {
+  const col = await collection(name);
+  const cursor = col.find(filter as Filter<Document>, { projection: opts.projection });
+  if (opts.sort) cursor.sort(opts.sort);
+  if (opts.limit !== undefined) cursor.limit(opts.limit);
+  return apiList((await cursor.toArray()) as unknown as T[]);
+}
+
+export async function insertDoc<T extends { _id: string }>(
+  name: CollectionName,
+  doc: T,
+  session?: ClientSession,
+): Promise<Api<Omit<T, "_id">>> {
+  const col = await collection(name);
+  await col.insertOne(doc as unknown as OptionalUnlessRequiredId<Document>, session ? { session } : {});
+  return api(doc);
+}
+
+export async function insertManyDocs<T extends { _id: string }>(
+  name: CollectionName,
+  docs: T[],
+  session?: ClientSession,
+): Promise<void> {
+  if (!docs.length) return;
+  const col = await collection(name);
+  await col.insertMany(
+    docs as unknown as OptionalUnlessRequiredId<Document>[],
+    session ? { session } : {},
+  );
+}
+
+/** Update by id, then return the fresh document (null when not found). */
+export async function updateById<T extends { _id: string } = Document & { _id: string }>(
+  name: CollectionName,
+  id: string,
+  set: Record<string, unknown>,
+  session?: ClientSession,
+): Promise<Api<Omit<T, "_id">> | null> {
+  const col = await collection(name);
+  const opts = session ? { session } : {};
+  const result = await col.updateOne(
+    { _id: id } as unknown as Filter<Document>,
+    { $set: set } as UpdateFilter<Document>,
+    opts,
+  );
+  if (!result.matchedCount) return null;
+  const doc = await col.findOne({ _id: id } as unknown as Filter<Document>, opts);
+  return doc ? api(doc as unknown as T) : null;
+}
+
+/** Update the first match, then return the fresh document (null when not found). */
+export async function updateOneGet<T extends { _id: string }>(
+  name: CollectionName,
+  filter: Filter<T>,
+  set: Record<string, unknown>,
+  session?: ClientSession,
+): Promise<Api<Omit<T, "_id">> | null> {
+  const col = await collection(name);
+  const opts = session ? { session } : {};
+  const result = await col.updateOne(
+    filter as Filter<Document>,
+    { $set: set } as UpdateFilter<Document>,
+    opts,
+  );
+  if (!result.matchedCount) return null;
+  const doc = await col.findOne(filter as Filter<Document>, opts);
+  return doc ? api(doc as unknown as T) : null;
+}
+
+export async function updateManyDocs<T extends { _id: string }>(
+  name: CollectionName,
+  filter: Filter<T>,
+  set: Record<string, unknown>,
+  session?: ClientSession,
+): Promise<number> {
+  const col = await collection(name);
+  const result = await col.updateMany(
+    filter as Filter<Document>,
+    { $set: set } as UpdateFilter<Document>,
+    session ? { session } : {},
+  );
+  return result.modifiedCount;
+}
+
+/**
+ * Upsert, then return the fresh document. `insert` fields are only applied on
+ * insert (`$setOnInsert`).
+ */
+export async function upsertGet<T extends { _id: string }>(
+  name: CollectionName,
+  filter: Filter<T>,
+  set: Record<string, unknown>,
+  insert: Record<string, unknown>,
+  session?: ClientSession,
+): Promise<Api<Omit<T, "_id">>> {
+  const col = await collection(name);
+  const opts = session ? { session } : {};
+  await col.updateOne(
+    filter as Filter<Document>,
+    { $set: set, $setOnInsert: insert } as UpdateFilter<Document>,
+    { ...opts, upsert: true },
+  );
+  const doc = await col.findOne(filter as Filter<Document>, opts);
+  if (!doc) throw new Error(`Upsert for ${name} did not produce a document.`);
+  return api(doc as unknown as T);
+}
+
+export async function deleteOneDoc<T extends { _id: string }>(
+  name: CollectionName,
+  filter: Filter<T>,
+  session?: ClientSession,
+): Promise<number> {
+  const col = await collection(name);
+  const result = await col.deleteOne(filter as Filter<Document>, session ? { session } : {});
+  return result.deletedCount;
+}
+
+export async function deleteManyDocs<T extends { _id: string }>(
+  name: CollectionName,
+  filter: Filter<T>,
+  session?: ClientSession,
+): Promise<number> {
+  const col = await collection(name);
+  const result = await col.deleteMany(filter as Filter<Document>, session ? { session } : {});
+  return result.deletedCount;
+}
+
+export async function countDocs<T extends { _id: string }>(
+  name: CollectionName,
+  filter: Filter<T> = {},
+): Promise<number> {
+  const col = await collection(name);
+  return col.countDocuments(filter as Filter<Document>);
+}
+
+export function isDupKeyError(err: unknown): boolean {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "code" in err &&
+    (err as { code?: unknown }).code === 11000
+  );
+}
+
+/* ------------------------------ transactions ------------------------- */
+
+/**
+ * Run `fn` inside a MongoDB transaction when the deployment supports it
+ * (replica set / Atlas, including the free tier). Standalone single-node
+ * servers — e.g. a bare local `mongod` without `--replSet` — reject
+ * transactions; in that case the work is retried once WITHOUT a transaction
+ * so development and degraded environments keep working. Production on Atlas
+ * always takes the transactional path.
+ */
+export async function withTransaction<T>(
+  fn: (session: ClientSession | undefined) => Promise<T>,
+): Promise<T> {
+  const client = await getMongoClient();
+  const session = client.startSession();
+  try {
+    try {
+      let result!: T;
+      await session.withTransaction(async () => {
+        result = await fn(session);
+      });
+      return result;
+    } catch (err) {
+      if (isTransactionsUnsupported(err)) {
+        return fn(undefined);
+      }
+      throw err;
+    }
+  } finally {
+    await session.endSession();
+  }
+}
+
+function isTransactionsUnsupported(err: unknown): boolean {
+  if (typeof err !== "object" || err === null) return false;
+  const code = (err as { code?: unknown }).code;
+  const message = err instanceof Error ? err.message : String(err);
+  return (
+    code === 20 || // IllegalOperation
+    /Transaction numbers are only allowed on a replica set member or mongos/i.test(message) ||
+    /replica set/i.test(message)
+  );
+}
+
+/** Composite `_id` for edge documents (members, votes, reads, ...). */
+export function edgeId(a: string, b: string): string {
+  return `${a}::${b}`;
+}

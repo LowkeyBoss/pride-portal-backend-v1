@@ -1,6 +1,16 @@
-import { and, desc, eq, gte, lt, or, sql } from "drizzle-orm";
-import { db } from "@/db";
-import { auditLogs, staffActivity, authRateLimitHits, staffAccounts } from "@/db/schema";
+import {
+  collection,
+  countDocs,
+  deleteManyDocs,
+  findById,
+  findMany,
+  insertDoc,
+  type AuditLogDoc,
+  type RateLimitHitDoc,
+  type StaffAccount,
+  type StaffAccountDoc,
+  type StaffActivityDoc,
+} from "@/db";
 import { ApiError, clientIp, newId } from "@/lib/http";
 import type { Actor } from "@/lib/auth";
 
@@ -19,8 +29,8 @@ export async function audit(params: {
   metadata?: Record<string, unknown>;
 }) {
   try {
-    await db.insert(auditLogs).values({
-      id: newId("aud"),
+    await insertDoc<AuditLogDoc>("auditLogs", {
+      _id: newId("aud"),
       actorId: params.actor?.realAccount.id ?? params.actorId ?? null,
       impersonatedId: params.actor?.impersonating ? params.actor.account.id : null,
       action: params.action,
@@ -29,6 +39,7 @@ export async function audit(params: {
       severity: params.severity ?? "info",
       metadata: params.metadata ?? {},
       ip: params.req ? clientIp(params.req) : null,
+      createdAt: new Date(),
     });
   } catch (err) {
     console.error(
@@ -54,14 +65,15 @@ export async function recordActivity(params: {
   visibility?: "staff" | "private";
 }) {
   try {
-    await db.insert(staffActivity).values({
-      id: newId("act"),
+    await insertDoc<StaffActivityDoc>("staffActivity", {
+      _id: newId("act"),
       staffId: params.staffId,
       kind: params.kind,
       message: params.message,
       href: params.href ?? null,
       actorId: params.actorId ?? null,
       visibility: params.visibility ?? "staff",
+      createdAt: new Date(),
     });
   } catch {
     /* activity is best-effort */
@@ -71,74 +83,75 @@ export async function recordActivity(params: {
 /* ---------------------------- rate limiting -------------------------- */
 
 /**
- * Cross-execution rate limiter backed by PostgreSQL.
- * Uses a transaction-scoped advisory lock keyed by the bucket so concurrent
- * serverless executions serialise on the same counter.
+ * Cross-execution rate limiter backed by MongoDB (works across serverless
+ * invocations, unlike an in-memory map). Hits expire automatically via a TTL
+ * index; counting is approximate under heavy concurrency, which is acceptable
+ * for abuse throttling.
  */
 export async function rateLimit(
   bucket: string,
   max: number,
   windowMs: number,
 ): Promise<{ allowed: boolean; remaining: number; retryAfterSeconds: number }> {
-  const lockKey = hashKey(bucket);
-  const since = new Date(Date.now() - windowMs);
-  return db.transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(${lockKey})`);
-    await tx.delete(authRateLimitHits).where(lt(authRateLimitHits.createdAt, since));
-    const rows = await tx
-      .select({ count: sql<number>`count(*)::int` })
-      .from(authRateLimitHits)
-      .where(and(eq(authRateLimitHits.bucket, bucket), gte(authRateLimitHits.createdAt, since)));
-    const count = rows[0]?.count ?? 0;
-    if (count >= max) {
-      return {
-        allowed: false,
-        remaining: 0,
-        retryAfterSeconds: Math.ceil(windowMs / 1000),
-      };
-    }
-    await tx.insert(authRateLimitHits).values({ id: newId("rl"), bucket });
-    return { allowed: true, remaining: max - count - 1, retryAfterSeconds: 0 };
+  const now = new Date();
+  const since = new Date(now.getTime() - windowMs);
+  // Opportunistic cleanup of expired buckets (TTL index is the backstop).
+  await deleteManyDocs<RateLimitHitDoc>("rateLimitHits", { bucket, createdAt: { $lt: since } });
+  const count = await countDocs<RateLimitHitDoc>("rateLimitHits", {
+    bucket,
+    createdAt: { $gte: since },
   });
+  if (count >= max) {
+    return {
+      allowed: false,
+      remaining: 0,
+      retryAfterSeconds: Math.ceil(windowMs / 1000),
+    };
+  }
+  await insertDoc<RateLimitHitDoc>("rateLimitHits", {
+    _id: newId("rl"),
+    bucket,
+    createdAt: now,
+    expiresAt: new Date(now.getTime() + windowMs),
+  });
+  return { allowed: true, remaining: max - count - 1, retryAfterSeconds: 0 };
 }
 
 export async function enforceRateLimit(bucket: string, max: number, windowMs: number) {
   const result = await rateLimit(bucket, max, windowMs);
   if (!result.allowed) {
-    throw new ApiError("rate_limited", "Too many requests. Please slow down.");
+    throw new ApiError("rate_limited", "Too many requests. Please slow down.", {
+      retryAfterSeconds: result.retryAfterSeconds,
+    });
   }
+  return result;
 }
 
 export function rateLimitKey(req: Request, scope: string, identity?: string) {
   return `${scope}:${identity ?? clientIp(req) ?? "unknown"}`;
 }
 
-function hashKey(value: string): number {
-  let h = 2166136261;
-  for (let i = 0; i < value.length; i++) {
-    h ^= value.charCodeAt(i);
-    h = Math.imul(h, 16777619);
-  }
-  return h | 0;
-}
-
 /* ------------------------------- helpers ----------------------------- */
 
-export async function getStaffOrThrow(id: string) {
-  const [row] = await db.select().from(staffAccounts).where(eq(staffAccounts.id, id));
+export async function getStaffOrThrow(id: string): Promise<StaffAccount> {
+  const row = await findById<StaffAccountDoc>("staffAccounts", id);
   if (!row) throw new ApiError("not_found", "Staff account not found.");
   return row;
 }
 
 export async function nextStaffCode(): Promise<string> {
-  const rows = await db
-    .select({ code: staffAccounts.staffCode })
-    .from(staffAccounts)
-    .orderBy(desc(staffAccounts.staffCode))
-    .limit(1);
-  const last = rows[0]?.code ?? "PH-0000";
+  const col = await collection<StaffAccountDoc>("staffAccounts");
+  const docs = await col
+    .find({}, { projection: { staffCode: 1 } })
+    .sort({ staffCode: -1 })
+    .limit(1)
+    .toArray();
+  const last = docs[0]?.staffCode ?? "PH-0000";
   const n = Number(last.replace("PH-", "")) || 0;
   return `PH-${String(n + 1).padStart(4, "0")}`;
 }
 
-export { or };
+export async function staffByUsername(username: string): Promise<StaffAccount | null> {
+  const rows = await findMany<StaffAccountDoc>("staffAccounts", { username });
+  return rows[0] ?? null;
+}

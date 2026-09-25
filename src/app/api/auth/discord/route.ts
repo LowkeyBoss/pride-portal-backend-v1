@@ -1,24 +1,21 @@
 import { ApiError, corsHeaders } from "@/lib/http";
 import { route } from "@/lib/route";
 import { signToken } from "@/lib/auth";
+import { discordClientId, discordClientSecret, discordRedirectUri } from "@/lib/env";
+import { enforceRateLimit, rateLimitKey } from "@/lib/services";
 import { randomBytes } from "crypto";
 
 export { OPTIONS } from "@/lib/route";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-function discordRedirectUri(req: Request) {
-  return (
-    process.env.DISCORD_REDIRECT_URI ??
-    `${new URL(req.url).origin}/api/auth/discord/callback`
-  );
-}
-
 export const GET = route(async (req: Request) => {
-  const clientId = process.env.DISCORD_CLIENT_ID;
-  if (!clientId || !process.env.DISCORD_CLIENT_SECRET) {
+  const clientId = discordClientId();
+  if (!clientId || !discordClientSecret()) {
     throw new ApiError("not_implemented", "Discord OAuth is not configured.");
   }
+  await enforceRateLimit(rateLimitKey(req, "discord_start"), 20, 10 * 60 * 1000);
+
   const url = new URL(req.url);
   const requestedReturn = url.searchParams.get("returnTo") ?? "/";
   // Only relative return paths are permitted.
@@ -32,7 +29,7 @@ export const GET = route(async (req: Request) => {
 
   const authorize = new URL("https://discord.com/api/oauth2/authorize");
   authorize.searchParams.set("client_id", clientId);
-  authorize.searchParams.set("redirect_uri", discordRedirectUri(req));
+  authorize.searchParams.set("redirect_uri", discordRedirectUri(new URL(req.url).origin));
   authorize.searchParams.set("response_type", "code");
   authorize.searchParams.set("scope", "identify email");
   authorize.searchParams.set("state", state);

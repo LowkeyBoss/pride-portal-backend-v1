@@ -1,6 +1,4 @@
-import { and, eq, ne } from "drizzle-orm";
-import { db } from "@/db";
-import { staffAccounts, staffSessions } from "@/db/schema";
+import { updateById, updateManyDocs, withTransaction, type StaffSessionDoc } from "@/db";
 import { ApiError, json, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, hashPassword, requireActor, verifyPassword } from "@/lib/auth";
@@ -26,26 +24,31 @@ export const POST = route(async (req: Request) => {
   if (current === next) throw new ApiError("bad_request", "New password must be different.");
 
   const passwordHash = await hashPassword(next);
-  await db
-    .update(staffAccounts)
-    .set({
-      passwordHash,
-      mustChangePassword: false,
-      tokenVersion: actor.realAccount.tokenVersion + 1,
-      updatedAt: new Date(),
-      updatedBy: actor.realAccount.id,
-    })
-    .where(eq(staffAccounts.id, actor.realAccount.id));
+  const nextTokenVersion = actor.realAccount.tokenVersion + 1;
 
-  // Invalidate every other session for this account.
-  await db
-    .update(staffSessions)
-    .set({ revokedAt: new Date() })
-    .where(and(eq(staffSessions.staffId, actor.realAccount.id), ne(staffSessions.id, actor.sessionId)));
-  await db
-    .update(staffSessions)
-    .set({ tokenVersion: actor.realAccount.tokenVersion + 1 })
-    .where(eq(staffSessions.id, actor.sessionId));
+  // Bump the token version and revoke every OTHER session atomically so a
+  // concurrent request cannot slip in with the old credentials.
+  await withTransaction(async (session) => {
+    await updateById(
+      "staffAccounts",
+      actor.realAccount.id,
+      {
+        passwordHash,
+        mustChangePassword: false,
+        tokenVersion: nextTokenVersion,
+        updatedAt: new Date(),
+        updatedBy: actor.realAccount.id,
+      },
+      session,
+    );
+    await updateManyDocs<StaffSessionDoc>(
+      "staffSessions",
+      { staffId: actor.realAccount.id, _id: { $ne: actor.sessionId } },
+      { revokedAt: new Date() },
+      session,
+    );
+    await updateById("staffSessions", actor.sessionId, { tokenVersion: nextTokenVersion }, session);
+  });
 
   await audit({ req, actor, action: "auth.password_changed", severity: "high", entityType: "staff", entityId: actor.realAccount.id });
   return json(req, { ok: true, reauthenticationRequired: true });

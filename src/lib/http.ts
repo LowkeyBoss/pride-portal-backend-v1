@@ -1,38 +1,20 @@
 import { randomUUID, randomBytes } from "crypto";
+import { ApiError, type ErrorCode } from "@/lib/errors";
+import { corsHeaders, publicCorsHeaders } from "@/lib/cors";
+
+export { ApiError, type ErrorCode };
+export { corsHeaders, publicCorsHeaders, isAllowedOrigin, allowedOrigins } from "@/lib/cors";
 
 export function newId(prefix = "id"): string {
   return `${prefix}_${randomBytes(12).toString("hex")}`;
 }
 
+export function newRequestId(): string {
+  return randomUUID();
+}
+
 export const DEFAULT_BODY_LIMIT = 16 * 1024;
 export const DOCUMENT_BODY_LIMIT = 256 * 1024;
-
-export function allowedOrigins(): string[] {
-  const raw = [
-    process.env.FRONTEND_ORIGIN,
-    process.env.FRONTEND_ORIGIN_STAGING,
-    process.env.FRONTEND_ORIGIN_DEV,
-    process.env.NODE_ENV !== "production" ? "http://localhost:3000" : undefined,
-  ].filter(Boolean) as string[];
-  return [...new Set(raw.flatMap((v) => v.split(",")).map((v) => v.trim()).filter(Boolean))];
-}
-
-export function isAllowedOrigin(origin: string | null): boolean {
-  if (!origin) return false;
-  return allowedOrigins().includes(origin);
-}
-
-export function corsHeaders(req: Request): Record<string, string> {
-  const origin = req.headers.get("origin");
-  if (!origin || !isAllowedOrigin(origin)) return {};
-  return {
-    "Access-Control-Allow-Origin": origin,
-    "Access-Control-Allow-Credentials": "true",
-    "Access-Control-Allow-Methods": "GET,POST,PATCH,PUT,DELETE,OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, X-CSRF-Token, X-Requested-With",
-    "Access-Control-Max-Age": "600",
-  };
-}
 
 export function protectedHeaders(req: Request): Record<string, string> {
   return {
@@ -49,51 +31,20 @@ export function json(req: Request, data: unknown, status = 200, extra: HeadersIn
   });
 }
 
-export type ErrorCode =
-  | "bad_request"
-  | "unauthorized"
-  | "forbidden"
-  | "not_found"
-  | "conflict"
-  | "locked"
-  | "rate_limited"
-  | "not_implemented"
-  | "payload_too_large"
-  | "internal_error";
-
-const STATUS: Record<ErrorCode, number> = {
-  bad_request: 400,
-  unauthorized: 401,
-  forbidden: 403,
-  not_found: 404,
-  conflict: 409,
-  locked: 423,
-  rate_limited: 429,
-  not_implemented: 501,
-  payload_too_large: 413,
-  internal_error: 500,
-};
-
-export class ApiError extends Error {
-  code: ErrorCode;
-  status: number;
-  details?: unknown;
-  constructor(code: ErrorCode, message: string, details?: unknown) {
-    super(message);
-    this.code = code;
-    this.status = STATUS[code];
-    this.details = details;
-  }
-}
-
 export function errorResponse(req: Request, err: unknown) {
   if (err instanceof ApiError) {
+    const headers: Record<string, string> = protectedHeaders(req);
+    if (err.code === "rate_limited") {
+      const retry = (err.details as { retryAfterSeconds?: number } | undefined)
+        ?.retryAfterSeconds;
+      if (retry) headers["Retry-After"] = String(retry);
+    }
     return Response.json(
       { error: err.message, code: err.code, ...(err.details ? { details: err.details } : {}) },
-      { status: err.status, headers: protectedHeaders(req) },
+      { status: err.status, headers },
     );
   }
-  const requestId = randomUUID();
+  const requestId = newRequestId();
   const url = (() => {
     try {
       return new URL(req.url).pathname;
@@ -136,6 +87,11 @@ export async function readJson<T = Record<string, unknown>>(
 
 export function preflight(req: Request) {
   const headers = corsHeaders(req);
+  return new Response(null, { status: Object.keys(headers).length ? 204 : 403, headers });
+}
+
+export function publicPreflight(req: Request) {
+  const headers = publicCorsHeaders(req);
   return new Response(null, { status: Object.keys(headers).length ? 204 : 403, headers });
 }
 
@@ -194,6 +150,30 @@ export function dateValue(body: Record<string, unknown>, key: string): Date | un
   const d = new Date(String(v));
   if (Number.isNaN(d.getTime())) throw new ApiError("bad_request", `\`${key}\` must be a date.`);
   return d;
+}
+
+/**
+ * Coerce a plain JSON value into a record of string answers. Rejects nested
+ * objects/arrays so user input can never smuggle MongoDB operators into
+ * stored documents that are later used in queries.
+ */
+export function stringMap(body: Record<string, unknown>, key: string): Record<string, string> {
+  const raw = body[key] ?? {};
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new ApiError("bad_request", `\`${key}\` must be an object.`);
+  }
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (v === undefined || v === null) continue;
+    if (typeof v === "object") throw new ApiError("bad_request", `\`${key}.${k}\` must be a string.`);
+    out[k] = String(v);
+  }
+  return out;
+}
+
+/** Escape arbitrary user input for use inside a MongoDB $regex. */
+export function escapeRegex(input: string): string {
+  return input.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 /* ----------------------------- pagination ---------------------------- */

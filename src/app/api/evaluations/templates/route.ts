@@ -1,6 +1,4 @@
-import { isNull } from "drizzle-orm";
-import { db } from "@/db";
-import { evaluationTemplates } from "@/db/schema";
+import { findMany, type EvaluationTemplateDoc } from "@/db";
 import { json } from "@/lib/http";
 import { route } from "@/lib/route";
 import { requireActor, requirePermission } from "@/lib/auth";
@@ -12,9 +10,6 @@ export const dynamic = "force-dynamic";
 export const GET = route(async (req: Request) => {
   const actor = await requireActor(req);
   requirePermission(actor, "view:evaluations");
-  const rows = await db
-    .select()
-    .from(evaluationTemplates)
-    .where(isNull(evaluationTemplates.archivedAt));
+  const rows = await findMany<EvaluationTemplateDoc>("evaluationTemplates", { archivedAt: null });
   return json(req, { items: rows, nextCursor: null });
 });

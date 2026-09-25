@@ -1,6 +1,10 @@
-import { and, desc, eq, inArray, isNull, lt, or, sql } from "drizzle-orm";
-import { db } from "@/db";
-import { notifications } from "@/db/schema";
+import {
+  countDocs,
+  findMany,
+  updateManyDocs,
+  type NotificationDoc,
+} from "@/db";
+import type { Filter } from "mongodb";
 import { ApiError, boolValue, clampLimit, decodeCursor, encodeCursor, json, readJson } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, requireActor, requirePermission } from "@/lib/auth";
@@ -17,36 +21,32 @@ export const GET = route(async (req: Request) => {
   const cursor = decodeCursor(url.searchParams.get("cursor"));
   const unreadOnly = url.searchParams.get("unreadOnly") === "true";
 
-  const rows = await db
-    .select()
-    .from(notifications)
-    .where(
-      and(
-        eq(notifications.staffId, actor.account.id),
-        unreadOnly ? isNull(notifications.readAt) : sql`true`,
-        cursor
-          ? or(
-              lt(notifications.createdAt, cursor.createdAt),
-              and(eq(notifications.createdAt, cursor.createdAt), lt(notifications.id, cursor.id)),
-            )
-          : sql`true`,
-      ),
-    )
-    .orderBy(desc(notifications.createdAt), desc(notifications.id))
-    .limit(limit + 1);
+  const filter: Filter<NotificationDoc> = { staffId: actor.account.id };
+  if (unreadOnly) filter.readAt = null;
+  if (cursor) {
+    filter.$or = [
+      { createdAt: { $lt: cursor.createdAt } },
+      { createdAt: cursor.createdAt, _id: { $lt: cursor.id } },
+    ];
+  }
+
+  const rows = await findMany<NotificationDoc>("notifications", filter, {
+    sort: { createdAt: -1, _id: -1 },
+    limit: limit + 1,
+  });
 
   const page = rows.slice(0, limit);
-  const [unread] = await db
-    .select({ count: sql<number>`count(*)::int` })
-    .from(notifications)
-    .where(and(eq(notifications.staffId, actor.account.id), isNull(notifications.readAt)));
+  const unreadCount = await countDocs<NotificationDoc>("notifications", {
+    staffId: actor.account.id,
+    readAt: null,
+  });
 
   return json(req, {
     items: page,
-    unreadCount: unread?.count ?? 0,
+    unreadCount,
     nextCursor:
       rows.length > limit && page.length
-        ? encodeCursor(page[page.length - 1].createdAt, page[page.length - 1].id)
+        ? encodeCursor(new Date(page[page.length - 1].createdAt), page[page.length - 1].id)
         : null,
   });
 });
@@ -59,17 +59,14 @@ export const PATCH = route(async (req: Request) => {
   const body = await readJson(req);
   const all = boolValue(body, "all") ?? false;
   const read = boolValue(body, "read") ?? true;
-  const ids = Array.isArray(body.ids) ? (body.ids as string[]).map(String) : [];
+  const ids = Array.isArray(body.ids) ? (body.ids as unknown[]).map((v) => String(v)) : [];
   if (!all && !ids.length) throw new ApiError("bad_request", "Provide `ids` or `all: true`.");
+  if (ids.length > 500) throw new ApiError("bad_request", "Too many ids in one request.");
 
-  await db
-    .update(notifications)
-    .set({ readAt: read ? new Date() : null })
-    .where(
-      and(
-        eq(notifications.staffId, actor.account.id),
-        all ? sql`true` : inArray(notifications.id, ids),
-      ),
-    );
+  await updateManyDocs<NotificationDoc>(
+    "notifications",
+    { staffId: actor.account.id, ...(all ? {} : { _id: { $in: ids } }) },
+    { readAt: read ? new Date() : null },
+  );
   return json(req, { ok: true });
 });

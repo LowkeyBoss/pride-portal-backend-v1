@@ -1,6 +1,4 @@
-import { eq } from "drizzle-orm";
-import { db } from "@/db";
-import { staffSessions } from "@/db/schema";
+import { updateById } from "@/db";
 import { json } from "@/lib/http";
 import { route } from "@/lib/route";
 import { clearCookies, getActor } from "@/lib/auth";
@@ -13,10 +11,7 @@ export const dynamic = "force-dynamic";
 export const POST = route(async (req: Request) => {
   const actor = await getActor(req);
   if (actor) {
-    await db
-      .update(staffSessions)
-      .set({ revokedAt: new Date() })
-      .where(eq(staffSessions.id, actor.sessionId));
+    await updateById("staffSessions", actor.sessionId, { revokedAt: new Date() });
     await audit({ req, actor, action: "auth.logout", severity: "low" });
   }
   const res = json(req, { ok: true });

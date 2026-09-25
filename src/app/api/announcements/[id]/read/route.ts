@@ -1,6 +1,11 @@
-import { eq } from "drizzle-orm";
-import { db } from "@/db";
-import { announcementReads, announcements } from "@/db/schema";
+import {
+  edgeId,
+  findById,
+  insertDoc,
+  isDupKeyError,
+  type AnnouncementDoc,
+  type AnnouncementReadDoc,
+} from "@/db";
 import { ApiError, json } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, requireActor, requirePermission } from "@/lib/auth";
@@ -16,11 +21,17 @@ export const POST = route<Ctx>(async (req, ctx) => {
   assertMutationAllowed(req, actor);
   requirePermission(actor, "view:announcements");
   const { id } = await ctx.params;
-  const [ann] = await db.select().from(announcements).where(eq(announcements.id, id));
+  const ann = await findById<AnnouncementDoc>("announcements", id);
   if (!ann || ann.archivedAt) throw new ApiError("not_found", "Announcement not found.");
-  await db
-    .insert(announcementReads)
-    .values({ announcementId: id, staffId: actor.account.id })
-    .onConflictDoNothing();
+  try {
+    await insertDoc<AnnouncementReadDoc>("announcementReads", {
+      _id: edgeId(id, actor.account.id),
+      announcementId: id,
+      staffId: actor.account.id,
+      readAt: new Date(),
+    });
+  } catch (err) {
+    if (!isDupKeyError(err)) throw err; // already read — idempotent success
+  }
   return json(req, { ok: true, announcementId: id });
 });

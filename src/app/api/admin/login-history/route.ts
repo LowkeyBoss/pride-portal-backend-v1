@@ -1,6 +1,5 @@
-import { and, desc, eq, lt, or, sql } from "drizzle-orm";
-import { db } from "@/db";
-import { loginEvents, staffAccounts } from "@/db/schema";
+import { findMany, type LoginEventDoc, type StaffAccountDoc } from "@/db";
+import type { Filter } from "mongodb";
 import { clampLimit, decodeCursor, encodeCursor, json } from "@/lib/http";
 import { route } from "@/lib/route";
 import { publicStaff, requireActor, requirePermission } from "@/lib/auth";
@@ -18,34 +17,36 @@ export const GET = route(async (req: Request) => {
   const staffId = url.searchParams.get("staffId");
   const showIp = actor.permissions.has("view:ip_details");
 
-  const rows = await db
-    .select({ event: loginEvents, staff: staffAccounts })
-    .from(loginEvents)
-    .leftJoin(staffAccounts, eq(staffAccounts.id, loginEvents.staffId))
-    .where(
-      and(
-        staffId ? eq(loginEvents.staffId, staffId) : sql`true`,
-        cursor
-          ? or(
-              lt(loginEvents.createdAt, cursor.createdAt),
-              and(eq(loginEvents.createdAt, cursor.createdAt), lt(loginEvents.id, cursor.id)),
-            )
-          : sql`true`,
-      ),
-    )
-    .orderBy(desc(loginEvents.createdAt), desc(loginEvents.id))
-    .limit(limit + 1);
+  const filter: Filter<LoginEventDoc> = {};
+  if (staffId) filter.staffId = staffId;
+  if (cursor) {
+    filter.$or = [
+      { createdAt: { $lt: cursor.createdAt } },
+      { createdAt: cursor.createdAt, _id: { $lt: cursor.id } },
+    ];
+  }
+
+  const rows = await findMany<LoginEventDoc>("loginEvents", filter, {
+    sort: { createdAt: -1, _id: -1 },
+    limit: limit + 1,
+  });
 
   const page = rows.slice(0, limit);
+  const staffIds = [...new Set(page.map((r) => r.staffId).filter((v): v is string => Boolean(v)))];
+  const staffRows = staffIds.length
+    ? await findMany<StaffAccountDoc>("staffAccounts", { _id: { $in: staffIds } })
+    : [];
+  const staffById = new Map(staffRows.map((s) => [s.id, s]));
+
   return json(req, {
     items: page.map((r) => ({
-      ...r.event,
-      ip: showIp ? r.event.ip : null,
-      staff: r.staff ? publicStaff(r.staff) : null,
+      ...r,
+      ip: showIp ? r.ip : null,
+      staff: r.staffId && staffById.has(r.staffId) ? publicStaff(staffById.get(r.staffId)!) : null,
     })),
     nextCursor:
       rows.length > limit && page.length
-        ? encodeCursor(page[page.length - 1].event.createdAt, page[page.length - 1].event.id)
+        ? encodeCursor(new Date(page[page.length - 1].createdAt), page[page.length - 1].id)
         : null,
   });
 });

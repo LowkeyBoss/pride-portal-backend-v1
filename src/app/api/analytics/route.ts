@@ -1,16 +1,4 @@
-import { isNull, sql } from "drizzle-orm";
-import { db } from "@/db";
-import {
-  applicationSubmissions,
-  auditLogs,
-  documents,
-  evaluations,
-  loginEvents,
-  staffAccounts,
-  staffRecords,
-  suggestions,
-  trainingAssignments,
-} from "@/db/schema";
+import { collection } from "@/db";
 import { json } from "@/lib/http";
 import { route } from "@/lib/route";
 import { requireActor, requirePermission } from "@/lib/auth";
@@ -24,97 +12,185 @@ export const GET = route(async (req: Request) => {
   requirePermission(actor, "view:analytics");
   const sensitive = actor.permissions.has("view:analytics_sensitive");
 
-  const [staffAgg] = await db
-    .select({
-      total: sql<number>`count(*)::int`,
-      active: sql<number>`count(*) filter (where status = 'active')::int`,
-      suspended: sql<number>`count(*) filter (where status = 'suspended')::int`,
-      goodStanding: sql<number>`count(*) filter (where standing = 'good')::int`,
-      joinedLast30: sql<number>`count(*) filter (where joined_at > now() - interval '30 days')::int`,
-    })
-    .from(staffAccounts)
-    .where(isNull(staffAccounts.archivedAt));
+  const now = Date.now();
+  const last30 = new Date(now - 30 * 86400000);
+  const last90 = new Date(now - 90 * 86400000);
+  const last7 = new Date(now - 7 * 86400000);
 
-  const rankRows = await db
-    .select({ rank: staffAccounts.rank, count: sql<number>`count(*)::int` })
-    .from(staffAccounts)
-    .where(isNull(staffAccounts.archivedAt))
-    .groupBy(staffAccounts.rank);
+  const [staff, documents, training, evaluations, submissions, suggestions] = await Promise.all([
+    collection("staffAccounts"),
+    collection("documents"),
+    collection("trainingAssignments"),
+    collection("evaluations"),
+    collection("applicationSubmissions"),
+    collection("suggestions"),
+  ]);
 
-  const [docAgg] = await db
-    .select({
-      total: sql<number>`count(*)::int`,
-      published: sql<number>`count(*) filter (where status = 'published')::int`,
-      drafts: sql<number>`count(*) filter (where status = 'draft')::int`,
-    })
-    .from(documents)
-    .where(isNull(documents.archivedAt));
-
-  const [trainingAgg] = await db
-    .select({
-      assignments: sql<number>`count(*)::int`,
-      completed: sql<number>`count(*) filter (where status = 'completed')::int`,
-    })
-    .from(trainingAssignments);
-
-  const [evalAgg] = await db
-    .select({
-      total: sql<number>`count(*)::int`,
-      completedLast90: sql<number>`count(*) filter (where completed_at > now() - interval '90 days')::int`,
-      averageScore: sql<number | null>`round(avg(score))::int`,
-    })
-    .from(evaluations)
-    .where(isNull(evaluations.archivedAt));
-
-  const [submissionAgg] = await db
-    .select({
-      total: sql<number>`count(*)::int`,
-      last30: sql<number>`count(*) filter (where created_at > now() - interval '30 days')::int`,
-      accepted: sql<number>`count(*) filter (where status = 'accepted')::int`,
-    })
-    .from(applicationSubmissions);
-
-  const [suggestionAgg] = await db
-    .select({
-      total: sql<number>`count(*)::int`,
-      open: sql<number>`count(*) filter (where status = 'open')::int`,
-      implemented: sql<number>`count(*) filter (where status = 'implemented')::int`,
-    })
-    .from(suggestions)
-    .where(isNull(suggestions.archivedAt));
+  const [staffAgg, rankRows, docAgg, trainingAgg, evalAgg, submissionAgg, suggestionAgg] =
+    await Promise.all([
+      staff
+        .aggregate([
+          { $match: { archivedAt: null } },
+          {
+            $group: {
+              _id: null,
+              total: { $sum: 1 },
+              active: { $sum: { $cond: [{ $eq: ["$status", "active"] }, 1, 0] } },
+              suspended: { $sum: { $cond: [{ $eq: ["$status", "suspended"] }, 1, 0] } },
+              goodStanding: { $sum: { $cond: [{ $eq: ["$standing", "good"] }, 1, 0] } },
+              joinedLast30: { $sum: { $cond: [{ $gt: ["$joinedAt", last30] }, 1, 0] } },
+            },
+          },
+        ])
+        .toArray(),
+      staff
+        .aggregate([
+          { $match: { archivedAt: null } },
+          { $group: { _id: "$rank", count: { $sum: 1 } } },
+        ])
+        .toArray() as Promise<{ _id: string; count: number }[]>,
+      documents
+        .aggregate([
+          { $match: { archivedAt: null } },
+          {
+            $group: {
+              _id: null,
+              total: { $sum: 1 },
+              published: { $sum: { $cond: [{ $eq: ["$status", "published"] }, 1, 0] } },
+              drafts: { $sum: { $cond: [{ $eq: ["$status", "draft"] }, 1, 0] } },
+            },
+          },
+        ])
+        .toArray(),
+      training
+        .aggregate([
+          {
+            $group: {
+              _id: null,
+              assignments: { $sum: 1 },
+              completed: { $sum: { $cond: [{ $eq: ["$status", "completed"] }, 1, 0] } },
+            },
+          },
+        ])
+        .toArray(),
+      evaluations
+        .aggregate([
+          { $match: { archivedAt: null } },
+          {
+            $group: {
+              _id: null,
+              total: { $sum: 1 },
+              completedLast90: {
+                $sum: { $cond: [{ $gt: ["$completedAt", last90] }, 1, 0] },
+              },
+              averageScore: { $avg: "$score" },
+            },
+          },
+        ])
+        .toArray(),
+      submissions
+        .aggregate([
+          {
+            $group: {
+              _id: null,
+              total: { $sum: 1 },
+              last30: { $sum: { $cond: [{ $gt: ["$createdAt", last30] }, 1, 0] } },
+              accepted: { $sum: { $cond: [{ $eq: ["$status", "accepted"] }, 1, 0] } },
+            },
+          },
+        ])
+        .toArray(),
+      suggestions
+        .aggregate([
+          { $match: { archivedAt: null } },
+          {
+            $group: {
+              _id: null,
+              total: { $sum: 1 },
+              open: { $sum: { $cond: [{ $eq: ["$status", "open"] }, 1, 0] } },
+              implemented: { $sum: { $cond: [{ $eq: ["$status", "implemented"] }, 1, 0] } },
+            },
+          },
+        ])
+        .toArray(),
+    ]);
 
   let sensitiveMetrics: Record<string, unknown> | null = null;
   if (sensitive) {
-    const [loginAgg] = await db
-      .select({
-        last7: sql<number>`count(*) filter (where created_at > now() - interval '7 days')::int`,
-        failedLast7: sql<number>`count(*) filter (where created_at > now() - interval '7 days' and success = false)::int`,
-      })
-      .from(loginEvents);
-    const [auditAgg] = await db
-      .select({
-        last7: sql<number>`count(*) filter (where created_at > now() - interval '7 days')::int`,
-        critical: sql<number>`count(*) filter (where severity = 'critical')::int`,
-      })
-      .from(auditLogs);
-    const [recordAgg] = await db
-      .select({
-        warnings: sql<number>`count(*) filter (where type like '%warning')::int`,
-        last30: sql<number>`count(*) filter (where created_at > now() - interval '30 days')::int`,
-      })
-      .from(staffRecords)
-      .where(isNull(staffRecords.archivedAt));
-    sensitiveMetrics = { logins: loginAgg, audit: auditAgg, records: recordAgg };
+    const [logins, auditLogs, records] = await Promise.all([
+      collection("loginEvents"),
+      collection("auditLogs"),
+      collection("staffRecords"),
+    ]);
+    const [loginAgg, auditAgg, recordAgg] = await Promise.all([
+      logins
+        .aggregate([
+          {
+            $group: {
+              _id: null,
+              last7: { $sum: { $cond: [{ $gt: ["$createdAt", last7] }, 1, 0] } },
+              failedLast7: {
+                $sum: {
+                  $cond: [
+                    { $and: [{ $gt: ["$createdAt", last7] }, { $eq: ["$success", false] }] },
+                    1,
+                    0,
+                  ],
+                },
+              },
+            },
+          },
+        ])
+        .toArray(),
+      auditLogs
+        .aggregate([
+          {
+            $group: {
+              _id: null,
+              last7: { $sum: { $cond: [{ $gt: ["$createdAt", last7] }, 1, 0] } },
+              critical: { $sum: { $cond: [{ $eq: ["$severity", "critical"] }, 1, 0] } },
+            },
+          },
+        ])
+        .toArray(),
+      records
+        .aggregate([
+          { $match: { archivedAt: null } },
+          {
+            $group: {
+              _id: null,
+              warnings: {
+                $sum: { $cond: [{ $regexMatch: { input: "$type", regex: /warning$/ } }, 1, 0] } },
+              last30: { $sum: { $cond: [{ $gt: ["$createdAt", last30] }, 1, 0] } },
+            },
+          },
+        ])
+        .toArray(),
+    ]);
+    sensitiveMetrics = {
+      logins: loginAgg[0] ?? { last7: 0, failedLast7: 0 },
+      audit: auditAgg[0] ?? { last7: 0, critical: 0 },
+      records: recordAgg[0] ?? { warnings: 0, last30: 0 },
+    };
   }
+
+  const evalRow = (evalAgg[0] ?? {}) as { total?: number; completedLast90?: number; averageScore?: number | null };
 
   return json(req, {
     generatedAt: new Date().toISOString(),
-    staff: { ...staffAgg, byRank: Object.fromEntries(rankRows.map((r) => [r.rank, r.count])) },
-    documents: docAgg,
-    training: trainingAgg,
-    evaluations: evalAgg,
-    applications: submissionAgg,
-    suggestions: suggestionAgg,
+    staff: {
+      ...(staffAgg[0] ?? { total: 0, active: 0, suspended: 0, goodStanding: 0, joinedLast30: 0 }),
+      byRank: Object.fromEntries(rankRows.map((r) => [r._id, r.count])),
+    },
+    documents: docAgg[0] ?? { total: 0, published: 0, drafts: 0 },
+    training: trainingAgg[0] ?? { assignments: 0, completed: 0 },
+    evaluations: {
+      total: evalRow.total ?? 0,
+      completedLast90: evalRow.completedLast90 ?? 0,
+      averageScore: evalRow.averageScore == null ? null : Math.round(evalRow.averageScore),
+    },
+    applications: submissionAgg[0] ?? { total: 0, last30: 0, accepted: 0 },
+    suggestions: suggestionAgg[0] ?? { total: 0, open: 0, implemented: 0 },
     sensitive: sensitiveMetrics,
   });
 });

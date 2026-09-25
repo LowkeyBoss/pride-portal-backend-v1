@@ -1,14 +1,19 @@
 import { scrypt, randomBytes, timingSafeEqual, createHmac } from "crypto";
 import { promisify } from "util";
-import { and, eq, isNull } from "drizzle-orm";
-import { db } from "@/db";
-import { staffAccounts, staffSessions, permissionOverrides } from "@/db/schema";
 import {
-  ApiError,
-  clientIp,
-  isAllowedOrigin,
-  newId,
-} from "@/lib/http";
+  findById,
+  findMany,
+  insertDoc,
+  updateById,
+  type PermissionOverrideDoc,
+  type StaffAccount,
+  type StaffAccountDoc,
+  type StaffSession,
+  type StaffSessionDoc,
+} from "@/db";
+import { ApiError, clientIp, newId } from "@/lib/http";
+import { isAllowedOrigin } from "@/lib/cors";
+import { authSecret, cookieDomain, cookieSameSiteNone } from "@/lib/env";
 import {
   computeEffectivePermissions,
   isRank,
@@ -27,17 +32,6 @@ export const ABSOLUTE_SESSION_TTL_MS = 12 * 60 * 60 * 1000; // 12 hours
 export const IDLE_TIMEOUT_MS = 45 * 60 * 1000; // 45 minutes
 export const CLIENT_WARNING_MS = 5 * 60 * 1000; // 5 minutes
 
-function authSecret(): string {
-  const secret = process.env.AUTH_SECRET;
-  if (!secret || secret.length < 16) {
-    if (process.env.NODE_ENV === "production") {
-      throw new ApiError("internal_error", "Server auth is not configured.");
-    }
-    return "development-only-insecure-auth-secret";
-  }
-  return secret;
-}
-
 /* ------------------------------ passwords ---------------------------- */
 
 export async function hashPassword(password: string): Promise<string> {
@@ -51,7 +45,12 @@ export async function verifyPassword(password: string, stored: string): Promise<
   if (parts.length !== 3 || parts[0] !== "scrypt") return false;
   const [, salt, hash] = parts;
   const derived = (await scryptAsync(password, salt, 64)) as Buffer;
-  const expected = Buffer.from(hash, "hex");
+  let expected: Buffer;
+  try {
+    expected = Buffer.from(hash, "hex");
+  } catch {
+    return false;
+  }
   if (expected.length !== derived.length) return false;
   return timingSafeEqual(derived, expected);
 }
@@ -99,11 +98,44 @@ export function parseSessionToken(
   }
 }
 
-/* ------------------------------- cookies ----------------------------- */
+/* --------------------------- credential reading ---------------------- */
 
-function crossSite(): boolean {
-  return process.env.COOKIE_SAMESITE === "none";
+function readCookie(req: Request, name: string): string | null {
+  const header = req.headers.get("cookie");
+  if (!header) return null;
+  for (const part of header.split(";")) {
+    const [k, ...rest] = part.trim().split("=");
+    if (k === name) return rest.join("=");
+  }
+  return null;
 }
+
+function readBearer(req: Request): string | null {
+  const header = req.headers.get("authorization");
+  if (!header) return null;
+  const [scheme, token] = header.split(" ");
+  if (scheme !== "Bearer" || !token) return null;
+  return token;
+}
+
+/**
+ * Session credential: HttpOnly cookie first (browsers), then `Authorization:
+ * Bearer` (native apps, scripts, and non-browser clients). Both carry the
+ * same server-validated session token.
+ */
+export function readSessionCredential(req: Request): { token: string; via: "cookie" | "bearer" } | null {
+  const cookie = readCookie(req, SESSION_COOKIE);
+  if (cookie) return { token: cookie, via: "cookie" };
+  const bearer = readBearer(req);
+  if (bearer) return { token: bearer, via: "bearer" };
+  return null;
+}
+
+export function readCsrfCookie(req: Request): string | null {
+  return readCookie(req, CSRF_COOKIE);
+}
+
+/* ------------------------------- cookies ----------------------------- */
 
 export function sessionCookie(token: string, maxAgeMs = ABSOLUTE_SESSION_TTL_MS): string {
   return buildCookie(SESSION_COOKIE, token, { httpOnly: true, maxAgeMs });
@@ -125,8 +157,9 @@ function buildCookie(
   value: string,
   opts: { httpOnly: boolean; maxAgeMs: number },
 ): string {
-  const secure = process.env.NODE_ENV === "production" || crossSite();
-  const sameSite = crossSite() ? "None" : "Lax";
+  const crossSite = cookieSameSiteNone();
+  const secure = process.env.NODE_ENV === "production" || crossSite;
+  const sameSite = crossSite ? "None" : "Lax";
   const parts = [
     `${name}=${value}`,
     "Path=/",
@@ -135,19 +168,9 @@ function buildCookie(
   ];
   if (opts.httpOnly) parts.push("HttpOnly");
   if (secure) parts.push("Secure");
-  const domain = process.env.COOKIE_DOMAIN;
+  const domain = cookieDomain();
   if (domain) parts.push(`Domain=${domain}`);
   return parts.join("; ");
-}
-
-export function readCookie(req: Request, name: string): string | null {
-  const header = req.headers.get("cookie");
-  if (!header) return null;
-  for (const part of header.split(";")) {
-    const [k, ...rest] = part.trim().split("=");
-    if (k === name) return rest.join("=");
-  }
-  return null;
 }
 
 export function newCsrfToken(): string {
@@ -158,48 +181,46 @@ export function newCsrfToken(): string {
 
 export type Actor = {
   sessionId: string;
-  account: typeof staffAccounts.$inferSelect;
+  credential: "cookie" | "bearer";
+  account: StaffAccount;
   /** The real authenticated actor (never the impersonated user). */
-  realAccount: typeof staffAccounts.$inferSelect;
+  realAccount: StaffAccount;
   rank: Rank;
   permissions: Set<string>;
   impersonating: boolean;
   impersonationMode: "read_only" | "master" | null;
-  session: typeof staffSessions.$inferSelect;
+  session: StaffSession;
 };
 
 export async function loadOverrides(rank: string, staffId: string) {
-  const rows = await db.select().from(permissionOverrides);
-  return rows
-    .filter(
-      (r) =>
-        (r.scope === "rank" && r.subject === rank) || (r.scope === "user" && r.subject === staffId),
-    )
-    .map((r) => ({
-      scope: r.scope as "rank" | "user",
-      permission: r.permission,
-      effect: r.effect as "allow" | "deny",
-    }));
+  const rows = await findMany<PermissionOverrideDoc>("permissionOverrides", {
+    $or: [
+      { scope: "rank", subject: rank },
+      { scope: "user", subject: staffId },
+    ],
+  });
+  return rows.map((r) => ({
+    scope: r.scope as "rank" | "user",
+    permission: r.permission,
+    effect: r.effect as "allow" | "deny",
+  }));
 }
 
 export async function getActor(req: Request): Promise<Actor | null> {
-  const token = readCookie(req, SESSION_COOKIE);
-  if (!token) return null;
-  const parsed = parseSessionToken(token);
+  const credential = readSessionCredential(req);
+  if (!credential) return null;
+  const parsed = parseSessionToken(credential.token);
   if (!parsed) return null;
 
-  const [session] = await db.select().from(staffSessions).where(eq(staffSessions.id, parsed.sid));
+  const session = await findById<StaffSessionDoc>("staffSessions", parsed.sid);
   if (!session || session.revokedAt) return null;
 
   const now = Date.now();
-  if (session.absoluteExpiresAt.getTime() < now) return null;
-  if (now - session.lastSeenAt.getTime() > IDLE_TIMEOUT_MS) return null;
+  if (new Date(session.absoluteExpiresAt).getTime() < now) return null;
+  if (now - new Date(session.lastSeenAt).getTime() > IDLE_TIMEOUT_MS) return null;
 
-  const [account] = await db
-    .select()
-    .from(staffAccounts)
-    .where(and(eq(staffAccounts.id, session.staffId), isNull(staffAccounts.archivedAt)));
-  if (!account) return null;
+  const account = await findById<StaffAccountDoc>("staffAccounts", session.staffId);
+  if (!account || account.archivedAt) return null;
   if (account.tokenVersion !== session.tokenVersion) return null;
   if (account.tokenVersion !== parsed.tv) return null;
   if (account.status !== "active") return null;
@@ -209,11 +230,8 @@ export async function getActor(req: Request): Promise<Actor | null> {
   const mode = (session.impersonationMode as "read_only" | "master" | null) ?? null;
 
   if (session.impersonatingId) {
-    const [target] = await db
-      .select()
-      .from(staffAccounts)
-      .where(eq(staffAccounts.id, session.impersonatingId));
-    if (target) {
+    const target = await findById<StaffAccountDoc>("staffAccounts", session.impersonatingId);
+    if (target && !target.archivedAt) {
       effectiveAccount = target;
       impersonating = true;
     }
@@ -230,14 +248,16 @@ export async function getActor(req: Request): Promise<Actor | null> {
     for (const p of OWNER_ONLY) permissions.delete(p);
   }
 
-  // Touch idle timer (best effort).
-  await db
-    .update(staffSessions)
-    .set({ lastSeenAt: new Date() })
-    .where(eq(staffSessions.id, session.id));
+  // Touch the idle timer (best effort — a failure here must not log anyone out).
+  try {
+    await updateById("staffSessions", session.id, { lastSeenAt: new Date() });
+  } catch {
+    /* idle touch is best-effort */
+  }
 
   return {
     sessionId: session.id,
+    credential: credential.via,
     account: effectiveAccount,
     realAccount: account,
     rank,
@@ -261,7 +281,11 @@ export function requirePermission(actor: Actor, permission: string): void {
   }
 }
 
-export function assertMutationAllowed(req: Request, actor: Actor | null): void {
+export function assertMutationAllowed(
+  req: Request,
+  actor: Actor | null,
+  opts: { skipCsrf?: boolean } = {},
+): void {
   const method = req.method.toUpperCase();
   if (method === "GET" || method === "HEAD" || method === "OPTIONS") return;
 
@@ -270,10 +294,16 @@ export function assertMutationAllowed(req: Request, actor: Actor | null): void {
     throw new ApiError("forbidden", "Origin is not allowed.");
   }
 
-  const cookieToken = readCookie(req, CSRF_COOKIE);
-  const headerToken = req.headers.get("x-csrf-token");
-  if (cookieToken) {
-    if (!headerToken || headerToken !== cookieToken) {
+  // Cookie-authenticated browsers must present the double-submit CSRF token.
+  // Bearer-authenticated (non-browser) clients have no ambient credentials, so
+  // there is nothing for a cross-site request to ride on — no CSRF token needed.
+  // Login skips CSRF: it establishes the session, and stale cookies must never
+  // lock a user out of re-authenticating.
+  const viaCookie = readCookie(req, SESSION_COOKIE) != null || actor?.credential === "cookie";
+  if (!opts.skipCsrf && (viaCookie || readCsrfCookie(req))) {
+    const cookieToken = readCsrfCookie(req);
+    const headerToken = req.headers.get("x-csrf-token");
+    if (!cookieToken || !headerToken || headerToken !== cookieToken) {
       throw new ApiError("forbidden", "Invalid or missing CSRF token.");
     }
   }
@@ -295,31 +325,41 @@ function sameOrigin(req: Request, origin: string): boolean {
 
 export async function createSession(
   req: Request,
-  account: typeof staffAccounts.$inferSelect,
+  account: StaffAccount,
   label?: string,
 ) {
   const id = newId("sess");
   const now = new Date();
-  await db.insert(staffSessions).values({
-    id,
+  await insertDoc("staffSessions", {
+    _id: id,
     staffId: account.id,
     tokenVersion: account.tokenVersion,
     userAgent: req.headers.get("user-agent"),
     ip: clientIp(req),
     label: label ?? null,
+    trusted: false,
     createdAt: now,
     lastSeenAt: now,
     absoluteExpiresAt: new Date(now.getTime() + ABSOLUTE_SESSION_TTL_MS),
+    revokedAt: null,
+    impersonatingId: null,
+    impersonationMode: null,
+    impersonationStartedAt: null,
   });
   const token = createSessionToken(id, account.tokenVersion);
   const csrf = newCsrfToken();
-  return { sessionId: id, token, csrf, absoluteExpiresAt: new Date(now.getTime() + ABSOLUTE_SESSION_TTL_MS) };
+  return {
+    sessionId: id,
+    token,
+    csrf,
+    absoluteExpiresAt: new Date(now.getTime() + ABSOLUTE_SESSION_TTL_MS),
+  };
 }
 
-export function sessionTimings(session: typeof staffSessions.$inferSelect) {
-  const idleExpiresAt = new Date(session.lastSeenAt.getTime() + IDLE_TIMEOUT_MS);
+export function sessionTimings(session: StaffSession) {
+  const idleExpiresAt = new Date(new Date(session.lastSeenAt).getTime() + IDLE_TIMEOUT_MS);
   return {
-    absoluteExpiresAt: session.absoluteExpiresAt.toISOString(),
+    absoluteExpiresAt: new Date(session.absoluteExpiresAt).toISOString(),
     idleExpiresAt: idleExpiresAt.toISOString(),
     accessTokenTtlMs: ACCESS_TOKEN_TTL_MS,
     idleTimeoutMs: IDLE_TIMEOUT_MS,
@@ -329,7 +369,7 @@ export function sessionTimings(session: typeof staffSessions.$inferSelect) {
 
 /** Public shape of a staff account; strips secrets and (optionally) private fields. */
 export function publicStaff(
-  account: typeof staffAccounts.$inferSelect,
+  account: StaffAccount,
   opts: { includePrivate?: boolean; includeContact?: boolean } = {},
 ) {
   const base = {
@@ -365,3 +405,4 @@ export function publicStaff(
       : {}),
   };
 }
+
