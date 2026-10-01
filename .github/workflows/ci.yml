@@ -15,7 +15,6 @@ on:
 
 permissions:
   contents: read
-  checks: write   # DEBUG-LOG: lets the temporary "publish log" steps attach output to a check run
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -51,24 +50,16 @@ jobs:
         shell: bash
         run: npm test 2>&1 | tee test-output.log
 
-      - name: Publish test log (temporary debugging aid)
+      - name: Summarise tests
         if: always()
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const fs = require('fs');
-            const strip = (s) => s.replace(/\x1b\[[0-9;]*m/g, '');
-            let text = fs.existsSync('test-output.log') ? strip(fs.readFileSync('test-output.log', 'utf8')) : '(no log)';
-            if (text.length > 60000) text = '...(truncated)...\n' + text.slice(-60000);
-            await github.rest.checks.create({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              name: 'ci-test-log',
-              head_sha: context.sha,
-              status: 'completed',
-              conclusion: 'neutral',
-              output: { title: 'npm test output', summary: 'Full vitest output is in the details.', text: '```\n' + text + '\n```' },
-            });
+        shell: bash
+        run: |
+          {
+            echo "### npm test"
+            echo '```'
+            sed 's/\x1b\[[0-9;]*m//g' test-output.log | grep -E "Test Files|Tests " || echo "(no summary)"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build
         run: npm run build
@@ -142,26 +133,6 @@ jobs:
         run: |
           if [ -f e2e-report.md ]; then cat e2e-report.md >> "$GITHUB_STEP_SUMMARY"; fi
 
-      - name: Publish E2E report (temporary debugging aid)
-        if: always()
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const fs = require('fs');
-            let text = fs.existsSync('e2e-output.log') ? fs.readFileSync('e2e-output.log', 'utf8') : '(no output)';
-            const server = fs.existsSync('server.log') ? fs.readFileSync('server.log', 'utf8').split('\n').filter(l => !l.startsWith('{"level":"info"')).slice(-40).join('\n') : '';
-            text = text + '\n\n--- server.log (non-info lines, tail) ---\n' + server;
-            if (text.length > 60000) text = '...(truncated)...\n' + text.slice(-60000);
-            await github.rest.checks.create({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              name: 'e2e-report',
-              head_sha: context.sha,
-              status: 'completed',
-              conclusion: 'neutral',
-              output: { title: 'E2E verification output', summary: 'See details.', text: '```\n' + text + '\n```' },
-            });
-
   browser:
     name: Real-browser E2E (Chrome - cross-site CORS, cookies, CSRF)
     runs-on: ubuntu-latest
@@ -234,22 +205,3 @@ jobs:
         run: |
           if [ -f browser-e2e-report.md ]; then cat browser-e2e-report.md >> "$GITHUB_STEP_SUMMARY"; fi
 
-      - name: Publish browser report (temporary debugging aid)
-        if: always()
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const fs = require('fs');
-            let text = fs.existsSync('browser-output.log') ? fs.readFileSync('browser-output.log', 'utf8') : '(no output)';
-            const server = fs.existsSync('server.log') ? fs.readFileSync('server.log', 'utf8').split('\n').filter(l => !l.startsWith('{"level":"info"')).slice(-40).join('\n') : '';
-            text = text + '\n\n--- server.log (non-info lines, tail) ---\n' + server;
-            if (text.length > 60000) text = '...(truncated)...\n' + text.slice(-60000);
-            await github.rest.checks.create({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              name: 'browser-e2e-report',
-              head_sha: context.sha,
-              status: 'completed',
-              conclusion: 'neutral',
-              output: { title: 'Real-browser E2E output', summary: 'See details.', text: '```\n' + text + '\n```' },
-            });

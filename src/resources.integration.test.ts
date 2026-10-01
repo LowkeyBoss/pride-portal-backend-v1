@@ -13,6 +13,7 @@ import {
   call,
   describeResult,
   FRONTEND,
+  loginAs,
   seedAccount,
   seedActors,
   startTestDatabase,
@@ -593,5 +594,157 @@ describe.runIf(db.ready)("application review flow", () => {
     expect(late.status).toBe(404);
     const stillMissing = await call(publicList, "GET", "/api/public/applications", { origin: FRONTEND });
     expect(stillMissing.body).toEqual({ items: [], nextCursor: null }); // an empty list is a legitimate "closed" state
+  });
+});
+
+describe.runIf(db.ready)("own sessions and login history", () => {
+  it("lists my sessions, labels and revokes them, revoke-others keeps the current one — and nobody else's session is reachable", async () => {
+    await seedAccount({ username: "res-sessions", rank: "moderator" });
+    const first = await loginAs("res-sessions");
+    const second = await loginAs("res-sessions");
+    const { GET: list, POST: revokeOthers, PATCH: relabel, DELETE: revoke } = await import("@/app/api/auth/sessions/route");
+    const { GET: staff } = await import("@/app/api/staff/route");
+
+    const mine = await call(list, "GET", "/api/auth/sessions", authed(first));
+    expect(mine.status, describeResult(mine)).toBe(200);
+    expect(items(mine)).toHaveLength(2);
+    expect(items(mine).filter((x) => x.current)).toHaveLength(1);
+    expect(mine.text).not.toMatch(/token|csrf|hash|secret/i); // session rows never carry credentials
+    const otherId = items(mine).find((x) => !x.current)!.id as string;
+
+    expect((await call(relabel, "PATCH", "/api/auth/sessions", authed(first, { body: { id: otherId, label: "Phone", trusted: true } }))).status).toBe(200);
+    expect(items(await call(list, "GET", "/api/auth/sessions", authed(first))).find((x) => x.id === otherId)).toMatchObject({ label: "Phone", trusted: true });
+
+    // Someone else cannot read, relabel or revoke it (404, not 403: it does not exist for them).
+    expect((await call(relabel, "PATCH", "/api/auth/sessions", as(A.admin, { body: { id: otherId, label: "hax" } }))).status).toBe(404);
+    expect((await call(revoke, "DELETE", `/api/auth/sessions?id=${otherId}`, as(A.owner))).status).toBe(404);
+    expect(ids(await call(list, "GET", "/api/auth/sessions", as(A.admin)))).not.toContain(otherId);
+
+    // Revoking works and is immediate; the other session keeps working.
+    expect((await call(revoke, "DELETE", "/api/auth/sessions", authed(first))).status).toBe(400);
+    expect((await call(revoke, "DELETE", `/api/auth/sessions?id=${otherId}`, authed(first))).status).toBe(200);
+    expect((await call(staff, "GET", "/api/staff", authed(second))).status).toBe(401);
+    expect((await call(staff, "GET", "/api/staff", authed(first))).status).toBe(200);
+
+    // Revoke-all-others spares the session making the call.
+    const third = await loginAs("res-sessions");
+    expect((await call(revokeOthers, "POST", "/api/auth/sessions", authed(first))).status).toBe(200);
+    expect((await call(staff, "GET", "/api/staff", authed(third))).status).toBe(401);
+    expect((await call(staff, "GET", "/api/staff", authed(first))).status).toBe(200);
+    expect((await call(relabel, "PATCH", "/api/auth/sessions", authed(first, { body: { id: "sess_ghost", label: "x" } }))).status).toBe(404);
+  });
+
+  it("my login history shows my sign-ins and failed attempts, never someone else's, with no IP without permission", async () => {
+    const { GET: history } = await import("@/app/api/auth/login-history/route");
+    await seedAccount({ username: "res-history", rank: "moderator" });
+    expect((await loginAs("res-history", "definitely-wrong-password")).status).toBe(401);
+    const ok = await loginAs("res-history");
+    expect(ok.status).toBe(200);
+
+    const mine = await call(history, "GET", "/api/auth/login-history", authed(ok));
+    expect(mine.status, describeResult(mine)).toBe(200);
+    expect(items(mine).map((e) => e.success)).toEqual([true, false]); // newest first
+    expect(items(mine)[1]).toMatchObject({ reason: "bad_password", method: "password" });
+    expect(items(mine).every((e) => e.ip === null)).toBe(true); // a moderator lacks view:ip_details
+    expect(mine.text).not.toMatch(/identifier|passwordHash/);
+    // The owner's history is a different list.
+    const owners = await call(history, "GET", "/api/auth/login-history", as(A.owner));
+    expect(items(owners).every((e) => e.success === true)).toBe(true);
+    expect((await call(history, "GET", "/api/auth/login-history?cursor=garbage", authed(ok))).status).toBe(400);
+  });
+});
+
+describe.runIf(db.ready)("commendations", () => {
+  it("peers recognise each other (never themselves); the creator or a manager may archive", async () => {
+    const { GET: list, POST: create } = await import("@/app/api/commendations/route");
+    const { DELETE: archive } = await import("@/app/api/commendations/[id]/route");
+
+    expect((await call(create, "POST", "/api/commendations", as(A.junior, { body: { staffId: A.mod.id, message: "thanks" } }))).status).toBe(403); // juniors cannot commend
+    expect((await call(create, "POST", "/api/commendations", as(A.mod, { body: { staffId: A.mod.id, message: "me" } }))).status).toBe(403); // not yourself
+    expect((await call(create, "POST", "/api/commendations", as(A.mod, { body: { staffId: "staff_ghost", message: "x" } }))).status).toBe(404);
+    expect((await call(create, "POST", "/api/commendations", as(A.mod, { body: { staffId: A.junior.id } }))).status).toBe(400);
+
+    const one = await call(create, "POST", "/api/commendations", as(A.mod, { body: { staffId: A.junior.id, message: "Great shift" } }));
+    expect(one.status, describeResult(one)).toBe(201);
+    const two = await call(create, "POST", "/api/commendations", as(A.mod, { body: { staffId: A.junior.id, message: "Great week" } }));
+    const oneId = asRow(one).id as string;
+    const twoId = asRow(two).id as string;
+    expect(ids(await call(list, "GET", `/api/commendations?staffId=${A.junior.id}`, as(A.senior)))).toEqual(expect.arrayContaining([oneId, twoId]));
+
+    // Neither a bystander nor the recipient may archive; the creator and an admin may.
+    expect((await call(archive, "DELETE", `/api/commendations/${oneId}`, as(A.junior, { params: { id: oneId } }))).status).toBe(403);
+    expect((await call(archive, "DELETE", `/api/commendations/${oneId}`, as(A.senior, { params: { id: oneId } }))).status).toBe(403);
+    expect((await call(archive, "DELETE", `/api/commendations/${oneId}`, as(A.mod, { params: { id: oneId } }))).status).toBe(200);
+    expect((await call(archive, "DELETE", `/api/commendations/${twoId}`, as(A.admin, { params: { id: twoId } }))).status).toBe(200);
+    const left = ids(await call(list, "GET", `/api/commendations?staffId=${A.junior.id}`, as(A.senior)));
+    expect(left).not.toContain(oneId);
+    expect(left).not.toContain(twoId);
+    expect((await call(archive, "DELETE", `/api/commendations/${oneId}`, as(A.mod, { params: { id: oneId } }))).status).toBe(404); // already gone
+  });
+});
+
+describe.runIf(db.ready)("document order", () => {
+  it("a manager can reorder documents; the order persists; bad input is refused", async () => {
+    const { GET: list, POST: create } = await import("@/app/api/documents/route");
+    const { PATCH: reorder } = await import("@/app/api/documents/order/route");
+    for (const slug of ["res-order-a", "res-order-b", "res-order-c"]) {
+      expect((await call(create, "POST", "/api/documents", as(A.senior, { body: { slug, title: slug } }))).status).toBe(201);
+    }
+    const current = ids(await call(list, "GET", "/api/documents", as(A.admin))) as string[];
+    expect(current.length).toBeGreaterThanOrEqual(3);
+    const reversed = [...current].reverse();
+
+    expect((await call(reorder, "PATCH", "/api/documents/order", as(A.senior, { body: { order: reversed } }))).status).toBe(403); // manage:document_order is admin
+    expect((await call(reorder, "PATCH", "/api/documents/order", as(A.admin, { body: { order: "nope" } }))).status).toBe(400);
+    expect((await call(reorder, "PATCH", "/api/documents/order", as(A.admin, { body: { order: Array.from({ length: 501 }, (_, i) => `doc_${i}`) } }))).status).toBe(400);
+    const ok = await call(reorder, "PATCH", "/api/documents/order", as(A.admin, { body: { order: reversed } }));
+    expect(ok.status, describeResult(ok)).toBe(200);
+    expect(ids(await call(list, "GET", "/api/documents", as(A.admin)))).toEqual(reversed);
+  });
+});
+
+describe.runIf(db.ready)("team members and bulletins", () => {
+  it("owner creates a team; admins manage members and bulletins; juniors read; archived teams are closed", async () => {
+    const { GET: listTeams, POST: createTeam } = await import("@/app/api/teams/route");
+    const { DELETE: archiveTeam } = await import("@/app/api/teams/[id]/route");
+    const { GET: members, POST: addMember, DELETE: removeMember } = await import("@/app/api/teams/[id]/members/route");
+    const { GET: bulletins, POST: postBulletin } = await import("@/app/api/teams/[id]/bulletins/route");
+
+    const team = await call(createTeam, "POST", "/api/teams", as(A.owner, { body: { slug: "res-team", name: "Events team", color: "#ff66aa" } }));
+    expect(team.status, describeResult(team)).toBe(201);
+    const id = asRow(team).id as string;
+    const params = { id };
+
+    expect((await call(addMember, "POST", `/api/teams/${id}/members`, as(A.senior, { params, body: { staffId: A.junior.id } }))).status).toBe(403); // manage:team_members is admin
+    const added = await call(addMember, "POST", `/api/teams/${id}/members`, as(A.admin, { params, body: { staffId: A.junior.id, role: "scout" } }));
+    expect(added.status, describeResult(added)).toBe(201);
+    await call(addMember, "POST", `/api/teams/${id}/members`, as(A.admin, { params, body: { staffId: A.junior.id, role: "lead scout" } })); // idempotent: updates the role
+    expect((await call(addMember, "POST", `/api/teams/${id}/members`, as(A.admin, { params, body: { staffId: "staff_ghost" } }))).status).toBe(404);
+    expect((await call(addMember, "POST", "/api/teams/team_ghost/members", as(A.admin, { params: { id: "team_ghost" }, body: { staffId: A.junior.id } }))).status).toBe(404);
+
+    const roster = await call(members, "GET", `/api/teams/${id}/members`, as(A.junior, { params }));
+    expect(items(roster)).toHaveLength(1);
+    expect(items(roster)[0]).toMatchObject({ staffId: A.junior.id, role: "lead scout" });
+    expect(roster.text).not.toMatch(/passwordHash|tokenVersion|"email"/); // member cards use the public staff shape
+
+    expect((await call(removeMember, "DELETE", `/api/teams/${id}/members`, as(A.admin, { params }))).status).toBe(400);
+    expect((await call(removeMember, "DELETE", `/api/teams/${id}/members?staffId=${A.junior.id}`, as(A.admin, { params }))).status).toBe(200);
+    expect(items(await call(members, "GET", `/api/teams/${id}/members`, as(A.junior, { params })))).toHaveLength(0);
+
+    // Bulletins: pinned first, admins write, everyone reads.
+    expect((await call(postBulletin, "POST", `/api/teams/${id}/bulletins`, as(A.junior, { params, body: { title: "hax" } }))).status).toBe(403);
+    expect((await call(postBulletin, "POST", `/api/teams/${id}/bulletins`, as(A.admin, { params, body: {} }))).status).toBe(400);
+    await call(postBulletin, "POST", `/api/teams/${id}/bulletins`, as(A.admin, { params, body: { title: "Regular", body: "later" } }));
+    const pinned = await call(postBulletin, "POST", `/api/teams/${id}/bulletins`, as(A.admin, { params, body: { title: "Pinned", pinned: true } }));
+    expect(pinned.status, describeResult(pinned)).toBe(201);
+    expect(items(await call(bulletins, "GET", `/api/teams/${id}/bulletins`, as(A.junior, { params }))).map((b) => b.title)).toEqual(["Pinned", "Regular"]);
+
+    // Archiving the team closes it for writes and hides it from the default list.
+    expect((await call(archiveTeam, "DELETE", `/api/teams/${id}`, as(A.admin, { params }))).status).toBe(403); // owner-only
+    expect((await call(archiveTeam, "DELETE", `/api/teams/${id}`, as(A.owner, { params }))).status).toBe(200);
+    expect(ids(await call(listTeams, "GET", "/api/teams", as(A.junior)))).not.toContain(id);
+    expect(ids(await call(listTeams, "GET", "/api/teams?includeArchived=true", as(A.junior)))).toContain(id);
+    expect((await call(postBulletin, "POST", `/api/teams/${id}/bulletins`, as(A.admin, { params, body: { title: "late" } }))).status).toBe(404);
+    expect((await call(addMember, "POST", `/api/teams/${id}/members`, as(A.admin, { params, body: { staffId: A.mod.id } }))).status).toBe(404);
   });
 });
