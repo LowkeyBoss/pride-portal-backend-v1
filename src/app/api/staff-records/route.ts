@@ -9,7 +9,7 @@ import type { ClientSession } from "mongodb";
 import { ApiError, enumValue, json, newId, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, requireActor, requirePermission } from "@/lib/auth";
-import { audit } from "@/lib/services";
+import { assertStaffExists, audit } from "@/lib/services";
 
 export { OPTIONS } from "@/lib/route";
 export const runtime = "nodejs";
@@ -43,10 +43,12 @@ export const POST = route(async (req: Request) => {
   assertMutationAllowed(req, actor);
   requirePermission(actor, "create:records");
   const body = await readJson(req);
+  const staffId = str(body, "staffId", { required: true })!;
+  await assertStaffExists(staffId);
   const now = new Date();
   const row = await insertDoc<StaffRecordDoc>("staffRecords", {
     _id: newId("rec"),
-    staffId: str(body, "staffId", { required: true })!,
+    staffId,
     type: enumValue(body, "type", TYPES, true)!,
     severity: enumValue(body, "severity", SEVERITIES) ?? "low",
     visibility: enumValue(body, "visibility", ["private", "staff"] as const) ?? "private",

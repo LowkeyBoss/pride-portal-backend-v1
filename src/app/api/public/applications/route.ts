@@ -49,9 +49,16 @@ export const GET = route(async (req: Request) => {
   }));
   if (slug) {
     if (!items.length) throw new ApiError("not_found", "Application not found.");
-    return Response.json(items[0], { headers: { ...publicCorsHeaders(req), "Cache-Control": "no-store" } });
+    return Response.json(items[0], {
+      headers: { ...publicCorsHeaders(req), "Cache-Control": "no-store", Vary: "Origin" },
+    });
   }
-  return Response.json({ items }, { headers: { ...publicCorsHeaders(req), "Cache-Control": "no-store" } });
+  // `items: []` is a legitimate state (no application is currently open) and
+  // is NOT an error: clients must render an "applications closed" state.
+  return Response.json(
+    { items, nextCursor: null },
+    { headers: { ...publicCorsHeaders(req), "Cache-Control": "no-store", Vary: "Origin" } },
+  );
 });
 
 /** Public: submit an application. Rate limited via MongoDB-backed buckets. */

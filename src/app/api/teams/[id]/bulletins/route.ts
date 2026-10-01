@@ -1,5 +1,5 @@
-import { findMany, insertDoc, type TeamBulletinDoc } from "@/db";
-import { boolValue, json, newId, readJson, str } from "@/lib/http";
+import { findById, findMany, insertDoc, type TeamBulletinDoc, type TeamDoc } from "@/db";
+import { ApiError, boolValue, json, newId, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, requireActor, requirePermission } from "@/lib/auth";
 import { audit } from "@/lib/services";
@@ -28,6 +28,8 @@ export const POST = route<Ctx>(async (req, ctx) => {
   requirePermission(actor, "manage:team_bulletins");
   const { id } = await ctx.params;
   const body = await readJson(req);
+  const team = await findById<TeamDoc>("teams", id);
+  if (!team || team.archivedAt) throw new ApiError("not_found", "Team not found.");
   const now = new Date();
   const row = await insertDoc<TeamBulletinDoc>("teamBulletins", {
     _id: newId("bul"),

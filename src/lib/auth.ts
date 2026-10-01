@@ -247,7 +247,9 @@ export async function getActor(req: Request): Promise<Actor | null> {
 
   if (session.impersonatingId) {
     const target = await findById<StaffAccountDoc>("staffAccounts", session.impersonatingId);
-    if (target && !target.archivedAt) {
+    // A target that was archived or suspended AFTER impersonation began is no
+    // longer impersonatable: fall back to the real (lower-trust) identity.
+    if (target && !target.archivedAt && target.status === "active") {
       effectiveAccount = target;
       impersonating = true;
     }
@@ -284,9 +286,23 @@ export async function getActor(req: Request): Promise<Actor | null> {
   };
 }
 
-export async function requireActor(req: Request): Promise<Actor> {
+export async function requireActor(
+  req: Request,
+  opts: { allowPasswordChangePending?: boolean } = {},
+): Promise<Actor> {
   const actor = await getActor(req);
   if (!actor) throw new ApiError("unauthorized", "Authentication required.");
+  // Backend-authoritative `mustChangePassword`: an account holding a temporary
+  // password (new staff, or the seeded owner) can do nothing except change it,
+  // renew its session, read its own session, or log out. The frontend is not
+  // trusted to enforce this. The flag belongs to the REAL authenticated
+  // account, never to an impersonated one.
+  if (actor.realAccount.mustChangePassword && !opts.allowPasswordChangePending) {
+    throw new ApiError(
+      "password_change_required",
+      "You must change your temporary password before using the portal.",
+    );
+  }
   return actor;
 }
 
@@ -427,7 +443,6 @@ export function publicStaff(
           standingReason: account.standingReason,
           mustChangePassword: account.mustChangePassword,
           statusSince: account.statusSince,
-          tokenVersion: account.tokenVersion,
           settings: account.settings,
         }
       : {}),

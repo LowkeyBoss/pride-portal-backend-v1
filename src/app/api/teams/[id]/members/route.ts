@@ -1,14 +1,16 @@
 import {
   deleteOneDoc,
+  findById,
   findMany,
   upsertGet,
   type StaffAccountDoc,
+  type TeamDoc,
   type TeamMemberDoc,
 } from "@/db";
 import { ApiError, json, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, publicStaff, requireActor, requirePermission } from "@/lib/auth";
-import { audit } from "@/lib/services";
+import { assertStaffExists, audit } from "@/lib/services";
 
 export { OPTIONS } from "@/lib/route";
 export const runtime = "nodejs";
@@ -42,6 +44,9 @@ export const POST = route<Ctx>(async (req, ctx) => {
   const body = await readJson(req);
   const staffId = str(body, "staffId", { required: true })!;
   const role = str(body, "role", { max: 40 }) ?? "member";
+  const team = await findById<TeamDoc>("teams", id);
+  if (!team || team.archivedAt) throw new ApiError("not_found", "Team not found.");
+  await assertStaffExists(staffId);
   const row = await upsertGet<TeamMemberDoc>(
     "teamMembers",
     { teamId: id, staffId },

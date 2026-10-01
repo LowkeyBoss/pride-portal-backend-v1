@@ -150,6 +150,22 @@ export async function getStaffOrThrow(id: string): Promise<StaffAccount> {
   return row;
 }
 
+/**
+ * 404 unless every given staff id belongs to a real account (archived accounts
+ * still exist). Mutations that take a `staffId` call this so an invalid id can
+ * never create an orphaned record.
+ */
+export async function assertStaffExists(...ids: string[]): Promise<void> {
+  const unique = [...new Set(ids)];
+  if (!unique.length) return;
+  const rows = await findMany<StaffAccountDoc>(
+    "staffAccounts",
+    { _id: { $in: unique } },
+    { projection: { _id: 1 } },
+  );
+  if (rows.length !== unique.length) throw new ApiError("not_found", "Staff account not found.");
+}
+
 export async function nextStaffCode(): Promise<string> {
   const col = await collection<StaffAccountDoc>("staffAccounts");
   const docs = await col

@@ -1,6 +1,6 @@
 import { randomUUID, randomBytes } from "crypto";
 import { ApiError, type ErrorCode } from "@/lib/errors";
-import { corsHeaders, publicCorsHeaders } from "@/lib/cors";
+import { corsHeaders, publicCorsHeaders, PREFLIGHT_VARY } from "@/lib/cors";
 
 export { ApiError, type ErrorCode };
 export { corsHeaders, publicCorsHeaders, isAllowedOrigin, allowedOrigins } from "@/lib/cors";
@@ -78,21 +78,41 @@ export async function readJson<T = Record<string, unknown>>(
     throw new ApiError("payload_too_large", "Request body is too large.");
   }
   if (!text.trim()) return {} as T;
+  let parsed: unknown;
   try {
-    return JSON.parse(text) as T;
+    parsed = JSON.parse(text);
   } catch {
     throw new ApiError("bad_request", "Request body must be valid JSON.");
   }
+  // Every handler reads fields off the body, so it must be a JSON object.
+  // `null`, arrays and scalars are valid JSON but would crash property access.
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new ApiError("bad_request", "Request body must be a JSON object.");
+  }
+  return parsed as T;
+}
+
+/**
+ * Preflight response. Allowed origin -> 204 with the credentialed CORS
+ * headers. Anything else (unlisted, `null`, or no Origin at all) -> 403 with a
+ * JSON error and NO CORS headers, so the browser blocks the real request.
+ */
+function preflightResponse(headers: Record<string, string>) {
+  if (Object.keys(headers).length) {
+    return new Response(null, { status: 204, headers: { ...headers, Vary: PREFLIGHT_VARY } });
+  }
+  return Response.json(
+    { error: "Origin is not allowed.", code: "forbidden" },
+    { status: 403, headers: { Vary: PREFLIGHT_VARY, "Cache-Control": "no-store" } },
+  );
 }
 
 export function preflight(req: Request) {
-  const headers = corsHeaders(req);
-  return new Response(null, { status: Object.keys(headers).length ? 204 : 403, headers });
+  return preflightResponse(corsHeaders(req));
 }
 
 export function publicPreflight(req: Request) {
-  const headers = publicCorsHeaders(req);
-  return new Response(null, { status: Object.keys(headers).length ? 204 : 403, headers });
+  return preflightResponse(publicCorsHeaders(req));
 }
 
 /* ------------------------- validation helpers ------------------------ */
@@ -114,6 +134,39 @@ export function str(
   if (opts.max && value.length > opts.max)
     throw new ApiError("bad_request", `\`${key}\` is too long.`);
   return value;
+}
+
+/**
+ * Optional text that may be CLEARED: absent -> undefined (leave unchanged),
+ * `null` or "" -> null (clear it), otherwise a trimmed, length-checked string.
+ * `str()` cannot express this because it maps "" to undefined.
+ */
+export function nullableStr(
+  body: Record<string, unknown>,
+  key: string,
+  max: number,
+): string | null | undefined {
+  const raw = body[key];
+  if (raw === undefined) return undefined;
+  if (raw === null) return null;
+  if (typeof raw !== "string") {
+    throw new ApiError("bad_request", `\`${key}\` must be a string or null.`);
+  }
+  const value = raw.trim();
+  if (value.length > max) throw new ApiError("bad_request", `\`${key}\` is too long.`);
+  return value === "" ? null : value;
+}
+
+/** Validate a MM-DD birthday as a real calendar day (Feb 29 allowed). */
+export function assertBirthday(value: string, key = "birthday"): string {
+  const match = /^(\d{2})-(\d{2})$/.exec(value);
+  const daysInMonth = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  if (match) {
+    const month = Number(match[1]);
+    const day = Number(match[2]);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= daysInMonth[month - 1]) return value;
+  }
+  throw new ApiError("bad_request", `\`${key}\` must be a valid MM-DD date.`);
 }
 
 export function enumValue<T extends string>(

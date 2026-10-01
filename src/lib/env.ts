@@ -16,13 +16,85 @@ function read(name: string): string | undefined {
   return trimmed === "" ? undefined : trimmed;
 }
 
-function readList(name: string): string[] {
-  const raw = read(name);
+/** Split a list value into trimmed entries, tolerating quotes and brackets. */
+function originEntries(raw: string | undefined): string[] {
   if (!raw) return [];
   return raw
-    .split(",")
-    .map((v) => v.trim().replace(/\/+$/, ""))
+    .split(/[\s,;]+/)
+    .map((piece) => piece.trim().replace(/^[\s"'`[\]]+|[\s"'`[\]]+$/g, ""))
     .filter(Boolean);
+}
+
+function isWildcardOrNull(entry: string): boolean {
+  return entry === "*" || entry.toLowerCase() === "null";
+}
+
+function toOrigin(value: string): string | null {
+  try {
+    const url = new URL(value);
+    if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+    return url.origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Parse a list of browser origins from an environment value.
+ *
+ * Deliberately forgiving about HOW the list was typed into a dashboard (commas,
+ * semicolons, spaces or newlines as separators; stray quotes/brackets; a path
+ * or trailing slash after the origin) and strict about WHAT each entry is: it
+ * must be an http(s) URL, and is reduced to its canonical origin
+ * (`https://Example.com/app/` -> `https://example.com`). The literals `*` and
+ * `null` pass through so the CORS layer can recognise and refuse them. Entries
+ * that are not valid origins are dropped and reported once via a structured
+ * log line instead of silently never matching.
+ */
+export function parseOriginList(raw: string | undefined): string[] {
+  const out: string[] = [];
+  for (const entry of originEntries(raw)) {
+    if (isWildcardOrNull(entry)) {
+      out.push(entry.toLowerCase());
+      continue;
+    }
+    const origin = toOrigin(entry);
+    if (origin) out.push(origin);
+    else reportInvalidOrigin(entry);
+  }
+  return out;
+}
+
+const reportedInvalidOrigins = new Set<string>();
+function reportInvalidOrigin(entry: string) {
+  if (reportedInvalidOrigins.has(entry)) return;
+  reportedInvalidOrigins.add(entry);
+  console.warn(
+    JSON.stringify({
+      level: "warn",
+      category: "cors_origin_invalid",
+      timestamp: new Date().toISOString(),
+      message:
+        "Ignoring a CORS origin that is not a valid http(s) origin. Include the scheme, e.g. https://app.example.com",
+      entryLength: entry.length,
+    }),
+  );
+}
+
+function readList(name: string): string[] {
+  return parseOriginList(read(name));
+}
+
+/** Number of configured origin entries rejected as malformed (diagnostics only). */
+export function corsInvalidEntryCount(): number {
+  const names = ["CORS_ORIGINS", "FRONTEND_ORIGIN", "FRONTEND_ORIGIN_STAGING", "FRONTEND_ORIGIN_DEV"];
+  let invalid = 0;
+  for (const name of names) {
+    for (const entry of originEntries(read(name))) {
+      if (!isWildcardOrNull(entry) && !toOrigin(entry)) invalid++;
+    }
+  }
+  return invalid;
 }
 
 /* ------------------------------- database ---------------------------- */
@@ -60,6 +132,12 @@ export function authSecret(): string {
   return secret;
 }
 
+/** True when AUTH_SECRET is present and long enough to sign session tokens. */
+export function authSecretConfigured(): boolean {
+  const secret = read("AUTH_SECRET");
+  return Boolean(secret && secret.length >= 16);
+}
+
 /* --------------------------------- CORS ------------------------------ */
 
 export function corsOrigins(): string[] {
@@ -86,9 +164,15 @@ export function corsPublicOpen(): boolean {
   return readList("CORS_ORIGINS").includes("*");
 }
 
-/** First configured origin — used as the frontend base for OAuth redirects. */
+/**
+ * Frontend base URL used for OAuth redirects. `FRONTEND_URL` is the explicit,
+ * unambiguous setting; otherwise fall back to the first configured CORS
+ * origin (legacy behaviour).
+ */
 export function frontendBaseUrl(): string {
-  const first = corsOrigins().find((o) => o !== "*");
+  const explicit = parseOriginList(read("FRONTEND_URL")).find((o) => o !== "*" && o !== "null");
+  if (explicit) return explicit;
+  const first = corsOrigins().find((o) => o !== "*" && o !== "null");
   if (first) return first;
   return process.env.NODE_ENV === "production" ? "" : "http://localhost:3000";
 }
@@ -104,6 +188,10 @@ export function cookieDomain(): string | undefined {
 }
 
 /* -------------------------------- discord ---------------------------- */
+
+export function discordConfigured(): boolean {
+  return Boolean(read("DISCORD_CLIENT_ID") && read("DISCORD_CLIENT_SECRET"));
+}
 
 export function discordClientId(): string | undefined {
   return read("DISCORD_CLIENT_ID");

@@ -17,7 +17,7 @@ export const dynamic = "force-dynamic";
 
 /** Renews the access token + idle timer. Never extends the absolute lifetime. */
 export const POST = route(async (req: Request) => {
-  const actor = await requireActor(req);
+  const actor = await requireActor(req, { allowPasswordChangePending: true });
   assertMutationAllowed(req, null);
   const now = new Date();
   await updateById("staffSessions", actor.sessionId, { lastSeenAt: now });

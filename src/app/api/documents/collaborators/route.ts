@@ -1,13 +1,15 @@
 import {
   deleteOneDoc,
+  findById,
   updateOneGet,
   upsertGet,
   type DocumentCollaboratorDoc,
+  type DocumentDoc,
 } from "@/db";
 import { ApiError, enumValue, json, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, requireActor, requirePermission } from "@/lib/auth";
-import { audit } from "@/lib/services";
+import { assertStaffExists, audit } from "@/lib/services";
 
 export { OPTIONS } from "@/lib/route";
 export const runtime = "nodejs";
@@ -21,6 +23,9 @@ export const POST = route(async (req: Request) => {
   const documentId = str(body, "documentId", { required: true })!;
   const staffId = str(body, "staffId", { required: true })!;
   const role = enumValue(body, "role", ["editor", "viewer"] as const) ?? "editor";
+  const doc = await findById<DocumentDoc>("documents", documentId);
+  if (!doc || doc.archivedAt) throw new ApiError("not_found", "Document not found.");
+  await assertStaffExists(staffId);
   const row = await upsertGet<DocumentCollaboratorDoc>(
     "documentCollaborators",
     { documentId, staffId },

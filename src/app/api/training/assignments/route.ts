@@ -2,11 +2,12 @@ import {
   collection,
   findMany,
   type TrainingAssignmentDoc,
+  type TrainingModuleDoc,
 } from "@/db";
 import { ApiError, dateValue, json, newId, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, requireActor, requirePermission } from "@/lib/auth";
-import { audit, recordActivity } from "@/lib/services";
+import { assertStaffExists, audit, recordActivity } from "@/lib/services";
 
 export { OPTIONS } from "@/lib/route";
 export const runtime = "nodejs";
@@ -45,6 +46,18 @@ export const POST = route(async (req: Request) => {
   }
   const dueAt = dateValue(body, "dueAt") ?? null;
   const now = new Date();
+
+  // Every referenced staff member and (active) module must exist: assignments
+  // for unknown ids would be orphaned data nobody can ever see or complete.
+  await assertStaffExists(...staffIds);
+  const uniqueModuleIds = [...new Set(moduleIds)];
+  const modules = await findMany<TrainingModuleDoc>("trainingModules", {
+    _id: { $in: uniqueModuleIds },
+    archivedAt: null,
+  });
+  if (modules.length !== uniqueModuleIds.length) {
+    throw new ApiError("not_found", "Training module not found.");
+  }
 
   const col = await collection<TrainingAssignmentDoc>("trainingAssignments");
   await col.bulkWrite(

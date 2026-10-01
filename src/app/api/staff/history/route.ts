@@ -2,7 +2,7 @@ import { findMany, insertDoc, updateById, type StaffHistoryDoc } from "@/db";
 import { ApiError, dateValue, json, newId, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, requireActor, requirePermission } from "@/lib/auth";
-import { audit } from "@/lib/services";
+import { assertStaffExists, audit } from "@/lib/services";
 
 export { OPTIONS } from "@/lib/route";
 export const runtime = "nodejs";
@@ -27,11 +27,13 @@ export const POST = route(async (req: Request) => {
   assertMutationAllowed(req, actor);
   requirePermission(actor, "manage:staff_history");
   const body = await readJson(req);
+  const staffId = str(body, "staffId", { required: true })!;
+  await assertStaffExists(staffId);
   const id = newId("hist");
   const now = new Date();
   const row = await insertDoc<StaffHistoryDoc>("staffHistory", {
     _id: id,
-    staffId: str(body, "staffId", { required: true })!,
+    staffId,
     kind: str(body, "kind", { required: true, max: 40 })!,
     fromValue: str(body, "fromValue", { max: 120 }) ?? null,
     toValue: str(body, "toValue", { max: 120 }) ?? null,

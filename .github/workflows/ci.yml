@@ -17,6 +17,7 @@ on:
 
 permissions:
   contents: read
+  checks: write   # DEBUG-LOG: lets the temporary "publish log" step attach test output to a check run
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -67,7 +68,27 @@ jobs:
         run: npm run typecheck
 
       - name: Test
-        run: npm test
+        shell: bash
+        run: npm test 2>&1 | tee test-output.log
+
+      - name: Publish test log (temporary debugging aid)
+        if: always()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const strip = (s) => s.replace(/\x1b\[[0-9;]*m/g, '');
+            let text = fs.existsSync('test-output.log') ? strip(fs.readFileSync('test-output.log', 'utf8')) : '(no log)';
+            if (text.length > 60000) text = '...(truncated)...\n' + text.slice(-60000);
+            await github.rest.checks.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              name: 'ci-test-log',
+              head_sha: context.sha,
+              status: 'completed',
+              conclusion: 'neutral',
+              output: { title: 'npm test output', summary: 'Full vitest output is in the details.', text: '```\n' + text + '\n```' },
+            });
 
       - name: Build
         run: npm run build

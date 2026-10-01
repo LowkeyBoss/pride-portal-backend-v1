@@ -9,7 +9,7 @@ import type { ClientSession } from "mongodb";
 import { ApiError, enumValue, json, newId, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, requireActor, requirePermission } from "@/lib/auth";
-import { audit, recordActivity } from "@/lib/services";
+import { assertStaffExists, audit, recordActivity } from "@/lib/services";
 
 export { OPTIONS } from "@/lib/route";
 export const runtime = "nodejs";
@@ -47,6 +47,7 @@ export const POST = route(async (req: Request) => {
   const title = str(body, "title", { required: true, max: 160 })!;
   const text = str(body, "body", { max: 5000 }) ?? "";
   const mapped = WARNING_MAP[level];
+  await assertStaffExists(staffId);
 
   // The warning and its private counterpart are created atomically so one can
   // never exist without the other.

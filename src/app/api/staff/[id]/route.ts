@@ -1,5 +1,5 @@
 import { updateById, type StaffAccountDoc } from "@/db";
-import { ApiError, json, readJson, str } from "@/lib/http";
+import { ApiError, assertBirthday, json, nullableStr, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, publicStaff, requireActor, requirePermission } from "@/lib/auth";
 import { audit, getStaffOrThrow } from "@/lib/services";
@@ -47,25 +47,32 @@ export const PATCH = route<Ctx>(async (req, ctx) => {
   const patch: Record<string, unknown> = {};
   const displayName = str(body, "displayName", { max: 80 });
   if (displayName) patch.displayName = displayName;
-  const bio = str(body, "bio", { max: 1000 });
+  // Optional profile text can be CLEARED by sending null (or "").
+  const bio = nullableStr(body, "bio", 1000);
   if (bio !== undefined) patch.bio = bio;
-  const pronouns = str(body, "pronouns", { max: 40 });
+  const pronouns = nullableStr(body, "pronouns", 40);
   if (pronouns !== undefined) patch.pronouns = pronouns;
-  const timezone = str(body, "timezone", { max: 60 });
+  const timezone = nullableStr(body, "timezone", 60);
   if (timezone !== undefined) patch.timezone = timezone;
-  const birthday = str(body, "birthday", { max: 5 });
-  if (birthday !== undefined) {
-    if (!/^\d{2}-\d{2}$/.test(birthday)) throw new ApiError("bad_request", "`birthday` must be MM-DD.");
-    patch.birthday = birthday;
-  }
+  const birthday = nullableStr(body, "birthday", 5);
+  if (birthday !== undefined) patch.birthday = birthday === null ? null : assertBirthday(birthday);
   // Avatar/banner URLs must be genuine Cloudinary assets — arbitrary external
   // URLs are rejected to prevent malicious resource embedding.
-  const avatarUrl = str(body, "avatarUrl", { max: 700 });
-  if (avatarUrl !== undefined) patch.avatarUrl = assertCloudinaryUrl(avatarUrl, "`avatarUrl`");
-  const bannerUrl = str(body, "bannerUrl", { max: 700 });
-  if (bannerUrl !== undefined) patch.bannerUrl = assertCloudinaryUrl(bannerUrl, "`bannerUrl`");
-  const email = str(body, "email", { max: 160 });
-  if (email !== undefined) patch.email = email;
+  const avatarUrl = nullableStr(body, "avatarUrl", 700);
+  if (avatarUrl !== undefined) {
+    patch.avatarUrl = avatarUrl === null ? null : assertCloudinaryUrl(avatarUrl, "`avatarUrl`");
+  }
+  const bannerUrl = nullableStr(body, "bannerUrl", 700);
+  if (bannerUrl !== undefined) {
+    patch.bannerUrl = bannerUrl === null ? null : assertCloudinaryUrl(bannerUrl, "`bannerUrl`");
+  }
+  const email = nullableStr(body, "email", 160);
+  if (email !== undefined) {
+    if (email !== null && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw new ApiError("bad_request", "`email` must be a valid email address.");
+    }
+    patch.email = email;
+  }
 
   if (!Object.keys(patch).length) throw new ApiError("bad_request", "No supported fields provided.");
   patch.updatedAt = new Date();

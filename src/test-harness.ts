@@ -1,0 +1,299 @@
+/**
+ * Shared helpers for the MongoDB-backed integration test files.
+ * Test-only: never imported by route code.
+ *
+ * Database selection, in order:
+ *  1. TEST_MONGODB_URI — any reachable MongoDB (CI service container, or
+ *     `docker run --rm -p 27017:27017 mongo:7` locally). Every test FILE gets
+ *     its own uniquely named database (TEST_MONGODB_DB prefix, default
+ *     "pridehaven-integration-test") which is DROPPED when the file finishes,
+ *     so files can run in parallel. Never point this at data you care about.
+ *  2. mongodb-memory-server (downloads a mongod binary on first run;
+ *     environments blocking fastdl.mongodb.org cannot use this path).
+ *  3. Not ready: `ready` is false and the caller's `describe.runIf(ready)`
+ *     blocks are skipped, so unit tests always run.
+ */
+import { randomBytes } from "crypto";
+import { MongoMemoryServer } from "mongodb-memory-server";
+import { hashPassword } from "@/lib/auth";
+import { insertDoc } from "@/db/mongo";
+import type { StaffAccountDoc } from "@/db";
+
+export const API = "https://api.example.test";
+/** The one origin the test deployment lists in CORS_ORIGINS. */
+export const FRONTEND = "https://app.example.test";
+export const PASSWORD = "correct-horse-password-12";
+
+export type Cookies = Record<string, string>;
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type Handler = (req: Request, ctx?: any) => Promise<Response>;
+
+export type TestDatabase = { ready: boolean; stop: () => Promise<void> };
+
+export async function startTestDatabase(): Promise<TestDatabase> {
+  const env = process.env as Record<string, string | undefined>;
+  env.NODE_ENV = "test";
+  env.AUTH_SECRET = "integration-test-secret-long-enough";
+  env.CORS_ORIGINS = FRONTEND;
+  delete env.COOKIE_SAMESITE;
+  delete env.COOKIE_DOMAIN;
+
+  let memory: MongoMemoryServer | undefined;
+  let external = false;
+  let ready = false;
+  try {
+    const uri = env.TEST_MONGODB_URI?.trim();
+    if (uri) {
+      const prefix = env.TEST_MONGODB_DB?.trim() || "pridehaven-integration-test";
+      env.MONGODB_URI = uri;
+      env.MONGODB_DB = `${prefix}-${randomBytes(4).toString("hex")}`;
+      external = true;
+    } else {
+      memory = await MongoMemoryServer.create();
+      env.MONGODB_URI = memory.getUri();
+      env.MONGODB_DB = `pridehaven-test-${randomBytes(4).toString("hex")}`;
+    }
+    ready = true;
+  } catch (err) {
+    console.warn(
+      `[integration] Skipping MongoDB-backed tests: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
+  return {
+    ready,
+    stop: async () => {
+      if (ready) {
+        try {
+          const { getDb, getMongoClient } = await import("@/db/mongo");
+          if (external) await (await getDb()).dropDatabase();
+          await (await getMongoClient()).close();
+          (globalThis as Record<string, unknown>).__prideMongoClientPromise = undefined;
+          (globalThis as Record<string, unknown>).__prideMongoIndexesPromise = undefined;
+        } catch (err) {
+          console.warn(
+            `[integration] Cleanup failed: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        }
+      }
+      await memory?.stop();
+    },
+  };
+}
+
+/* ------------------------------- cookies ------------------------------ */
+
+export function rawSetCookies(res: Response): string[] {
+  const h = res.headers as Headers & { getSetCookie?: () => string[] };
+  return typeof h.getSetCookie === "function" ? h.getSetCookie.call(res.headers) : [];
+}
+
+export function parseSetCookies(res: Response): Cookies {
+  const out: Cookies = {};
+  for (const c of rawSetCookies(res)) {
+    const [pair] = c.split(";");
+    const eq = pair.indexOf("=");
+    if (eq > 0) out[pair.slice(0, eq).trim()] = pair.slice(eq + 1).trim();
+  }
+  return out;
+}
+
+export function cookieHeader(cookies: Cookies): string {
+  return Object.entries(cookies)
+    .map(([k, v]) => `${k}=${v}`)
+    .join("; ");
+}
+
+/** Attribute map of one raw Set-Cookie line, e.g. { name, value, httponly: true, samesite: "None" }. */
+export function cookieAttributes(raw: string): Record<string, string | true> {
+  const [pair, ...attrs] = raw.split(";").map((p) => p.trim());
+  const eq = pair.indexOf("=");
+  const out: Record<string, string | true> = { name: pair.slice(0, eq), value: pair.slice(eq + 1) };
+  for (const a of attrs) {
+    const i = a.indexOf("=");
+    if (i === -1) out[a.toLowerCase()] = true;
+    else out[a.slice(0, i).toLowerCase()] = a.slice(i + 1);
+  }
+  return out;
+}
+
+/* ------------------------------- calling ------------------------------ */
+
+let ipCounter = 0;
+/**
+ * A fresh client address per call. The API rate-limits by client IP, and
+ * requests without X-Forwarded-For all share one "unknown" bucket — dozens of
+ * logins from one test file would otherwise trip the real 20-per-10-minutes
+ * login limit. Tests that exercise the limiter pass an explicit `ip`.
+ */
+function nextIp(): string {
+  ipCounter += 1;
+  return `10.${(ipCounter >> 16) & 255}.${(ipCounter >> 8) & 255}.${ipCounter & 255}`;
+}
+
+export type CallOptions = {
+  body?: unknown;
+  /** Send this exact text as the body (for malformed-JSON tests). */
+  rawBody?: string;
+  cookies?: Cookies;
+  csrf?: string;
+  bearer?: string;
+  origin?: string;
+  ip?: string;
+  headers?: Record<string, string>;
+  /** Dynamic route params, e.g. { id: "staff_x" } for /api/staff/[id]. */
+  params?: Record<string, string>;
+};
+
+export type CallResult = {
+  status: number;
+  body: Record<string, unknown>;
+  text: string;
+  res: Response;
+};
+
+export async function call(
+  handler: Handler,
+  method: string,
+  path: string,
+  opts: CallOptions = {},
+): Promise<CallResult> {
+  const headers: Record<string, string> = {};
+  if (opts.body !== undefined || opts.rawBody !== undefined) {
+    headers["Content-Type"] = "application/json";
+  }
+  if (opts.cookies) headers.Cookie = cookieHeader(opts.cookies);
+  if (opts.csrf) headers["X-CSRF-Token"] = opts.csrf;
+  if (opts.bearer) headers.Authorization = `Bearer ${opts.bearer}`;
+  if (opts.origin !== undefined) headers.Origin = opts.origin;
+  headers["X-Forwarded-For"] = opts.ip ?? nextIp();
+  Object.assign(headers, opts.headers);
+
+  const body =
+    opts.rawBody !== undefined
+      ? opts.rawBody
+      : opts.body !== undefined
+        ? JSON.stringify(opts.body)
+        : undefined;
+  const ctx = opts.params ? { params: Promise.resolve(opts.params) } : undefined;
+  const res = await handler(new Request(`${API}${path}`, { method, headers, body }), ctx);
+
+  const text = await res.text();
+  let parsed: Record<string, unknown> = {};
+  try {
+    parsed = JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    /* non-JSON (e.g. preflight) */
+  }
+  return { status: res.status, body: parsed, text, res };
+}
+
+/** Failure message that includes the response body, so CI logs explain themselves. */
+export function describeResult(r: CallResult): string {
+  return `HTTP ${r.status} ${r.text.slice(0, 400)}`;
+}
+
+/* ------------------------------ accounts ------------------------------ */
+
+let staffCodeCounter = 1000;
+
+export async function seedAccount(
+  overrides: Partial<StaffAccountDoc> & { username: string },
+): Promise<StaffAccountDoc & { id: string }> {
+  const now = new Date();
+  staffCodeCounter += 1;
+  const doc = {
+    _id: `staff_${randomBytes(12).toString("hex")}`,
+    staffCode: `PH-${staffCodeCounter}`,
+    email: null,
+    displayName: overrides.username,
+    passwordHash: await hashPassword(PASSWORD),
+    rank: "junior_mod",
+    status: "active",
+    standing: "good",
+    standingReason: null,
+    statusSince: now,
+    mustChangePassword: false,
+    tokenVersion: 1,
+    discordId: null,
+    discordUsername: null,
+    avatarUrl: null,
+    bannerUrl: null,
+    birthday: null,
+    timezone: null,
+    pronouns: null,
+    bio: null,
+    joinedAt: now,
+    lastActiveAt: null,
+    settings: {},
+    archivedAt: null,
+    createdAt: now,
+    updatedAt: now,
+    createdBy: null,
+    updatedBy: null,
+    ...overrides,
+  } as StaffAccountDoc;
+  await insertDoc("staffAccounts", doc);
+  return { ...doc, id: doc._id };
+}
+
+export type Session = {
+  status: number;
+  body: Record<string, unknown>;
+  res: Response;
+  cookies: Cookies;
+  csrf: string;
+  token: string;
+};
+
+export async function loginAs(
+  username: string,
+  password: string = PASSWORD,
+  opts: CallOptions = {},
+): Promise<Session> {
+  const { POST } = await import("@/app/api/auth/login/route");
+  const r = await call(POST, "POST", "/api/auth/login", {
+    ...opts,
+    body: { username, password },
+  });
+  return {
+    status: r.status,
+    body: r.body,
+    res: r.res,
+    cookies: parseSetCookies(r.res),
+    csrf: String(r.body.csrfToken ?? ""),
+    token: String(r.body.accessToken ?? ""),
+  };
+}
+
+export type Actors = Record<
+  "owner" | "admin" | "senior" | "mod" | "junior",
+  { id: string; username: string; session: Session }
+>;
+
+/** One logged-in account per rank (owner > admin > senior_mod > moderator > junior_mod). */
+export async function seedActors(prefix: string): Promise<Actors> {
+  const ranks = {
+    owner: "owner",
+    admin: "admin",
+    senior: "senior_mod",
+    mod: "moderator",
+    junior: "junior_mod",
+  } as const;
+  const out = {} as Actors;
+  for (const [key, rank] of Object.entries(ranks) as [keyof typeof ranks, string][]) {
+    const username = `${prefix}-${key}`;
+    const account = await seedAccount({ username, rank });
+    const session = await loginAs(username);
+    if (session.status !== 200) {
+      throw new Error(`seed login failed for ${username}: HTTP ${session.status}`);
+    }
+    out[key] = { id: account.id, username, session };
+  }
+  return out;
+}
+
+/** Authenticated request options for a seeded session (cookies + CSRF). */
+export function authed(session: Session, extra: CallOptions = {}): CallOptions {
+  return { cookies: session.cookies, csrf: session.csrf, ...extra };
+}
