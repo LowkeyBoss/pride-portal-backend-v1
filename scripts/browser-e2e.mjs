@@ -102,7 +102,13 @@ function apiFetch(page, method, path, { json, csrf, headers } = {}) {
   );
 }
 
-const apiCookies = (context) => context.cookies(API);
+/**
+ * The API's cookies as Chrome stores them. Deliberately NOT context.cookies(API):
+ * Playwright hides Secure cookies from an http:// URL, so that call would return
+ * an empty list here (and make "the cookie is gone" checks pass vacuously).
+ */
+const apiHost = new URL(API).hostname;
+const apiCookies = async (context) => (await context.cookies()).filter((c) => c.domain.replace(/^\./, "") === apiHost);
 const byName = (cookies, name) => cookies.find((c) => c.name === name);
 
 /**
@@ -240,7 +246,7 @@ try {
   const logout1 = await apiFetch(page, "POST", "/api/auth/logout", { csrf: afterRenewToken });
   check("O1", "logout succeeds", logout1.ok && logout1.status === 200, JSON.stringify(logout1));
   cookies = await apiCookies(context);
-  check("O2", "Chrome removed both cookies", !byName(cookies, "ph_session") && !byName(cookies, "ph_csrf"), JSON.stringify(cookies.map((c) => c.name)));
+  check("O2", "Chrome removed both cookies (and the cookie jar was readable before: see L3)", !byName(cookies, "ph_session") && !byName(cookies, "ph_csrf"), JSON.stringify(cookies.map((c) => c.name)));
   const loggedOut = await apiFetch(page, "GET", "/api/auth/session");
   check("O3", "the session is gone", loggedOut.ok && loggedOut.body?.authenticated === false, JSON.stringify(loggedOut));
 

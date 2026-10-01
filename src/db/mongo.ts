@@ -30,6 +30,7 @@ import type { Api, CollectionName } from "@/db/collections";
 const globalForMongo = globalThis as typeof globalThis & {
   __prideMongoClientPromise?: Promise<MongoClient>;
   __prideMongoIndexesPromise?: Promise<void>;
+  __prideTransactionsWarned?: boolean;
 };
 
 function deriveDbName(uri: string): string {
@@ -457,6 +458,7 @@ export async function withTransaction<T>(
       return result;
     } catch (err) {
       if (isTransactionsUnsupported(err)) {
+        warnTransactionsUnavailable();
         return fn(undefined);
       }
       throw err;
@@ -464,6 +466,25 @@ export async function withTransaction<T>(
   } finally {
     await session.endSession();
   }
+}
+
+/**
+ * Multi-document writes silently losing atomicity would be a data-integrity
+ * trap, so a deployment on a standalone MongoDB says so — once per instance.
+ * (Atlas is always a replica set and never reaches this.)
+ */
+function warnTransactionsUnavailable() {
+  if (globalForMongo.__prideTransactionsWarned) return;
+  globalForMongo.__prideTransactionsWarned = true;
+  console.warn(
+    JSON.stringify({
+      level: "warn",
+      category: "transactions_unavailable",
+      timestamp: new Date().toISOString(),
+      message:
+        "MongoDB is not a replica set: multi-document writes run WITHOUT a transaction. Use a replica set (MongoDB Atlas always is) in production.",
+    }),
+  );
 }
 
 function isTransactionsUnsupported(err: unknown): boolean {
