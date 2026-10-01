@@ -16,7 +16,8 @@
 import { randomBytes } from "crypto";
 import { MongoMemoryServer } from "mongodb-memory-server";
 import { hashPassword } from "@/lib/auth";
-import { insertDoc } from "@/db/mongo";
+import { insertDoc, isDupKeyError } from "@/db/mongo";
+import { nextStaffCode } from "@/lib/services";
 import type { StaffAccountDoc } from "@/db";
 
 export const API = "https://api.example.test";
@@ -25,7 +26,6 @@ export const FRONTEND = "https://app.example.test";
 export const PASSWORD = "correct-horse-password-12";
 
 export type Cookies = Record<string, string>;
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type Handler = (req: Request, ctx?: any) => Promise<Response>;
 
 export type TestDatabase = { ready: boolean; stop: () => Promise<void> };
@@ -195,16 +195,12 @@ export function describeResult(r: CallResult): string {
 
 /* ------------------------------ accounts ------------------------------ */
 
-let staffCodeCounter = 1000;
-
 export async function seedAccount(
   overrides: Partial<StaffAccountDoc> & { username: string },
 ): Promise<StaffAccountDoc & { id: string }> {
   const now = new Date();
-  staffCodeCounter += 1;
-  const doc = {
+  const base = {
     _id: `staff_${randomBytes(12).toString("hex")}`,
-    staffCode: `PH-${staffCodeCounter}`,
     email: null,
     displayName: overrides.username,
     passwordHash: await hashPassword(PASSWORD),
@@ -232,9 +228,19 @@ export async function seedAccount(
     createdBy: null,
     updatedBy: null,
     ...overrides,
-  } as StaffAccountDoc;
-  await insertDoc("staffAccounts", doc);
-  return { ...doc, id: doc._id };
+  };
+  // Staff codes are allocated exactly as the API does (max + 1); retry if a
+  // concurrent seed or API call claimed the same code first.
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const doc = { ...base, staffCode: overrides.staffCode ?? (await nextStaffCode()) } as StaffAccountDoc;
+    try {
+      await insertDoc("staffAccounts", doc);
+      return { ...doc, id: doc._id };
+    } catch (err) {
+      if (!isDupKeyError(err) || overrides.staffCode) throw err;
+    }
+  }
+  throw new Error(`could not allocate a staff code for ${overrides.username}`);
 }
 
 export type Session = {

@@ -179,8 +179,13 @@ export function frontendBaseUrl(): string {
 
 /* -------------------------------- cookies ---------------------------- */
 
+/**
+ * Cross-site cookie mode. Case-insensitive on purpose: `COOKIE_SAMESITE=None`
+ * (the attribute's own spelling) must not silently degrade to Lax, which would
+ * make the browser drop the session cookie on every cross-site request.
+ */
 export function cookieSameSiteNone(): boolean {
-  return read("COOKIE_SAMESITE") === "none";
+  return read("COOKIE_SAMESITE")?.toLowerCase() === "none";
 }
 
 export function cookieDomain(): string | undefined {

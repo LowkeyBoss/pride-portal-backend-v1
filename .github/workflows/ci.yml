@@ -1,12 +1,10 @@
 name: CI
 
-# Lint, typecheck, test (including the MongoDB-backed integration suite) and
-# build on every push to main / arena branches and on every pull request.
-#
-# The integration suite runs against a disposable single-node REPLICA SET so
-# the transactional code paths (`withTransaction`) execute exactly as they do
-# on MongoDB Atlas. Nothing here touches production: the database is created
-# inside the runner and thrown away with it.
+# Lint, typecheck, test (including the MongoDB-backed integration suite),
+# build, and an end-to-end run of the verification harness against the real
+# production build served over HTTP. Every MongoDB here is a disposable
+# replica set inside the runner (the same transactional code paths Atlas uses);
+# nothing touches production.
 
 on:
   push:
@@ -17,7 +15,7 @@ on:
 
 permissions:
   contents: read
-  checks: write   # DEBUG-LOG: lets the temporary "publish log" step attach test output to a check run
+  checks: write   # DEBUG-LOG: lets the temporary "publish log" steps attach output to a check run
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -39,25 +37,7 @@ jobs:
           node-version: 22
           cache: npm
 
-      - name: Start MongoDB (single-node replica set)
-        run: |
-          docker run -d --name mongo -p 127.0.0.1:27017:27017 mongo:7 \
-            --replSet rs0 --bind_ip_all
-          for i in $(seq 1 40); do
-            if docker exec mongo mongosh --quiet --eval 'db.runCommand({ping:1}).ok' >/dev/null 2>&1; then break; fi
-            sleep 2
-          done
-          docker exec mongo mongosh --quiet --eval \
-            'rs.initiate({_id:"rs0",members:[{_id:0,host:"127.0.0.1:27017"}]})'
-          for i in $(seq 1 40); do
-            if [ "$(docker exec mongo mongosh --quiet --eval 'db.hello().isWritablePrimary')" = "true" ]; then
-              echo "MongoDB primary is ready"; exit 0
-            fi
-            sleep 2
-          done
-          echo "MongoDB primary did not become ready" >&2
-          docker logs mongo | tail -50
-          exit 1
+      - uses: ./.github/actions/start-mongo
 
       - run: npm ci
 
@@ -92,3 +72,92 @@ jobs:
 
       - name: Build
         run: npm run build
+
+  e2e:
+    name: E2E over HTTP (production build + real MongoDB)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      MONGODB_URI: mongodb://127.0.0.1:27017/?directConnection=true
+      MONGODB_DB: pridehaven-e2e
+      CORS_ORIGINS: https://staff-portal-dev-v1.vercel.app
+      COOKIE_SAMESITE: none
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: ./.github/actions/start-mongo
+
+      - run: npm ci
+
+      - name: Generate throwaway secrets for this run
+        run: |
+          for name in AUTH_SECRET E2E_PASSWORD E2E_NEW_PASSWORD; do
+            value=$(openssl rand -hex 24)
+            echo "::add-mask::$value"
+            echo "$name=$value" >> "$GITHUB_ENV"
+          done
+
+      - name: Build
+        run: npm run build
+
+      - name: Seed the owner account (the real provisioning path)
+        env:
+          SEED_OWNER_USERNAME: e2e-owner
+          SEED_OWNER_PASSWORD: ${{ env.E2E_PASSWORD }}
+        run: node scripts/seed.mjs
+
+      - name: Start the production server
+        run: |
+          nohup npm start > server.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:3000/api/health >/dev/null 2>&1; then echo "server up"; exit 0; fi
+            sleep 1
+          done
+          cat server.log; exit 1
+
+      - name: Verify (unauthenticated + authenticated sequence)
+        env:
+          BASE_URL: http://127.0.0.1:3000
+          FRONTEND_ORIGIN: https://staff-portal-dev-v1.vercel.app
+          LIVE_USERNAME: e2e-owner
+          LIVE_PASSWORD: ${{ env.E2E_PASSWORD }}
+          LIVE_NEW_PASSWORD: ${{ env.E2E_NEW_PASSWORD }}
+          LIVE_E2E: "1"
+          LIVE_MUTATE: "1"
+          LIVE_EXPECT_SAMESITE: None
+          LIVE_STRICT: "1"
+          REPORT_JSON: e2e-report.json
+          REPORT_MD: e2e-report.md
+        shell: bash
+        run: node scripts/live-verify.mjs 2>&1 | tee e2e-output.log
+
+      - name: Summarise
+        if: always()
+        shell: bash
+        run: |
+          if [ -f e2e-report.md ]; then cat e2e-report.md >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Publish E2E report (temporary debugging aid)
+        if: always()
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            let text = fs.existsSync('e2e-output.log') ? fs.readFileSync('e2e-output.log', 'utf8') : '(no output)';
+            const server = fs.existsSync('server.log') ? fs.readFileSync('server.log', 'utf8').split('\n').filter(l => !l.startsWith('{"level":"info"')).slice(-40).join('\n') : '';
+            text = text + '\n\n--- server.log (non-info lines, tail) ---\n' + server;
+            if (text.length > 60000) text = '...(truncated)...\n' + text.slice(-60000);
+            await github.rest.checks.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              name: 'e2e-report',
+              head_sha: context.sha,
+              status: 'completed',
+              conclusion: 'neutral',
+              output: { title: 'E2E verification output', summary: 'See details.', text: '```\n' + text + '\n```' },
+            });
