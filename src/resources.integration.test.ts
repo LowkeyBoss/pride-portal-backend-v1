@@ -516,7 +516,10 @@ describe.runIf(db.ready)("backgrounds, changelogs, suggestions", () => {
     expect(items(read)[1].entries).toEqual([{ type: "added", text: "Everything" }]);
     const edited = await call(patch, "PATCH", "/api/changelogs", as(A.admin, { body: { id: asRow(v1).id, entries: [{ text: "Fixed things" }] } }));
     expect(asRow(edited).entries).toEqual([{ type: "change", text: "Fixed things" }]);
-    expect((await call(remove, "DELETE", `/api/changelogs?id=${asRow(v2).id}`, as(A.admin))).status).toBe(200);
+    // Deleting is an owner-only permission (delete:changelog is not part of the admin baseline).
+    expect((await call(remove, "DELETE", `/api/changelogs?id=${asRow(v2).id}`, as(A.admin))).status).toBe(403);
+    expect((await call(remove, "DELETE", `/api/changelogs?id=${asRow(v2).id}`, as(A.owner))).status).toBe(200);
+    expect((await call(remove, "DELETE", "/api/changelogs?id=chg_ghost", as(A.owner))).status).toBe(404);
     expect(ids(await call(list, "GET", "/api/changelogs", as(A.junior)))).toEqual([asRow(v1).id]);
   });
 

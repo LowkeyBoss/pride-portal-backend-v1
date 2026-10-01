@@ -301,6 +301,21 @@ async function cookieConfiguration() {
   }
 }
 
+async function responseHardening() {
+  begin("B3. Response hardening headers");
+  // An authenticated-style JSON endpoint: whatever protects it protects the rest of /api.
+  const r = await http("GET", "/api/auth/session");
+  const h = (n) => (r.h(n) || "").toLowerCase();
+  check("B3.1", "API responses are `X-Content-Type-Options: nosniff` and `Cache-Control: ...no-store`",
+    h("x-content-type-options") === "nosniff" && /no-store/.test(h("cache-control")), `nosniff=${h("x-content-type-options") || "-"} cache-control=${h("cache-control") || "-"}`, "hardening");
+  check("B3.2", "API responses lock down framing and content (`X-Frame-Options: DENY`, CSP `default-src 'none'`)",
+    h("x-frame-options") === "deny" && /default-src 'none'/.test(h("content-security-policy")), `x-frame-options=${h("x-frame-options") || "-"} csp=${h("content-security-policy") || "-"}`, "hardening");
+  check("B3.3", "HSTS is sent over https", !IS_HTTPS || Boolean(r.h("strict-transport-security")), "no Strict-Transport-Security header", "hardening");
+  check("B3.4", "no framework fingerprint (`X-Powered-By`)", !r.h("x-powered-by"), `x-powered-by=${r.h("x-powered-by")}`, "hardening");
+  check("B3.5", "every response carries an X-Request-Id for log correlation", Boolean(r.h("x-request-id")), "missing X-Request-Id", "hardening");
+  check("B3.6", "`Vary` includes Origin (a shared cache must never serve one origin's CORS answer to another)", /origin/.test(h("vary")), `vary=${h("vary") || "-"}`, "hardening");
+}
+
 async function unavailableRoutes() {
   begin("C. Intentionally unavailable routes stay unavailable");
   const bad = [];
@@ -598,6 +613,7 @@ try {
   await deploymentAndHealth();
   await corsChecks();
   await cookieConfiguration();
+  await responseHardening();
   await unavailableRoutes();
   await unauthenticatedProtection();
   await validation();
