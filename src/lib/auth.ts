@@ -283,11 +283,19 @@ export async function getActor(req: Request): Promise<Actor | null> {
     for (const p of OWNER_ONLY) permissions.delete(p);
   }
 
-  // Touch the idle timer (best effort — a failure here must not log anyone out).
+  // Touch the idle timer. A failure must not log anyone out, but it is never
+  // silent: the session would otherwise expire early for no visible reason.
   try {
     await updateById("staffSessions", session.id, { lastSeenAt: new Date() });
-  } catch {
-    /* idle touch is best-effort */
+  } catch (err) {
+    console.warn(
+      JSON.stringify({
+        level: "warn",
+        category: "session_touch_failed",
+        timestamp: new Date().toISOString(),
+        message: err instanceof Error ? err.message : String(err),
+      }),
+    );
   }
 
   return {

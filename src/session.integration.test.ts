@@ -11,6 +11,7 @@
  *  - the token is only ever handed to the origin CORS allows.
  */
 import { afterAll, describe, expect, it } from "vitest";
+import { findById, updateById, type StaffSessionDoc } from "@/db";
 import {
   authed,
   call,
@@ -291,5 +292,90 @@ describe.runIf(db.ready)("remember me", () => {
     }
     const replay = await call(GET, "GET", SESSION_URL, { cookies: s.cookies });
     expect(replay.body).toEqual({ authenticated: false, user: null });
+  });
+});
+
+describe.runIf(db.ready)("server-side session limits (the cookie alone is never enough)", () => {
+  /** The session id lives in the signed token payload. */
+  const sessionIdOf = (token: string) =>
+    (JSON.parse(Buffer.from(token.split(".")[0], "base64url").toString("utf8")) as { sid: string }).sid;
+  const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000);
+
+  async function signedIn(username: string) {
+    const account = await seedAccount({ username, rank: "moderator" });
+    const s = await loginAs(username);
+    expect(s.status).toBe(200);
+    return { account, s, sid: sessionIdOf(s.token) };
+  }
+  const probe = async (s: { cookies: Record<string, string>; token: string }, via: "cookie" | "bearer" = "cookie") => {
+    const { GET } = await import("@/app/api/staff/route");
+    return call(GET, "GET", "/api/staff", via === "cookie" ? { cookies: s.cookies } : { bearer: s.token });
+  };
+
+  it("an idle session (> 45 min without a request) is refused; activity keeps it alive", async () => {
+    const { s, sid } = await signedIn("limits-idle");
+    expect((await probe(s)).status).toBe(200);
+
+    await updateById("staffSessions", sid, { lastSeenAt: minutesAgo(40) });
+    expect((await probe(s)).status).toBe(200); // 40 min: still inside the window ...
+    const touched = await findById<StaffSessionDoc>("staffSessions", sid);
+    expect(Date.now() - new Date(touched!.lastSeenAt).getTime()).toBeLessThan(60_000); // ... and the request refreshed it
+
+    await updateById("staffSessions", sid, { lastSeenAt: minutesAgo(46) });
+    const idle = await probe(s);
+    expect(idle.status).toBe(401);
+    expect(idle.body.code).toBe("unauthorized");
+    expect((await probe(s, "bearer")).status).toBe(401);
+    const { GET } = await import("@/app/api/auth/session/route");
+    expect((await call(GET, "GET", SESSION_URL, { cookies: s.cookies })).body.authenticated).toBe(false);
+  });
+
+  it("a session past its 12 h absolute lifetime is refused no matter how recently it was used", async () => {
+    const { s, sid } = await signedIn("limits-absolute");
+    await updateById("staffSessions", sid, { absoluteExpiresAt: new Date(Date.now() - 1_000), lastSeenAt: new Date() });
+    expect((await probe(s)).status).toBe(401);
+  });
+
+  it("renew never extends the absolute lifetime", async () => {
+    const { renew } = await sessionHandlers();
+    const { s, sid } = await signedIn("limits-renew");
+    const before = await findById<StaffSessionDoc>("staffSessions", sid);
+    const r = await call(renew, "POST", "/api/auth/session/renew", authed(s, { origin: FRONTEND }));
+    expect(r.status, describeResult(r)).toBe(200);
+    const after = await findById<StaffSessionDoc>("staffSessions", sid);
+    expect(new Date(after!.absoluteExpiresAt).getTime()).toBe(new Date(before!.absoluteExpiresAt).getTime());
+    // 12 h absolute lifetime, set at login.
+    const lifetime = new Date(before!.absoluteExpiresAt).getTime() - new Date(before!.createdAt).getTime();
+    expect(lifetime).toBe(12 * 60 * 60 * 1000);
+  });
+
+  it("a revoked session, a bumped token version and an archived account are all refused immediately", async () => {
+    const revoked = await signedIn("limits-revoked");
+    await updateById("staffSessions", revoked.sid, { revokedAt: new Date() });
+    expect((await probe(revoked.s)).status).toBe(401);
+
+    const bumped = await signedIn("limits-version");
+    await updateById("staffAccounts", bumped.account.id, { tokenVersion: bumped.account.tokenVersion + 1 });
+    expect((await probe(bumped.s)).status).toBe(401);
+    expect((await probe(bumped.s, "bearer")).status).toBe(401);
+
+    const archived = await signedIn("limits-archived");
+    await updateById("staffAccounts", archived.account.id, { archivedAt: new Date() });
+    expect((await probe(archived.s)).status).toBe(401);
+    // ... and an archived account cannot log in again either (indistinguishable from "unknown").
+    const relogin = await loginAs("limits-archived");
+    expect(relogin.status).toBe(401);
+  });
+
+  it("a tampered or truncated session token is refused (HMAC), as is a token for a session that never existed", async () => {
+    const { s } = await signedIn("limits-tamper");
+    const [body, sig] = s.token.split(".");
+    const flip = (str: string) => str.slice(0, -1) + (str.endsWith("A") ? "B" : "A");
+    for (const forged of [`${body}.${flip(sig)}`, `${flip(body)}.${sig}`, body, `${sig}.${body}`, "", "not-a-token"]) {
+      const viaCookie = await probe({ cookies: { ph_session: forged }, token: forged });
+      expect(viaCookie.status, forged.slice(0, 20)).toBe(401);
+      const viaBearer = await probe({ cookies: {}, token: forged }, "bearer");
+      expect(viaBearer.status, forged.slice(0, 20)).toBe(401);
+    }
   });
 });
