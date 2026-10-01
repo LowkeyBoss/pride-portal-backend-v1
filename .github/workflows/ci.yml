@@ -1,0 +1,73 @@
+name: CI
+
+# Lint, typecheck, test (including the MongoDB-backed integration suite) and
+# build on every push to main / arena branches and on every pull request.
+#
+# The integration suite runs against a disposable single-node REPLICA SET so
+# the transactional code paths (`withTransaction`) execute exactly as they do
+# on MongoDB Atlas. Nothing here touches production: the database is created
+# inside the runner and thrown away with it.
+
+on:
+  push:
+    branches: [main, "arena/**"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Lint, typecheck, test, build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TEST_MONGODB_URI: mongodb://127.0.0.1:27017/?directConnection=true
+      TEST_MONGODB_DB: pridehaven-integration-test
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Start MongoDB (single-node replica set)
+        run: |
+          docker run -d --name mongo -p 127.0.0.1:27017:27017 mongo:7 \
+            --replSet rs0 --bind_ip_all
+          for i in $(seq 1 40); do
+            if docker exec mongo mongosh --quiet --eval 'db.runCommand({ping:1}).ok' >/dev/null 2>&1; then break; fi
+            sleep 2
+          done
+          docker exec mongo mongosh --quiet --eval \
+            'rs.initiate({_id:"rs0",members:[{_id:0,host:"127.0.0.1:27017"}]})'
+          for i in $(seq 1 40); do
+            if [ "$(docker exec mongo mongosh --quiet --eval 'db.hello().isWritablePrimary')" = "true" ]; then
+              echo "MongoDB primary is ready"; exit 0
+            fi
+            sleep 2
+          done
+          echo "MongoDB primary did not become ready" >&2
+          docker logs mongo | tail -50
+          exit 1
+
+      - run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test
+
+      - name: Build
+        run: npm run build
