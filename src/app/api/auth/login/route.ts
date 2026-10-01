@@ -1,5 +1,5 @@
 import { insertDoc, updateById, type LoginEventDoc } from "@/db";
-import { ApiError, clientIp, json, newId, readJson, str } from "@/lib/http";
+import { ApiError, boolValue, clientIp, json, newId, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import {
   assertMutationAllowed,
@@ -41,6 +41,9 @@ export const POST = route(async (req: Request) => {
   const body = await readJson(req);
   const identifier = str(body, "username", { required: true, max: 120 })!.toLowerCase();
   const password = str(body, "password", { required: true, max: 200 })!;
+  // "Remember me": absent/true -> persistent cookies (12h absolute lifetime);
+  // false -> browser-session cookies that die when the browser closes.
+  const remember = boolValue(body, "remember");
 
   await enforceRateLimit(`login:ip:${clientIp(req) ?? "unknown"}`, 20, 10 * 60 * 1000);
   await enforceRateLimit(`login:id:${identifier}`, 8, 10 * 60 * 1000);
@@ -66,7 +69,7 @@ export const POST = route(async (req: Request) => {
     throw new ApiError("locked", "This account is not active.");
   }
 
-  const session = await createSession(req, account);
+  const session = await createSession(req, account, undefined, { persistent: remember !== false });
   await logAttempt({ staffId: account.id, identifier, success: true, req });
   await audit({ req, actorId: account.id, action: "auth.login", severity: "moderate", entityType: "staff", entityId: account.id });
   await updateById("staffAccounts", account.id, { lastActiveAt: new Date() });
@@ -80,7 +83,8 @@ export const POST = route(async (req: Request) => {
     accessToken: session.token,
     tokenType: "Bearer",
   });
-  res.headers.append("Set-Cookie", sessionCookie(session.token));
-  res.headers.append("Set-Cookie", csrfCookie(session.csrf));
+  const lifetime = session.persistent ? undefined : null; // undefined -> default 12h, null -> session cookie
+  res.headers.append("Set-Cookie", sessionCookie(session.token, lifetime));
+  res.headers.append("Set-Cookie", csrfCookie(session.csrf, lifetime));
   return res;
 });

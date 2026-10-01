@@ -9,7 +9,7 @@ import type { ClientSession } from "mongodb";
 import { ApiError, enumValue, json, newId, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, requireActor, requirePermission } from "@/lib/auth";
-import { assertStaffExists, audit, recordActivity } from "@/lib/services";
+import { assertCanActOnStaff, audit, notifyStaff, recordActivity } from "@/lib/services";
 
 export { OPTIONS } from "@/lib/route";
 export const runtime = "nodejs";
@@ -28,9 +28,17 @@ export const GET = route(async (req: Request) => {
   const actor = await requireActor(req);
   requirePermission(actor, "view:records");
   const staffId = new URL(req.url).searchParams.get("staffId");
+  // `view:records` (every rank) is "my own record". Reading someone else's —
+  // or the whole team's — needs the management permission, exactly like
+  // evaluations / training / requests / activity.
+  const canSeeAll = actor.permissions.has("view:records_private");
+  if (staffId && staffId !== actor.account.id && !canSeeAll) {
+    throw new ApiError("forbidden", "Missing required permission: view:records_private.");
+  }
+  const scope = staffId ?? (canSeeAll ? null : actor.account.id);
   const rows = await findMany<StaffRecordDoc>(
     "staffRecords",
-    { archivedAt: null, visibility: "staff", ...(staffId ? { staffId } : {}) },
+    { archivedAt: null, visibility: "staff", ...(scope ? { staffId: scope } : {}) },
     { sort: { createdAt: -1 } },
   );
   return json(req, { items: rows, nextCursor: null });
@@ -47,7 +55,7 @@ export const POST = route(async (req: Request) => {
   const title = str(body, "title", { required: true, max: 160 })!;
   const text = str(body, "body", { max: 5000 }) ?? "";
   const mapped = WARNING_MAP[level];
-  await assertStaffExists(staffId);
+  await assertCanActOnStaff(actor, staffId);
 
   // The warning and its private counterpart are created atomically so one can
   // never exist without the other.
@@ -101,6 +109,13 @@ export const POST = route(async (req: Request) => {
     kind: "warning",
     message: `${level} warning issued: ${title}`,
     actorId: actor.realAccount.id,
+  });
+  await notifyStaff({
+    staffId,
+    actorId: actor.realAccount.id,
+    kind: "warning",
+    title: "A warning was added to your record",
+    body: title,
   });
   await audit({ req, actor, action: "records.warning_issued", severity: "high", entityType: "staff_record", entityId: warning.id, metadata: { level } });
   return json(req, warning, 201);

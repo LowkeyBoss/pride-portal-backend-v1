@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { clearCookies, csrfCookie, sessionCookie } from "@/lib/auth";
+import { clearCookies, cookieLifetimeMs, csrfCookie, sessionCookie } from "@/lib/auth";
 
 const KEYS = ["NODE_ENV", "COOKIE_SAMESITE", "COOKIE_DOMAIN", "AUTH_SECRET"] as const;
 const saved = new Map<string, string | undefined>();
@@ -83,5 +83,32 @@ describe("session / CSRF cookie attributes", () => {
     setEnv({ NODE_ENV: "production" });
     expect(attrs(sessionCookie("tok", 90_000))).toContain("Max-Age=90");
     expect(attrs(sessionCookie("tok"))).toContain("Max-Age=43200");
+  });
+});
+
+describe("remember me (browser-session cookies)", () => {
+  it("a session cookie has NO Max-Age (discarded when the browser closes) but keeps every protection", () => {
+    setEnv({ NODE_ENV: "production", COOKIE_SAMESITE: "none" });
+    const session = attrs(sessionCookie("tok", null));
+    const csrf = attrs(csrfCookie("tok", null));
+    for (const cookie of [session, csrf]) {
+      expect(cookie.some((a) => a.startsWith("Max-Age="))).toBe(false);
+      expect(cookie.some((a) => a.startsWith("Expires="))).toBe(false);
+      expect(cookie).toEqual(expect.arrayContaining(["Path=/", "SameSite=None", "Secure"]));
+    }
+    expect(session).toContain("HttpOnly");
+    expect(csrf).not.toContain("HttpOnly");
+  });
+
+  it("cookieLifetimeMs: persistent -> remaining lifetime (never negative), remember-me off -> session cookie", () => {
+    const now = Date.parse("2026-10-01T12:00:00Z");
+    const inOneHour = new Date(now + 3_600_000);
+    expect(cookieLifetimeMs({ absoluteExpiresAt: inOneHour }, now)).toBe(3_600_000);
+    expect(cookieLifetimeMs({ persistent: true, absoluteExpiresAt: inOneHour }, now)).toBe(3_600_000);
+    expect(cookieLifetimeMs({ persistent: false, absoluteExpiresAt: inOneHour }, now)).toBeNull();
+    // Sessions created before the flag existed have no `persistent` field: they stay persistent.
+    expect(cookieLifetimeMs({ absoluteExpiresAt: inOneHour.toISOString() }, now)).toBe(3_600_000);
+    // An already-expired session never yields a negative (or forever) lifetime.
+    expect(cookieLifetimeMs({ absoluteExpiresAt: new Date(now - 5_000) }, now)).toBe(0);
   });
 });

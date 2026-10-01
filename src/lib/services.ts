@@ -4,6 +4,7 @@ import {
   findMany,
   insertDoc,
   type AuditLogDoc,
+  type NotificationDoc,
   type RateLimitBucketDoc,
   type StaffAccount,
   type StaffAccountDoc,
@@ -11,6 +12,7 @@ import {
 } from "@/db";
 import { ApiError, clientIp, newId } from "@/lib/http";
 import type { Actor } from "@/lib/auth";
+import { canActOn, isRank } from "@/lib/permissions";
 
 /* -------------------------------- audit ------------------------------ */
 
@@ -73,8 +75,64 @@ export async function recordActivity(params: {
       visibility: params.visibility ?? "staff",
       createdAt: new Date(),
     });
-  } catch {
-    /* activity is best-effort */
+  } catch (err) {
+    // The feed entry is best-effort — the action it describes already
+    // succeeded — but a failure is never silent: it is logged for operators.
+    console.error(
+      JSON.stringify({
+        level: "error",
+        category: "activity_write_failed",
+        kind: params.kind,
+        timestamp: new Date().toISOString(),
+        message: err instanceof Error ? err.message : String(err),
+      }),
+    );
+  }
+}
+
+/* ---------------------------- notifications -------------------------- */
+
+/**
+ * In-app notification for ONE staff member ("your request was approved", "a
+ * module was assigned to you"). These rows are what GET /api/notifications
+ * serves; without a producer the bell would always be empty.
+ *
+ * Rules: never notify someone about their OWN action; keep text short and free
+ * of anything the recipient could not already see; a failed write is logged
+ * (like activity) and never fails the request that triggered it — that action
+ * already succeeded and must not be reported as failed because a bell icon
+ * could not be updated.
+ */
+export async function notifyStaff(params: {
+  staffId: string;
+  actorId?: string | null;
+  kind: string;
+  title: string;
+  body?: string;
+  href?: string | null;
+}) {
+  if (params.actorId && params.actorId === params.staffId) return;
+  try {
+    await insertDoc<NotificationDoc>("notifications", {
+      _id: newId("notif"),
+      staffId: params.staffId,
+      kind: params.kind,
+      title: params.title.slice(0, 200),
+      body: (params.body ?? "").slice(0, 500),
+      href: params.href ?? null,
+      readAt: null,
+      createdAt: new Date(),
+    });
+  } catch (err) {
+    console.error(
+      JSON.stringify({
+        level: "error",
+        category: "notification_write_failed",
+        kind: params.kind,
+        timestamp: new Date().toISOString(),
+        message: err instanceof Error ? err.message : String(err),
+      }),
+    );
   }
 }
 
@@ -164,6 +222,22 @@ export async function assertStaffExists(...ids: string[]): Promise<void> {
     { projection: { _id: 1 } },
   );
   if (rows.length !== unique.length) throw new ApiError("not_found", "Staff account not found.");
+}
+
+/**
+ * Disciplinary and evaluative records may only be created about staff the actor
+ * OUTRANKS — the same hierarchy rule that governs administering an account
+ * (strictly lower rank; the owner outranks everyone else). Without it a senior
+ * moderator could file a final warning against an admin, or evaluate (and so
+ * reset the review schedule of) themselves. 404 for an unknown staff id.
+ */
+export async function assertCanActOnStaff(actor: Actor, staffId: string): Promise<StaffAccount> {
+  const target = await getStaffOrThrow(staffId);
+  const targetRank = isRank(target.rank) ? target.rank : "junior_mod";
+  if (!canActOn(actor.rank, targetRank)) {
+    throw new ApiError("forbidden", "You cannot act on a staff member at or above your rank.");
+  }
+  return target;
 }
 
 export async function nextStaffCode(): Promise<string> {

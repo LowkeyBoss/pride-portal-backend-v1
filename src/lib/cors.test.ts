@@ -231,10 +231,12 @@ describe("corsDiagnostics", () => {
     expect(corsDiagnostics()).toMatchObject({
       credentials: true,
       configuredOrigins: 1,
-      allowedOrigins: [PROD_FRONTEND],
       invalidEntries: 1,
       publicOpen: false,
     });
+    // The allow-list itself is never published by the unauthenticated health probe.
+    expect(JSON.stringify(corsDiagnostics())).not.toContain(PROD_FRONTEND);
+    expect("allowedOrigins" in corsDiagnostics()).toBe(false);
     expect(corsDiagnostics(PROD_FRONTEND)).toMatchObject({ checkedOrigin: PROD_FRONTEND, originAllowed: true });
     expect(corsDiagnostics("https://evil.example")).toMatchObject({ originAllowed: false });
     expect("originAllowed" in corsDiagnostics()).toBe(false);

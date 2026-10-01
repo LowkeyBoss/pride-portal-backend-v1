@@ -3,6 +3,7 @@ import { json } from "@/lib/http";
 import { route } from "@/lib/route";
 import {
   assertMutationAllowed,
+  cookieLifetimeMs,
   createSessionToken,
   csrfCookie,
   newCsrfToken,
@@ -23,7 +24,9 @@ export const POST = route(async (req: Request) => {
   await updateById("staffSessions", actor.sessionId, { lastSeenAt: now });
 
   const token = createSessionToken(actor.sessionId, actor.realAccount.tokenVersion);
-  const remainingMs = new Date(actor.session.absoluteExpiresAt).getTime() - now.getTime();
+  // Never extends the absolute lifetime; a non-"remember me" session stays a
+  // browser-session cookie.
+  const lifetime = cookieLifetimeMs(actor.session, now.getTime());
   const csrf = newCsrfToken();
   const res = json(req, {
     ok: true,
@@ -32,7 +35,7 @@ export const POST = route(async (req: Request) => {
     tokenType: "Bearer",
     session: sessionTimings({ ...actor.session, lastSeenAt: now }),
   });
-  res.headers.append("Set-Cookie", sessionCookie(token, Math.max(remainingMs, 0)));
-  res.headers.append("Set-Cookie", csrfCookie(csrf, Math.max(remainingMs, 0)));
+  res.headers.append("Set-Cookie", sessionCookie(token, lifetime));
+  res.headers.append("Set-Cookie", csrfCookie(csrf, lifetime));
   return res;
 });

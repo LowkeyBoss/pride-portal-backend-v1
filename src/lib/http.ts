@@ -31,7 +31,17 @@ export function json(req: Request, data: unknown, status = 200, extra: HeadersIn
   });
 }
 
+/** MongoDB duplicate-key violation (E11000), duck-typed so this module stays driver-free. */
+function isDuplicateKeyError(err: unknown): boolean {
+  return typeof err === "object" && err !== null && (err as { code?: unknown }).code === 11000;
+}
+
 export function errorResponse(req: Request, err: unknown) {
+  // A unique-index violation is a CONFLICT the client can act on (two writers
+  // raced past a pre-check), never an opaque 500.
+  if (isDuplicateKeyError(err)) {
+    err = new ApiError("conflict", "That value is already in use.");
+  }
   if (err instanceof ApiError) {
     const headers: Record<string, string> = protectedHeaders(req);
     if (err.code === "rate_limited") {
@@ -155,6 +165,54 @@ export function nullableStr(
   const value = raw.trim();
   if (value.length > max) throw new ApiError("bad_request", `\`${key}\` is too long.`);
   return value === "" ? null : value;
+}
+
+/**
+ * An opaque, client-defined JSON object (e.g. per-form privacy settings) that is
+ * stored as-is. The shape is the frontend's business; the BACKEND guarantees it
+ * is bounded and cannot carry MongoDB operators: plain objects/arrays/scalars
+ * only, limited depth, size and key count, no `$`-prefixed or dotted keys.
+ */
+export function safeJsonObject(
+  value: unknown,
+  field: string,
+  limits: { maxBytes?: number; maxDepth?: number; maxKeys?: number } = {},
+): Record<string, unknown> {
+  const { maxBytes = 10_000, maxDepth = 4, maxKeys = 100 } = limits;
+  const bad = (why: string) => new ApiError("bad_request", `\`${field}\` ${why}`);
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw bad("must be an object.");
+  }
+  const walk = (v: unknown, depth: number): void => {
+    if (v === null || typeof v === "boolean" || typeof v === "string") return;
+    if (typeof v === "number") {
+      if (!Number.isFinite(v)) throw bad("must not contain non-finite numbers.");
+      return;
+    }
+    if (depth >= maxDepth) throw bad(`is nested too deeply (max ${maxDepth} levels).`);
+    if (Array.isArray(v)) {
+      if (v.length > maxKeys) throw bad(`contains an array longer than ${maxKeys}.`);
+      for (const item of v) walk(item, depth + 1);
+      return;
+    }
+    if (typeof v === "object") {
+      const keys = Object.keys(v as Record<string, unknown>);
+      if (keys.length > maxKeys) throw bad(`has too many keys (max ${maxKeys}).`);
+      for (const key of keys) {
+        if (!key || key.length > 80 || key.startsWith("$") || key.includes(".") || key.includes("\0")) {
+          throw bad("contains an invalid key (no `$` prefix, dots or empty names; max 80 characters).");
+        }
+        walk((v as Record<string, unknown>)[key], depth + 1);
+      }
+      return;
+    }
+    throw bad("contains an unsupported value.");
+  };
+  walk(value, 0);
+  if (Buffer.byteLength(JSON.stringify(value), "utf8") > maxBytes) {
+    throw bad(`is too large (max ${maxBytes} bytes).`);
+  }
+  return value as Record<string, unknown>;
 }
 
 /** Validate a MM-DD birthday as a real calendar day (Feb 29 allowed). */

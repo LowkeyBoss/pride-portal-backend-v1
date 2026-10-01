@@ -9,6 +9,7 @@ import {
   enumValue,
   escapeRegex,
   intValue,
+  safeJsonObject,
   str,
   stringMap,
 } from "@/lib/http";
@@ -50,6 +51,51 @@ describe("stringMap", () => {
     expect(stringMap({ a: { x: "1", n: 2 } }, "a")).toEqual({ x: "1", n: "2" });
     expect(() => stringMap({ a: { x: { $gt: 1 } } }, "a")).toThrow(ApiError);
     expect(() => stringMap({ a: [1] }, "a")).toThrow(ApiError);
+  });
+});
+
+describe("safeJsonObject (opaque client-defined settings)", () => {
+  it("accepts any bounded, operator-free shape the frontend may choose", () => {
+    const value = {
+      showApplicantName: true,
+      contactVisibility: "managers",
+      thresholds: [1, 2, 3],
+      nested: { level: { deeper: { ok: null } } },
+    };
+    expect(safeJsonObject(value, "privacy")).toEqual(value);
+    expect(safeJsonObject({}, "privacy")).toEqual({});
+  });
+
+  it("rejects non-objects", () => {
+    for (const bad of [null, undefined, [], "x", 5, true]) {
+      expect(() => safeJsonObject(bad, "privacy"), String(bad)).toThrow(ApiError);
+    }
+  });
+
+  it("rejects MongoDB operator keys and dotted paths at ANY depth", () => {
+    expect(() => safeJsonObject({ $set: { a: 1 } }, "privacy")).toThrow(/invalid key/);
+    expect(() => safeJsonObject({ a: { $gt: 1 } }, "privacy")).toThrow(/invalid key/);
+    expect(() => safeJsonObject({ "a.b": 1 }, "privacy")).toThrow(/invalid key/);
+    expect(() => safeJsonObject({ list: [{ $where: "1" }] }, "privacy")).toThrow(/invalid key/);
+    expect(() => safeJsonObject({ "": 1 }, "privacy")).toThrow(/invalid key/);
+  });
+
+  it("bounds depth, key count and total size", () => {
+    expect(() => safeJsonObject({ a: { b: { c: { d: { e: 1 } } } } }, "privacy")).toThrow(/too deeply/);
+    const many = Object.fromEntries(Array.from({ length: 101 }, (_, i) => [`k${i}`, i]));
+    expect(() => safeJsonObject(many, "privacy")).toThrow(/too many keys/);
+    expect(() => safeJsonObject({ big: "x".repeat(20_000) }, "privacy")).toThrow(/too large/);
+    expect(() => safeJsonObject({ n: Number.POSITIVE_INFINITY }, "privacy")).toThrow(ApiError);
+  });
+
+  it("failures are 400s", () => {
+    try {
+      safeJsonObject({ $x: 1 }, "privacy");
+      expect.unreachable();
+    } catch (err) {
+      expect((err as ApiError).status).toBe(400);
+      expect((err as ApiError).code).toBe("bad_request");
+    }
   });
 });
 
@@ -186,6 +232,30 @@ describe("error responses", () => {
       code: "rate_limited",
       details: { retryAfterSeconds: 42 },
     });
+  });
+
+  it("a MongoDB duplicate-key race is a 409 conflict, not a 500, and leaks nothing", async () => {
+    process.env.CORS_ORIGINS = "https://app.example.test";
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const handler = route(async () => {
+      throw Object.assign(
+        new Error('E11000 duplicate key error collection: pridehaven.documents index: slug_1 dup key: { slug: "x" }'),
+        { code: 11000 },
+      );
+    });
+    const res = await handler(
+      new Request("https://api.example.test/api/documents", {
+        method: "POST",
+        headers: { origin: "https://app.example.test" },
+      }),
+      undefined,
+    );
+    expect(res.status).toBe(409);
+    expect(res.headers.get("access-control-allow-origin")).toBe("https://app.example.test");
+    const text = await res.text();
+    expect(JSON.parse(text).code).toBe("conflict");
+    expect(text).not.toMatch(/E11000|index|collection|pridehaven|slug_1/);
   });
 
   it("unexpected exceptions become an opaque 500 with CORS headers and NO internals", async () => {

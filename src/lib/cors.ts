@@ -134,13 +134,16 @@ export function corsHeadersForPath(req: Request): Record<string, string> {
  * `origin` (when provided) is checked against the allow-list so an operator
  * can confirm — from a plain GET, no browser needed — that a given frontend
  * origin is recognised by the DEPLOYED configuration.
+ *
+ * Counts and a yes/no answer only: the allow-list itself is deliberately NOT
+ * published by an unauthenticated endpoint (it tells an attacker which sibling
+ * origins are trusted). `originAllowed` for a specific origin reveals nothing a
+ * preflight does not already reveal.
  */
 export function corsDiagnostics(origin?: string | null) {
-  const origins = allowedOrigins();
   return {
     credentials: true,
-    configuredOrigins: origins.length,
-    allowedOrigins: origins,
+    configuredOrigins: allowedOrigins().length,
     invalidEntries: corsInvalidEntryCount(),
     publicOpen: isPublicOpen(),
     ...(origin !== undefined

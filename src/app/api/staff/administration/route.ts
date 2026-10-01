@@ -12,7 +12,7 @@ import { ApiError, enumValue, json, newId, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, publicStaff, requireActor, requirePermission } from "@/lib/auth";
 import { assignableRanks, canActOn, isRank, RANKS, RANK_ORDER, type Rank } from "@/lib/permissions";
-import { audit, getStaffOrThrow, recordActivity } from "@/lib/services";
+import { audit, getStaffOrThrow, notifyStaff, recordActivity } from "@/lib/services";
 
 export { OPTIONS } from "@/lib/route";
 export const runtime = "nodejs";
@@ -143,6 +143,20 @@ export const PATCH = route(async (req: Request) => {
       kind: "rank_change",
       message: `Rank changed from ${targetRank} to ${rank}`,
       actorId: actor.realAccount.id,
+    });
+    await notifyStaff({
+      staffId,
+      actorId: actor.realAccount.id,
+      kind: "rank_change",
+      title: `Your rank changed to ${rank.replace("_", " ")}`,
+    });
+  }
+  if (standing) {
+    await notifyStaff({
+      staffId,
+      actorId: actor.realAccount.id,
+      kind: "standing_change",
+      title: `Your standing was updated to ${standing}`,
     });
   }
   if (status) {

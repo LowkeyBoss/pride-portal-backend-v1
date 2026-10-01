@@ -98,6 +98,12 @@ export interface StaffSessionFields {
   impersonatingId: string | null;
   impersonationMode: string | null; // read_only | master
   impersonationStartedAt: Date | null;
+  /**
+   * `false` when the user signed in WITHOUT "remember me": the browser cookies
+   * are session cookies (no Max-Age) and are discarded when the browser closes.
+   * Absent on sessions created before this flag existed — treated as `true`.
+   */
+  persistent?: boolean;
 }
 export type StaffSessionDoc = Doc<StaffSessionFields>;
 export type StaffSession = Api<StaffSessionFields>;

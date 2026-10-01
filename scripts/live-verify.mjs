@@ -198,12 +198,14 @@ async function deploymentAndHealth() {
   check("A1", "GET /api/health is 200 with ok=true", h.status === 200 && h.json?.ok === true, `HTTP ${h.status} ${h.text.slice(0, 160)}`);
   check("A2", "database reports connected", h.json?.database === "connected", `database=${h.json?.database}`);
   record("A3", "media (Cloudinary)", "INFO", String(h.json?.media), "info");
+  check("A3b", "the unauthenticated health probe does not publish the CORS allow-list",
+    !h.json?.cors || !("allowedOrigins" in h.json.cors), "cors.allowedOrigins is present (deployed build predates the fix)", "hardening");
   const dep = h.json?.deployment;
   record("A4", "deployed build", "INFO", dep ? `env=${dep.environment} commit=${dep.commit ?? "n/a"} ref=${dep.ref ?? "n/a"}` : "health predates deployment diagnostics (older build)", "info");
   const diag = await http("GET", `/api/health?origin=${encodeURIComponent(ORIGIN)}`, { origin: null });
   if (diag.json?.cors && "originAllowed" in diag.json.cors) {
     check("A5", `deployed CORS_ORIGINS recognises ${ORIGIN}`, diag.json.cors.originAllowed === true,
-      `configuredOrigins=${diag.json.cors.configuredOrigins} allowed=${JSON.stringify(diag.json.cors.allowedOrigins)}`);
+      `configuredOrigins=${diag.json.cors.configuredOrigins} invalidEntries=${diag.json.cors.invalidEntries} — CORS_ORIGINS on the DEPLOYED build does not include this exact origin (scheme + host, no trailing slash); fix it in Vercel and REDEPLOY`);
     record("A6", "cookie mode on deployment", "INFO", JSON.stringify(diag.json.cookies), "info");
     if (diag.json.warnings?.length) record("A7", "deployment warnings", "INFO", diag.json.warnings.join(" | "), "info");
   } else {
@@ -453,6 +455,19 @@ async function authenticated() {
   // ---- identity ----
   const me = await http("GET", "/api/auth/session", { jar });
   check("I13", "GET /api/auth/session with the cookie jar -> authenticated user", me.json?.authenticated === true && me.json?.user?.username === USERNAME.toLowerCase(), `HTTP ${me.status} authenticated=${me.json?.authenticated}`);
+  // ---- CSRF recovery: a cross-site SPA cannot read the API's ph_csrf cookie ----
+  const restored = me.json?.csrfToken;
+  check("I13b", "GET /api/auth/session returns the CSRF token (cross-site JS cannot read the ph_csrf cookie, so a page reload would otherwise lose it)",
+    typeof restored === "string" && restored === jar.ph_csrf, `csrfToken is ${typeof restored}${typeof restored === "string" ? " but differs from the cookie" : ""}`, "hardening");
+  if (typeof restored === "string") {
+    const reissued = await http("GET", "/api/auth/session", { jar: { ph_session: jar.ph_session } });
+    const minted = {};
+    absorb(minted, reissued.setCookies);
+    const mintedAttrs = reissued.setCookies.map(cookieAttrs).find((c) => c.name === "ph_csrf");
+    check("I13c", "...and a missing ph_csrf cookie is re-issued (readable by JS) so the very next mutation works",
+      typeof reissued.json?.csrfToken === "string" && minted.ph_csrf === reissued.json.csrfToken && Boolean(mintedAttrs) && !mintedAttrs.httponly,
+      `status=${reissued.status} csrfToken=${typeof reissued.json?.csrfToken} setCookie=${reissued.setCookies.length}`, "hardening");
+  }
   const perms = me.json?.permissions ?? [];
   record("I14", "identity", "INFO", `rank=${me.json?.rank} permissions=${perms.length} idleExpiresAt=${me.json?.session?.idleExpiresAt}`, "info");
   check("I15", "session/user payload never leaks secrets", !/passwordHash|tokenVersion|"password"/.test(me.text), "secret field in payload");
@@ -534,6 +549,20 @@ async function authenticated() {
   if (oldBearer) {
     const replayBearer = await http("GET", "/api/staff", { bearer: oldBearer, origin: null });
     check("I32", "replaying the pre-logout Bearer token is refused (401)", replayBearer.status === 401, `HTTP ${replayBearer.status}`);
+  }
+
+  // ---- "remember me" off: browser-session cookies ----
+  const short = await http("POST", "/api/auth/login", { json: { username: USERNAME, password, remember: false } });
+  if (short.status === 200) {
+    const attrs = short.setCookies.map(cookieAttrs);
+    check("I33", "login with remember:false issues browser-session cookies (no Max-Age) that die with the browser",
+      attrs.length === 2 && attrs.every((c) => c["max-age"] === undefined && c.expires === undefined),
+      JSON.stringify(attrs.map((c) => ({ cookie: c.name, maxAge: c["max-age"] }))), "hardening");
+    const jar2 = {};
+    absorb(jar2, short.setCookies);
+    await http("POST", "/api/auth/logout", { jar: jar2, csrf: short.json.csrfToken });
+  } else {
+    record("I33", "login with remember:false", "SKIP", `HTTP ${short.status} (rate limited or account state changed)`, "info");
   }
 }
 

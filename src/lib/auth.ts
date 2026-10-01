@@ -153,12 +153,32 @@ export function readCsrfCookie(req: Request): string | null {
 
 /* ------------------------------- cookies ----------------------------- */
 
-export function sessionCookie(token: string, maxAgeMs = ABSOLUTE_SESSION_TTL_MS): string {
+/**
+ * `maxAgeMs` is the cookie lifetime. `null` issues a browser-SESSION cookie (no
+ * Max-Age) — used when the user signed in without "remember me". The server
+ * side limits (absolute + idle expiry) apply either way.
+ */
+export function sessionCookie(
+  token: string,
+  maxAgeMs: number | null = ABSOLUTE_SESSION_TTL_MS,
+): string {
   return buildCookie(SESSION_COOKIE, token, { httpOnly: true, maxAgeMs });
 }
 
-export function csrfCookie(token: string, maxAgeMs = ABSOLUTE_SESSION_TTL_MS): string {
+export function csrfCookie(
+  token: string,
+  maxAgeMs: number | null = ABSOLUTE_SESSION_TTL_MS,
+): string {
   return buildCookie(CSRF_COOKIE, token, { httpOnly: false, maxAgeMs });
+}
+
+/** Cookie lifetime for a session: persistent -> remaining lifetime, otherwise a session cookie. */
+export function cookieLifetimeMs(
+  session: { persistent?: boolean; absoluteExpiresAt: Date | string },
+  now: number = Date.now(),
+): number | null {
+  if (session.persistent === false) return null;
+  return Math.max(new Date(session.absoluteExpiresAt).getTime() - now, 0);
 }
 
 export function clearCookies(): string[] {
@@ -171,17 +191,14 @@ export function clearCookies(): string[] {
 function buildCookie(
   name: string,
   value: string,
-  opts: { httpOnly: boolean; maxAgeMs: number },
+  opts: { httpOnly: boolean; maxAgeMs: number | null },
 ): string {
   const crossSite = cookieSameSiteNone();
   const secure = process.env.NODE_ENV === "production" || crossSite;
   const sameSite = crossSite ? "None" : "Lax";
-  const parts = [
-    `${name}=${value}`,
-    "Path=/",
-    `Max-Age=${Math.floor(opts.maxAgeMs / 1000)}`,
-    `SameSite=${sameSite}`,
-  ];
+  const parts = [`${name}=${value}`, "Path=/"];
+  if (opts.maxAgeMs !== null) parts.push(`Max-Age=${Math.floor(opts.maxAgeMs / 1000)}`);
+  parts.push(`SameSite=${sameSite}`);
   if (opts.httpOnly) parts.push("HttpOnly");
   if (secure) parts.push("Secure");
   const domain = cookieDomain();
@@ -371,7 +388,9 @@ export async function createSession(
   req: Request,
   account: StaffAccount,
   label?: string,
+  opts: { persistent?: boolean } = {},
 ) {
+  const persistent = opts.persistent !== false;
   const id = newId("sess");
   const now = new Date();
   await insertDoc("staffSessions", {
@@ -389,6 +408,7 @@ export async function createSession(
     impersonatingId: null,
     impersonationMode: null,
     impersonationStartedAt: null,
+    persistent,
   });
   const token = createSessionToken(id, account.tokenVersion);
   const csrf = newCsrfToken();
@@ -396,6 +416,7 @@ export async function createSession(
     sessionId: id,
     token,
     csrf,
+    persistent,
     absoluteExpiresAt: new Date(now.getTime() + ABSOLUTE_SESSION_TTL_MS),
   };
 }

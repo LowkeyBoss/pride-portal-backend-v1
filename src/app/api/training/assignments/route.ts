@@ -7,7 +7,7 @@ import {
 import { ApiError, dateValue, json, newId, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, requireActor, requirePermission } from "@/lib/auth";
-import { assertStaffExists, audit, recordActivity } from "@/lib/services";
+import { assertStaffExists, audit, notifyStaff, recordActivity } from "@/lib/services";
 
 export { OPTIONS } from "@/lib/route";
 export const runtime = "nodejs";
@@ -93,6 +93,13 @@ export const POST = route(async (req: Request) => {
       kind: "training_assigned",
       message: `${moduleIds.length} training module(s) assigned`,
       actorId: actor.realAccount.id,
+    });
+    await notifyStaff({
+      staffId,
+      actorId: actor.realAccount.id,
+      kind: "training_assigned",
+      title: `${moduleIds.length} training module(s) assigned to you`,
+      body: dueAt ? `Due ${dueAt.toISOString().slice(0, 10)}` : "",
     });
   }
   await audit({ req, actor, action: "training.assigned", severity: "moderate", metadata: { staffIds, moduleIds } });
