@@ -48,7 +48,13 @@ export const POST = route(async (req: Request) => {
   // Scores must be a flat string->number map; anything else is rejected so
   // hostile payloads cannot smuggle operators into stored documents.
   const scores: Record<string, number> = {};
-  for (const [k, v] of Object.entries(scoresRaw)) {
+  const entries = Object.entries(scoresRaw);
+  if (entries.length > 50) throw new ApiError("bad_request", "`scores` has too many entries (max 50).");
+  for (const [k, v] of entries) {
+    // Keys become stored field names: no operators (`$…`), no dotted paths.
+    if (!k || k.length > 60 || k.startsWith("$") || k.includes(".") || k.includes("\0")) {
+      throw new ApiError("bad_request", "`scores` contains an invalid key.");
+    }
     if (typeof v !== "number" || !Number.isFinite(v)) {
       throw new ApiError("bad_request", `\`scores.${k}\` must be a number.`);
     }

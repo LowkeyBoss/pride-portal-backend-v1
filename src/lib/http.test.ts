@@ -115,10 +115,23 @@ describe("cursor pagination", () => {
     expect(decoded?.createdAt.toISOString()).toBe(d.toISOString());
   });
 
-  it("rejects malformed cursors", () => {
+  it("no cursor means the first page; a cursor this API did not issue is a 400", () => {
     expect(decodeCursor(null)).toBeNull();
-    expect(decodeCursor("!!!not-base64!!!")).toBeNull();
-    expect(decodeCursor(Buffer.from("no-separator").toString("base64url"))).toBeNull();
+    expect(decodeCursor("")).toBeNull();
+    for (const bad of [
+      "!!!not-base64!!!",
+      Buffer.from("no-separator").toString("base64url"),
+      Buffer.from("not-a-date|abc").toString("base64url"),
+      Buffer.from("2026-05-01T12:00:00.000Z|").toString("base64url"),
+    ]) {
+      try {
+        decodeCursor(bad);
+        expect.unreachable(bad);
+      } catch (err) {
+        expect((err as ApiError).status, bad).toBe(400);
+        expect((err as ApiError).code).toBe("bad_request");
+      }
+    }
   });
 });
 

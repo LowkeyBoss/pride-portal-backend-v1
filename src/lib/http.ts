@@ -299,16 +299,24 @@ export function encodeCursor(createdAt: Date, id: string): string {
   return Buffer.from(`${createdAt.toISOString()}|${id}`).toString("base64url");
 }
 
+/**
+ * `null` / empty -> no cursor (first page). A cursor that is present but not one
+ * this API issued is a client bug and a 400: silently restarting from page 1
+ * would make a client that follows `nextCursor` re-read data instead of failing.
+ */
 export function decodeCursor(raw: string | null): { createdAt: Date; id: string } | null {
   if (!raw) return null;
+  const invalid = () => new ApiError("bad_request", "`cursor` is not valid.");
+  let iso: string | undefined;
+  let id: string | undefined;
   try {
-    const [iso, id] = Buffer.from(raw, "base64url").toString("utf8").split("|");
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime()) || !id) return null;
-    return { createdAt: d, id };
+    [iso, id] = Buffer.from(raw, "base64url").toString("utf8").split("|");
   } catch {
-    return null;
+    throw invalid();
   }
+  const d = new Date(iso ?? "");
+  if (Number.isNaN(d.getTime()) || !id) throw invalid();
+  return { createdAt: d, id };
 }
 
 export function clientIp(req: Request): string | null {
