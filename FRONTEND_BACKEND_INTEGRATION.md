@@ -100,6 +100,8 @@ races (two writers creating the same username/slug) also surface as
 Cursor endpoints accept `?limit=1..100` (default 50) and `&cursor=<opaque>`,
 and return `nextCursor` (`null` when done). Pass `nextCursor` back as `cursor`.
 Non-cursor lists return `nextCursor: null` and the full `items` array.
+A `cursor` this API did not issue is `400 bad_request` (it is never silently
+treated as "page 1"); omit it for the first page.
 
 ### IDs, dates, enums
 

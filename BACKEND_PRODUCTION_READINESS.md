@@ -7,7 +7,7 @@ Scope: this repository (`LowkeyBoss/pride-portal-backend-v1`), **backend only** 
 | Deployed backend | https://pride-portal-backend-v1-eta.vercel.app |
 | Frontend | https://staff-portal-dev-v1.vercel.app (`NEXT_PUBLIC_API_URL` → the backend, `NEXT_PUBLIC_APP_ENV=production`) |
 | Evidence date | 2026-10-01 |
-| Code verified at | `29854ae` on branch `arena/01a0f733-pride-portal-backend-v1` — every later commit changes documentation and workflow files only |
+| Application code verified at | `29854ae` on branch `arena/01a0f733-pride-portal-backend-v1`; every later commit adds tests, documentation and workflow changes only (no application code) |
 
 This document claims only what was actually exercised. **"Code is implemented" and "the live deployment is verified" are different things and are kept apart below.**
 
@@ -75,11 +75,11 @@ Everything the repository itself can prove is proven (§2.2–§2.5). The path t
 | B3.1 | No `X-Content-Type-Options: nosniff` on API responses (`Cache-Control: private, no-store`, `Vary: Origin`, HSTS, `X-Request-Id` are present; no `X-Powered-By`) | hardening | `next.config.ts` API security headers |
 | B3.2 | No `X-Frame-Options: DENY` / CSP `default-src 'none'` on API responses | hardening | same |
 
-### 2.2 CI-HTTP — production build + real MongoDB replica set (**88 passed, 0 failed**, 1 skipped, 8 info — commit `29854ae`)
+### 2.2 CI-HTTP — production build + real MongoDB replica set (**88 passed, 0 failed**, 1 skipped, 8 info)
 
 The entire authenticated lifecycle over real HTTP with the frontend's `Origin`, a cookie jar and the CSRF header: seeded owner holds a temporary password → portal APIs refused with `403 password_change_required` → password rotated → old session dead → re-login → session/permissions → authorised reads → CSRF refusals (missing, wrong, foreign origin) → a settings write that **persists and re-reads** (and does not reset other sections) → renew (never extends the absolute lifetime) → logout → replay of the old cookies **and** old Bearer token refused. Plus: login rate limit (429 with `Retry-After`, JSON body, CORS headers), the CSRF token restored from `GET /api/auth/session`, a re-issued CSRF cookie, `remember:false` session cookies, and the response-hardening headers (`nosniff`, `X-Frame-Options`, CSP, HSTS, no `X-Powered-By`, `X-Request-Id`, `Vary: Origin`) on a production build.
 
-### 2.3 CI-CHROME — real Chrome, page on one site, API on another (**34 passed, 0 failed**, 1 info — commit `29854ae`)
+### 2.3 CI-CHROME — real Chrome, page on one site, API on another (**34 passed, 0 failed**, 1 info)
 
 Chrome 154, persistent profile, page `http://localhost:4000` (allow-listed) calling the API on `http://127.0.0.1:3000` (a different *site*), `COOKIE_SAMESITE=none`:
 
@@ -92,7 +92,7 @@ Chrome 154, persistent profile, page `http://localhost:4000` (allow-listed) call
 
 Observed and documented (not a bug): a `//api/...` URL — i.e. a base URL with a trailing slash — is answered by Next.js itself with a 308 *before* any application code runs, and Chrome reports it as a failed (CORS-looking) fetch. It cannot be fixed server-side; see §6.
 
-### 2.4 CI-TEST — `npm test`: **203 tests in 16 files, 203 passed, 0 skipped** (commit `29854ae`; the branch started this session at 138)
+### 2.4 CI-TEST — `npm test`: **208 tests in 16 files, all passed, 0 skipped** (final CI run; the branch head was at 138 when this session started)
 
 All against a real MongoDB 7 replica set; nothing skipped.
 
@@ -103,7 +103,7 @@ All against a real MongoDB 7 replica set; nothing skipped.
 | Authentication | login/session/renew/logout, Bearer, replay after logout, password change revokes other sessions, bad password / unknown user / inactive account, NoSQL-injection payloads, `remember` |
 | Sessions | idle timeout (45 min), absolute lifetime (12 h) never extended by renew, revoked session, token-version bump, archived account, tampered/forged tokens |
 | CSRF | missing / wrong / foreign-origin refusals; token restored from the session response; fresh cookie issued when missing |
-| Authorization | **per-rank permission matrix** — 25 read endpoints and 29 mutation endpoints × 5 ranks: allowed or exactly `403 forbidden`, expectations derived from `BASELINE_PERMISSIONS`; rank ceilings; owner-only permissions can never be delegated; overrides (allow/deny) take effect; impersonation read-only |
+| Authorization | **per-rank permission matrix** — 26 read and 28 mutation handlers × 5 ranks (270 requests): allowed or exactly `403 forbidden`, expectations derived from `BASELINE_PERMISSIONS`; rank ceilings; owner-only permissions can never be delegated; overrides (allow/deny) take effect; impersonation read-only |
 | Cross-user access | records / staff-records / evaluations / training / activity / requests / notifications are "mine" unless the caller holds the management permission; foreign profile links are 404 |
 | Hierarchy | nobody files records or evaluations about staff at or above their rank (including themselves) |
 | Persistence | write → re-read for requests, notifications, announcements, calendar, training, profile links, staff profiles, staff history, evaluation schedules, documents + collaborators + revisions, teams, bookmarks, backgrounds, changelogs, suggestions + votes, applications + public submissions + review, application privacy, settings, permission overrides |
