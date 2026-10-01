@@ -1,6 +1,6 @@
 import { randomUUID, randomBytes } from "crypto";
 import { ApiError, type ErrorCode } from "@/lib/errors";
-import { corsHeaders, publicCorsHeaders } from "@/lib/cors";
+import { corsHeaders, publicCorsHeaders, PREFLIGHT_VARY } from "@/lib/cors";
 
 export { ApiError, type ErrorCode };
 export { corsHeaders, publicCorsHeaders, isAllowedOrigin, allowedOrigins } from "@/lib/cors";
@@ -31,7 +31,17 @@ export function json(req: Request, data: unknown, status = 200, extra: HeadersIn
   });
 }
 
+/** MongoDB duplicate-key violation (E11000), duck-typed so this module stays driver-free. */
+function isDuplicateKeyError(err: unknown): boolean {
+  return typeof err === "object" && err !== null && (err as { code?: unknown }).code === 11000;
+}
+
 export function errorResponse(req: Request, err: unknown) {
+  // A unique-index violation is a CONFLICT the client can act on (two writers
+  // raced past a pre-check), never an opaque 500.
+  if (isDuplicateKeyError(err)) {
+    err = new ApiError("conflict", "That value is already in use.");
+  }
   if (err instanceof ApiError) {
     const headers: Record<string, string> = protectedHeaders(req);
     if (err.code === "rate_limited") {
@@ -78,21 +88,41 @@ export async function readJson<T = Record<string, unknown>>(
     throw new ApiError("payload_too_large", "Request body is too large.");
   }
   if (!text.trim()) return {} as T;
+  let parsed: unknown;
   try {
-    return JSON.parse(text) as T;
+    parsed = JSON.parse(text);
   } catch {
     throw new ApiError("bad_request", "Request body must be valid JSON.");
   }
+  // Every handler reads fields off the body, so it must be a JSON object.
+  // `null`, arrays and scalars are valid JSON but would crash property access.
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw new ApiError("bad_request", "Request body must be a JSON object.");
+  }
+  return parsed as T;
+}
+
+/**
+ * Preflight response. Allowed origin -> 204 with the credentialed CORS
+ * headers. Anything else (unlisted, `null`, or no Origin at all) -> 403 with a
+ * JSON error and NO CORS headers, so the browser blocks the real request.
+ */
+function preflightResponse(headers: Record<string, string>) {
+  if (Object.keys(headers).length) {
+    return new Response(null, { status: 204, headers: { ...headers, Vary: PREFLIGHT_VARY } });
+  }
+  return Response.json(
+    { error: "Origin is not allowed.", code: "forbidden" },
+    { status: 403, headers: { Vary: PREFLIGHT_VARY, "Cache-Control": "no-store" } },
+  );
 }
 
 export function preflight(req: Request) {
-  const headers = corsHeaders(req);
-  return new Response(null, { status: Object.keys(headers).length ? 204 : 403, headers });
+  return preflightResponse(corsHeaders(req));
 }
 
 export function publicPreflight(req: Request) {
-  const headers = publicCorsHeaders(req);
-  return new Response(null, { status: Object.keys(headers).length ? 204 : 403, headers });
+  return preflightResponse(publicCorsHeaders(req));
 }
 
 /* ------------------------- validation helpers ------------------------ */
@@ -114,6 +144,87 @@ export function str(
   if (opts.max && value.length > opts.max)
     throw new ApiError("bad_request", `\`${key}\` is too long.`);
   return value;
+}
+
+/**
+ * Optional text that may be CLEARED: absent -> undefined (leave unchanged),
+ * `null` or "" -> null (clear it), otherwise a trimmed, length-checked string.
+ * `str()` cannot express this because it maps "" to undefined.
+ */
+export function nullableStr(
+  body: Record<string, unknown>,
+  key: string,
+  max: number,
+): string | null | undefined {
+  const raw = body[key];
+  if (raw === undefined) return undefined;
+  if (raw === null) return null;
+  if (typeof raw !== "string") {
+    throw new ApiError("bad_request", `\`${key}\` must be a string or null.`);
+  }
+  const value = raw.trim();
+  if (value.length > max) throw new ApiError("bad_request", `\`${key}\` is too long.`);
+  return value === "" ? null : value;
+}
+
+/**
+ * An opaque, client-defined JSON object (e.g. per-form privacy settings) that is
+ * stored as-is. The shape is the frontend's business; the BACKEND guarantees it
+ * is bounded and cannot carry MongoDB operators: plain objects/arrays/scalars
+ * only, limited depth, size and key count, no `$`-prefixed or dotted keys.
+ */
+export function safeJsonObject(
+  value: unknown,
+  field: string,
+  limits: { maxBytes?: number; maxDepth?: number; maxKeys?: number } = {},
+): Record<string, unknown> {
+  const { maxBytes = 10_000, maxDepth = 4, maxKeys = 100 } = limits;
+  const bad = (why: string) => new ApiError("bad_request", `\`${field}\` ${why}`);
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    throw bad("must be an object.");
+  }
+  const walk = (v: unknown, depth: number): void => {
+    if (v === null || typeof v === "boolean" || typeof v === "string") return;
+    if (typeof v === "number") {
+      if (!Number.isFinite(v)) throw bad("must not contain non-finite numbers.");
+      return;
+    }
+    if (depth >= maxDepth) throw bad(`is nested too deeply (max ${maxDepth} levels).`);
+    if (Array.isArray(v)) {
+      if (v.length > maxKeys) throw bad(`contains an array longer than ${maxKeys}.`);
+      for (const item of v) walk(item, depth + 1);
+      return;
+    }
+    if (typeof v === "object") {
+      const keys = Object.keys(v as Record<string, unknown>);
+      if (keys.length > maxKeys) throw bad(`has too many keys (max ${maxKeys}).`);
+      for (const key of keys) {
+        if (!key || key.length > 80 || key.startsWith("$") || key.includes(".") || key.includes("\0")) {
+          throw bad("contains an invalid key (no `$` prefix, dots or empty names; max 80 characters).");
+        }
+        walk((v as Record<string, unknown>)[key], depth + 1);
+      }
+      return;
+    }
+    throw bad("contains an unsupported value.");
+  };
+  walk(value, 0);
+  if (Buffer.byteLength(JSON.stringify(value), "utf8") > maxBytes) {
+    throw bad(`is too large (max ${maxBytes} bytes).`);
+  }
+  return value as Record<string, unknown>;
+}
+
+/** Validate a MM-DD birthday as a real calendar day (Feb 29 allowed). */
+export function assertBirthday(value: string, key = "birthday"): string {
+  const match = /^(\d{2})-(\d{2})$/.exec(value);
+  const daysInMonth = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  if (match) {
+    const month = Number(match[1]);
+    const day = Number(match[2]);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= daysInMonth[month - 1]) return value;
+  }
+  throw new ApiError("bad_request", `\`${key}\` must be a valid MM-DD date.`);
 }
 
 export function enumValue<T extends string>(
@@ -188,16 +299,24 @@ export function encodeCursor(createdAt: Date, id: string): string {
   return Buffer.from(`${createdAt.toISOString()}|${id}`).toString("base64url");
 }
 
+/**
+ * `null` / empty -> no cursor (first page). A cursor that is present but not one
+ * this API issued is a client bug and a 400: silently restarting from page 1
+ * would make a client that follows `nextCursor` re-read data instead of failing.
+ */
 export function decodeCursor(raw: string | null): { createdAt: Date; id: string } | null {
   if (!raw) return null;
+  const invalid = () => new ApiError("bad_request", "`cursor` is not valid.");
+  let iso: string | undefined;
+  let id: string | undefined;
   try {
-    const [iso, id] = Buffer.from(raw, "base64url").toString("utf8").split("|");
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime()) || !id) return null;
-    return { createdAt: d, id };
+    [iso, id] = Buffer.from(raw, "base64url").toString("utf8").split("|");
   } catch {
-    return null;
+    throw invalid();
   }
+  const d = new Date(iso ?? "");
+  if (Number.isNaN(d.getTime()) || !id) throw invalid();
+  return { createdAt: d, id };
 }
 
 export function clientIp(req: Request): string | null {

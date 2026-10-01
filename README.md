@@ -11,6 +11,9 @@ authorization, all business rules, and all persistence.
 
 Frontend developers: start with
 [`FRONTEND_BACKEND_INTEGRATION.md`](./FRONTEND_BACKEND_INTEGRATION.md).
+Operators: [`BACKEND_PRODUCTION_READINESS.md`](./BACKEND_PRODUCTION_READINESS.md)
+is the evidence-based status of the backend (what is verified live, what is only
+verified in CI, what is missing, what is blocked) and the deployment runbook.
 
 ---
 
@@ -52,6 +55,7 @@ an owner already exists.
 | `npm run typecheck` | `tsc --noEmit`                                     |
 | `npm test`        | Vitest: unit tests + MongoDB integration tests       |
 | `npm run seed`    | Create the initial owner account                     |
+| `node scripts/live-verify.mjs` | Black-box HTTP checks of a RUNNING backend (see §4) |
 | `npm run seed:test` | TEST-ONLY: seed fictional fixtures into `pridehaven_test` |
 | `npm run inspect:test` | TEST-ONLY: print collection counts + indexes for a test DB |
 
@@ -93,7 +97,7 @@ point `TEST_MONGODB_URI` at a disposable instance.
 | ------------- | ------------------------------------------------------------ |
 | `MONGODB_URI` | Atlas connection string **including the database name**, e.g. `mongodb+srv://user:pass@cluster0.xxx.mongodb.net/pridehaven?retryWrites=true&w=majority` |
 | `AUTH_SECRET` | Long random string (≥ 16 chars). All sessions invalidate if changed. |
-| `CORS_ORIGINS` | Comma-separated frontend origin(s), e.g. `https://www.pridehaven.xyz,https://pridehaven.xyz` |
+| `CORS_ORIGINS` | Comma-separated frontend origin(s): scheme + host, **no trailing slash or path**, e.g. `https://staff-portal-dev-v1.vercel.app`. Exact match only (no wildcards, so every preview URL needs its own entry). **Redeploy after changing it.** |
 
 ### Required when frontend ≠ backend site (the normal setup)
 
@@ -103,7 +107,11 @@ point `TEST_MONGODB_URI` at a disposable instance.
 
 Cross-site cookies require `SameSite=None; Secure`. Without this, browsers
 will not send the session cookie from the frontend origin to the backend
-origin and logins will appear to "not stick".
+origin and logins will appear to "not stick". Two `*.vercel.app` projects are
+always cross-site (`vercel.app` is a public suffix). Browsers that block
+third-party cookies by default (Safari, Firefox strict mode, Incognito) will
+still not keep such a session — the robust fix is one registrable domain for
+both (e.g. `app.example.com` + `api.example.com`) with `COOKIE_SAMESITE` unset.
 
 ### Optional variables
 
@@ -172,7 +180,10 @@ Media:  client ──signed grant──▶ backend ──direct upload──▶ 
 
 ```
 src/
-  app/api/            62 route handlers (see FRONTEND_BACKEND_INTEGRATION.md)
+  app/api/            63 route files / 129 handlers (see FRONTEND_BACKEND_INTEGRATION.md)
+  app/api/[...path]   JSON 404 for unknown /api paths (same error contract + CORS)
+  proxy.ts            Adds CORS headers to EVERY /api response, including the
+                      framework's own 404/405 (which never reach a handler)
   app/page.tsx        Static landing page (no DB access, ever)
   db/
     mongo.ts          Pooled client, CRUD helpers, transactions, indexes
@@ -189,6 +200,8 @@ src/
     http.ts           Response helpers, validation, pagination, body limits
     route.ts          Handler wrapper: errors, request IDs, access logs
                     (+ centralized OPTIONS preflight, re-exported by every route)
+scripts/live-verify.mjs   Black-box HTTP verification of a running backend (credentials via env only)
+scripts/browser-e2e.mjs   Real-Chrome verification of the cross-site flow (disposable environments only)
 scripts/seed.mjs          Idempotent owner-account seeding (reads MONGODB_URI)
 scripts/seed-test-data.mjs  TEST-ONLY fictional fixture seeder (TEST_MONGODB_URI)
 scripts/inspect-test-db.mjs TEST-ONLY collection/index inspector (TEST_MONGODB_URI)
@@ -252,7 +265,32 @@ Both scripts refuse to run unless **all** of the following hold — verified by
 
 ---
 
-## 4. Security model (summary)
+## 4. Verification
+
+Three layers, each claiming only what it actually exercises:
+
+| Layer | What it proves | Where it runs |
+| ----- | -------------- | ------------- |
+| `npm test` (Vitest) | Unit + real-MongoDB integration tests through the real route handlers: per-rank permission matrix, cross-user access, rank hierarchy, sessions/cookies/CSRF, data persistence (write → re-read), the 400/401/403/404/409/413/429 error contract | every push (GitHub Actions, MongoDB replica set service) |
+| `scripts/live-verify.mjs` | A **running** backend over real HTTP with the frontend's `Origin`: CORS/preflight headers, cookie attributes, CSRF, auth refusal on every protected route, hardening probes; with credentials also the whole login → session → CSRF → mutate → renew → logout → replay sequence | CI against a production build (`LIVE_E2E=1`), and the **Live verification** workflow against the deployed backend |
+| `scripts/browser-e2e.mjs` | **Real Chrome** (Playwright) on one origin calling the API on another site: preflight, `SameSite=None; Secure` cookies actually stored and replayed, CSRF header, page-reload recovery, hostile origin blocked, remember-me, logout | CI (disposable server) |
+
+Verify a deployment yourself (no credentials needed):
+
+```bash
+BASE_URL=https://<backend> FRONTEND_ORIGIN=https://<frontend> node scripts/live-verify.mjs
+# optional authenticated sequence — credentials ONLY via environment / CI secrets:
+LIVE_USERNAME=... LIVE_PASSWORD=... LIVE_MUTATE=1 node scripts/live-verify.mjs
+```
+
+In GitHub: **Actions → Live verification → Run workflow** (repository secrets
+`LIVE_VERIFY_USERNAME` / `LIVE_VERIFY_PASSWORD` enable the authenticated part; use
+a normal, non-owner account whose password is NOT temporary). Reports never contain
+credentials, cookies or tokens.
+
+---
+
+## 5. Security model (summary)
 
 - scrypt password hashing; HMAC-signed opaque session tokens; absolute (12h)
   + idle (45m) expiry; token-version revocation on password/status change.
@@ -264,6 +302,13 @@ Both scripts refuse to run unless **all** of the following hold — verified by
   cookie must not matter (login, logout).
 - Rate limiting is persisted in MongoDB and burst-safe: concurrent serverless
   invocations racing the same bucket can never collectively exceed the limit.
+- A cross-site SPA cannot read the API's `ph_csrf` cookie, so `GET
+  /api/auth/session` returns the CSRF token (only an allow-listed origin can
+  read it) and re-issues the cookie if it is missing; "remember me" off issues
+  browser-session cookies.
+- Own-versus-all data scoping everywhere (records, evaluations, training,
+  requests, activity, notifications); records and evaluations can only be filed
+  about staff the actor outranks.
 - Rank hierarchy + deny-wins permission overrides; owner-only permissions can
   never be delegated; read-only impersonation blocks all mutations and strips
   sensitive permissions; audit always records the **real** actor.

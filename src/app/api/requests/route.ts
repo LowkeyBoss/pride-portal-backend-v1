@@ -2,7 +2,7 @@ import { findById, findMany, insertDoc, updateById, type StaffRequestDoc } from 
 import { ApiError, enumValue, json, newId, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, requireActor, requirePermission } from "@/lib/auth";
-import { audit, recordActivity } from "@/lib/services";
+import { audit, notifyStaff, recordActivity } from "@/lib/services";
 
 export { OPTIONS } from "@/lib/route";
 export const runtime = "nodejs";
@@ -80,6 +80,11 @@ export const PATCH = route(async (req: Request) => {
     // Requesters may only cancel their own request; resolution requires management.
     throw new ApiError("forbidden", "You cannot resolve your own request.");
   }
+  if (own && note !== undefined) {
+    // The resolution note is the MANAGERS' answer to the request. A requester
+    // (or a manager acting on their own request) must not be able to write it.
+    throw new ApiError("forbidden", "Only another request manager can write a resolution note.");
+  }
   if (own && !actor.permissions.has("create:requests")) {
     throw new ApiError("forbidden", "Missing required permission: create:requests.");
   }
@@ -94,6 +99,17 @@ export const PATCH = route(async (req: Request) => {
     updatedBy: actor.realAccount.id,
   });
   if (!row) throw new ApiError("not_found", "Request not found.");
+  if (!own && (status || note !== undefined)) {
+    await notifyStaff({
+      staffId: existing.staffId,
+      actorId: actor.realAccount.id,
+      kind: "request_updated",
+      title: status
+        ? `Your request was marked ${status.replace("_", " ")}`
+        : "A manager responded to your request",
+      body: existing.title,
+    });
+  }
   await audit({ req, actor, action: "requests.updated", severity: "moderate", entityId: id, metadata: { status } });
   return json(req, row);
 });

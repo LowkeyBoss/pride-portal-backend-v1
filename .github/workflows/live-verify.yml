@@ -1,0 +1,77 @@
+name: Live verification
+
+# Black-box verification of the DEPLOYED backend over real HTTP, from a network
+# that can reach it (scripts/live-verify.mjs). Safe by construction:
+#   - without credentials it only sends preflights, GETs and a handful of
+#     deliberately invalid requests (no writes beyond one login-failure record);
+#   - the authenticated sequence runs only when the repository secrets
+#     LIVE_VERIFY_USERNAME / LIVE_VERIFY_PASSWORD exist, and it never writes
+#     unless "mutate" is ticked (one reversible settings round trip).
+# Credentials live ONLY in repository secrets — never in code or logs.
+#
+# Runs when you start it by hand (Actions -> Live verification -> Run workflow)
+# AND automatically after every successful PRODUCTION deployment (Vercel reports
+# deployments to GitHub), so a forgotten redeploy or a regression is caught at
+# once. A failing run means the deployed build misbehaves — open the job summary.
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_url:
+        description: Backend to verify
+        default: https://pride-portal-backend-v1-eta.vercel.app
+      frontend_origin:
+        description: Origin the browser frontend runs on
+        default: https://staff-portal-dev-v1.vercel.app
+      mutate:
+        description: Also run ONE reversible write (own settings round trip)
+        type: boolean
+        default: false
+  deployment_status:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify deployed backend
+    # Manual runs, or a deployment that just became healthy in the Production environment.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.deployment_status.state == 'success' &&
+       github.event.deployment.environment == 'Production')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      BASE_URL: ${{ inputs.base_url || 'https://pride-portal-backend-v1-eta.vercel.app' }}
+      FRONTEND_ORIGIN: ${{ inputs.frontend_origin || 'https://staff-portal-dev-v1.vercel.app' }}
+      LIVE_MUTATE: ${{ inputs.mutate && '1' || '0' }}
+      LIVE_USERNAME: ${{ secrets.LIVE_VERIFY_USERNAME }}
+      LIVE_PASSWORD: ${{ secrets.LIVE_VERIFY_PASSWORD }}
+      REPORT_JSON: live-verify-report.json
+      REPORT_MD: live-verify-report.md
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Verify
+        shell: bash
+        run: node scripts/live-verify.mjs 2>&1 | tee live-output.log
+
+      - name: Summarise
+        if: always()
+        shell: bash
+        run: |
+          if [ -f live-verify-report.md ]; then cat live-verify-report.md >> "$GITHUB_STEP_SUMMARY"; fi
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-verify-report
+          path: |
+            live-verify-report.json
+            live-verify-report.md

@@ -15,7 +15,7 @@ import {
   PERMISSION_CATALOG,
   RANKS,
 } from "@/lib/permissions";
-import { audit } from "@/lib/services";
+import { assertStaffExists, audit } from "@/lib/services";
 
 export { OPTIONS } from "@/lib/route";
 export const runtime = "nodejs";
@@ -49,6 +49,8 @@ export const PUT = route(async (req: Request) => {
     throw new ApiError("forbidden", "Owner-only permissions cannot be delegated or overridden.");
   }
   if (scope === "rank" && !isRank(subject)) throw new ApiError("bad_request", "Unknown rank.");
+  // A per-user override must target a real account (never an orphaned id).
+  if (scope === "user") await assertStaffExists(subject);
 
   const row = await upsertGet<PermissionOverrideDoc>(
     "permissionOverrides",

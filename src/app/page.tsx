@@ -17,7 +17,9 @@ export default function HomePage() {
         </p>
         <ul>
           <li>
-            Health check: <a href="/api/health">/api/health</a>
+            Health check:{" "}
+            {/* eslint-disable-next-line @next/next/no-html-link-for-pages -- an API route handler, not a page */}
+            <a href="/api/health">/api/health</a>
           </li>
           <li>
             Authenticated API base: <code>/api/*</code>

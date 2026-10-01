@@ -17,7 +17,7 @@
   },
   "dependencies": {
     "mongodb": "6.20.0",
-    "next": "16.2.6",
+    "next": "16.3.8",
     "react": "19.2.6",
     "react-dom": "19.2.6"
   },
@@ -26,7 +26,7 @@
     "@types/react": "19.2.14",
     "@types/react-dom": "19.2.3",
     "eslint": "9.39.4",
-    "eslint-config-next": "16.2.6",
+    "eslint-config-next": "16.3.8",
     "mongodb-memory-server": "^11.3.0",
     "typescript": "5.9.3",
     "vitest": "3.2.4"

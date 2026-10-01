@@ -153,12 +153,32 @@ export function readCsrfCookie(req: Request): string | null {
 
 /* ------------------------------- cookies ----------------------------- */
 
-export function sessionCookie(token: string, maxAgeMs = ABSOLUTE_SESSION_TTL_MS): string {
+/**
+ * `maxAgeMs` is the cookie lifetime. `null` issues a browser-SESSION cookie (no
+ * Max-Age) — used when the user signed in without "remember me". The server
+ * side limits (absolute + idle expiry) apply either way.
+ */
+export function sessionCookie(
+  token: string,
+  maxAgeMs: number | null = ABSOLUTE_SESSION_TTL_MS,
+): string {
   return buildCookie(SESSION_COOKIE, token, { httpOnly: true, maxAgeMs });
 }
 
-export function csrfCookie(token: string, maxAgeMs = ABSOLUTE_SESSION_TTL_MS): string {
+export function csrfCookie(
+  token: string,
+  maxAgeMs: number | null = ABSOLUTE_SESSION_TTL_MS,
+): string {
   return buildCookie(CSRF_COOKIE, token, { httpOnly: false, maxAgeMs });
+}
+
+/** Cookie lifetime for a session: persistent -> remaining lifetime, otherwise a session cookie. */
+export function cookieLifetimeMs(
+  session: { persistent?: boolean; absoluteExpiresAt: Date | string },
+  now: number = Date.now(),
+): number | null {
+  if (session.persistent === false) return null;
+  return Math.max(new Date(session.absoluteExpiresAt).getTime() - now, 0);
 }
 
 export function clearCookies(): string[] {
@@ -171,17 +191,14 @@ export function clearCookies(): string[] {
 function buildCookie(
   name: string,
   value: string,
-  opts: { httpOnly: boolean; maxAgeMs: number },
+  opts: { httpOnly: boolean; maxAgeMs: number | null },
 ): string {
   const crossSite = cookieSameSiteNone();
   const secure = process.env.NODE_ENV === "production" || crossSite;
   const sameSite = crossSite ? "None" : "Lax";
-  const parts = [
-    `${name}=${value}`,
-    "Path=/",
-    `Max-Age=${Math.floor(opts.maxAgeMs / 1000)}`,
-    `SameSite=${sameSite}`,
-  ];
+  const parts = [`${name}=${value}`, "Path=/"];
+  if (opts.maxAgeMs !== null) parts.push(`Max-Age=${Math.floor(opts.maxAgeMs / 1000)}`);
+  parts.push(`SameSite=${sameSite}`);
   if (opts.httpOnly) parts.push("HttpOnly");
   if (secure) parts.push("Secure");
   const domain = cookieDomain();
@@ -247,7 +264,9 @@ export async function getActor(req: Request): Promise<Actor | null> {
 
   if (session.impersonatingId) {
     const target = await findById<StaffAccountDoc>("staffAccounts", session.impersonatingId);
-    if (target && !target.archivedAt) {
+    // A target that was archived or suspended AFTER impersonation began is no
+    // longer impersonatable: fall back to the real (lower-trust) identity.
+    if (target && !target.archivedAt && target.status === "active") {
       effectiveAccount = target;
       impersonating = true;
     }
@@ -264,11 +283,19 @@ export async function getActor(req: Request): Promise<Actor | null> {
     for (const p of OWNER_ONLY) permissions.delete(p);
   }
 
-  // Touch the idle timer (best effort — a failure here must not log anyone out).
+  // Touch the idle timer. A failure must not log anyone out, but it is never
+  // silent: the session would otherwise expire early for no visible reason.
   try {
     await updateById("staffSessions", session.id, { lastSeenAt: new Date() });
-  } catch {
-    /* idle touch is best-effort */
+  } catch (err) {
+    console.warn(
+      JSON.stringify({
+        level: "warn",
+        category: "session_touch_failed",
+        timestamp: new Date().toISOString(),
+        message: err instanceof Error ? err.message : String(err),
+      }),
+    );
   }
 
   return {
@@ -284,9 +311,23 @@ export async function getActor(req: Request): Promise<Actor | null> {
   };
 }
 
-export async function requireActor(req: Request): Promise<Actor> {
+export async function requireActor(
+  req: Request,
+  opts: { allowPasswordChangePending?: boolean } = {},
+): Promise<Actor> {
   const actor = await getActor(req);
   if (!actor) throw new ApiError("unauthorized", "Authentication required.");
+  // Backend-authoritative `mustChangePassword`: an account holding a temporary
+  // password (new staff, or the seeded owner) can do nothing except change it,
+  // renew its session, read its own session, or log out. The frontend is not
+  // trusted to enforce this. The flag belongs to the REAL authenticated
+  // account, never to an impersonated one.
+  if (actor.realAccount.mustChangePassword && !opts.allowPasswordChangePending) {
+    throw new ApiError(
+      "password_change_required",
+      "You must change your temporary password before using the portal.",
+    );
+  }
   return actor;
 }
 
@@ -355,7 +396,9 @@ export async function createSession(
   req: Request,
   account: StaffAccount,
   label?: string,
+  opts: { persistent?: boolean } = {},
 ) {
+  const persistent = opts.persistent !== false;
   const id = newId("sess");
   const now = new Date();
   await insertDoc("staffSessions", {
@@ -373,6 +416,7 @@ export async function createSession(
     impersonatingId: null,
     impersonationMode: null,
     impersonationStartedAt: null,
+    persistent,
   });
   const token = createSessionToken(id, account.tokenVersion);
   const csrf = newCsrfToken();
@@ -380,6 +424,7 @@ export async function createSession(
     sessionId: id,
     token,
     csrf,
+    persistent,
     absoluteExpiresAt: new Date(now.getTime() + ABSOLUTE_SESSION_TTL_MS),
   };
 }
@@ -427,7 +472,6 @@ export function publicStaff(
           standingReason: account.standingReason,
           mustChangePassword: account.mustChangePassword,
           statusSince: account.statusSince,
-          tokenVersion: account.tokenVersion,
           settings: account.settings,
         }
       : {}),

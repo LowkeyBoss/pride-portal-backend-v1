@@ -2,7 +2,7 @@ import { findMany, insertDoc, type CommendationDoc } from "@/db";
 import { ApiError, json, newId, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, requireActor, requirePermission } from "@/lib/auth";
-import { audit, recordActivity } from "@/lib/services";
+import { assertStaffExists, audit, notifyStaff, recordActivity } from "@/lib/services";
 
 export { OPTIONS } from "@/lib/route";
 export const runtime = "nodejs";
@@ -27,6 +27,7 @@ export const POST = route(async (req: Request) => {
   const body = await readJson(req);
   const staffId = str(body, "staffId", { required: true })!;
   if (staffId === actor.account.id) throw new ApiError("forbidden", "You cannot commend yourself.");
+  await assertStaffExists(staffId);
   const row = await insertDoc<CommendationDoc>("commendations", {
     _id: newId("comm"),
     staffId,
@@ -41,6 +42,13 @@ export const POST = route(async (req: Request) => {
     kind: "commendation",
     message: "Received a commendation",
     actorId: actor.realAccount.id,
+  });
+  await notifyStaff({
+    staffId,
+    actorId: actor.realAccount.id,
+    kind: "commendation",
+    title: "You received a commendation",
+    body: row.message,
   });
   await audit({ req, actor, action: "commendations.created", severity: "low", entityId: row.id });
   return json(req, row, 201);

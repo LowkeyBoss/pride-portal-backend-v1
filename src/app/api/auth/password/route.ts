@@ -9,7 +9,7 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export const POST = route(async (req: Request) => {
-  const actor = await requireActor(req);
+  const actor = await requireActor(req, { allowPasswordChangePending: true });
   assertMutationAllowed(req, actor);
   if (actor.impersonating) throw new ApiError("forbidden", "Cannot change passwords while impersonating.");
 

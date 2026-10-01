@@ -1,15 +1,18 @@
 import {
   deleteOneDoc,
   edgeId,
+  findById,
   findMany,
   findOne,
   insertDoc,
   isDupKeyError,
   type DocumentBookmarkDoc,
+  type DocumentDoc,
 } from "@/db";
-import { boolValue, json, readJson, str } from "@/lib/http";
+import { ApiError, boolValue, json, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, requireActor, requirePermission } from "@/lib/auth";
+import { canViewDocument } from "@/lib/documents";
 
 export { OPTIONS } from "@/lib/route";
 export const runtime = "nodejs";
@@ -40,6 +43,12 @@ export const POST = route(async (req: Request) => {
   const shouldExist = bookmarked ?? !existing;
 
   if (shouldExist && !existing) {
+    // Only a real document the caller may see can be bookmarked — otherwise a
+    // bogus id would create an orphaned row (and probe draft document ids).
+    const doc = await findById<DocumentDoc>("documents", documentId);
+    if (!doc || !(await canViewDocument(actor, doc))) {
+      throw new ApiError("not_found", "Document not found.");
+    }
     try {
       await insertDoc<DocumentBookmarkDoc>("documentBookmarks", {
         _id: edgeId(documentId, actor.account.id),

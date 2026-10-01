@@ -1,65 +1,18 @@
 /**
  * End-to-end API integration tests against a live MongoDB.
  * Exercises auth, authorization, CRUD, security controls, and media signing
- * through the real route handlers.
- *
- * Database selection, in order:
- *  1. TEST_MONGODB_URI — any reachable MongoDB (CI service container, or
- *     `docker run --rm -p 27017:27017 mongo:7` locally). The suite uses its
- *     own database — TEST_MONGODB_DB, default "pridehaven-integration-test" —
- *     and DROPS that database when finished. Never point this at data you
- *     care about.
- *  2. mongodb-memory-server (downloads a mongod binary on first run;
- *     environments blocking fastdl.mongodb.org cannot use this path).
- *  3. Skip cleanly with a warning, so unit tests always run.
+ * through the real route handlers. See src/test-harness.ts for how the
+ * database is provisioned (TEST_MONGODB_URI, mongodb-memory-server, or skip).
  */
 import { afterAll, describe, expect, it } from "vitest";
-import { MongoMemoryServer } from "mongodb-memory-server";
+import { call, parseSetCookies, seedAccount, startTestDatabase } from "@/test-harness";
+import { rateLimit } from "@/lib/services";
 
-(process.env as Record<string, string | undefined>).NODE_ENV = "test";
-process.env.AUTH_SECRET = "integration-test-secret-long-enough";
-process.env.CORS_ORIGINS = "https://app.example.test";
-
-let mongod: MongoMemoryServer | undefined;
-let mongoReady = false;
-let externalMongo = false;
-try {
-  const external = process.env.TEST_MONGODB_URI?.trim();
-  if (external) {
-    // The data layer reads MONGODB_URI/MONGODB_DB lazily per request, so
-    // pointing them at the disposable test database here is sufficient.
-    process.env.MONGODB_URI = external;
-    process.env.MONGODB_DB =
-      process.env.TEST_MONGODB_DB?.trim() || "pridehaven-integration-test";
-    mongoReady = true;
-    externalMongo = true;
-  } else {
-    mongod = await MongoMemoryServer.create();
-    process.env.MONGODB_URI = mongod.getUri();
-    process.env.MONGODB_DB = "pridehaven-test";
-    mongoReady = true;
-  }
-} catch (err) {
-  console.warn(
-    `[integration] Skipping MongoDB-backed tests: ${err instanceof Error ? err.message : String(err)}`,
-  );
-}
+const db = await startTestDatabase();
+const mongoReady = db.ready;
 
 afterAll(async () => {
-  if (externalMongo) {
-    try {
-      // Leave the shared test MongoDB clean: drop ONLY the database the suite
-      // used (unique indexes would otherwise fail the next run).
-      const { getDb } = await import("@/db/mongo");
-      const db = await getDb();
-      await db.dropDatabase();
-    } catch (err) {
-      console.warn(
-        `[integration] Could not drop the test database: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-  }
-  await mongod?.stop();
+  await db.stop();
 });
 
 describe("integration prerequisites", () => {
@@ -75,96 +28,6 @@ describe("integration prerequisites", () => {
     expect(typeof mongoReady).toBe("boolean");
   });
 });
-
-import { hashPassword } from "@/lib/auth";
-import { insertDoc, newIdSafe } from "@/test-utils";
-import { rateLimit } from "@/lib/services";
-import type { StaffAccountDoc } from "@/db";
-
-const API = "https://api.example.test";
-
-type Cookies = Record<string, string>;
-
-function parseSetCookies(res: Response): Cookies {
-  const out: Cookies = {};
-  const getSetCookie = (res.headers as Headers & { getSetCookie?: () => string[] }).getSetCookie;
-  const raw = typeof getSetCookie === "function" ? getSetCookie.call(res.headers) : [];
-  for (const c of raw) {
-    const [pair] = c.split(";");
-    const eq = pair.indexOf("=");
-    if (eq > 0) out[pair.slice(0, eq).trim()] = pair.slice(eq + 1).trim();
-  }
-  return out;
-}
-
-function cookieHeader(cookies: Cookies): string {
-  return Object.entries(cookies)
-    .map(([k, v]) => `${k}=${v}`)
-    .join("; ");
-}
-
-async function call(
-  handler: (req: Request, ctx?: never) => Promise<Response>,
-  method: string,
-  path: string,
-  opts: { body?: unknown; cookies?: Cookies; csrf?: string; bearer?: string; origin?: string } = {},
-): Promise<{ status: number; body: Record<string, unknown>; res: Response }> {
-  const headers: Record<string, string> = {};
-  if (opts.body !== undefined) headers["Content-Type"] = "application/json";
-  if (opts.cookies) headers.Cookie = cookieHeader(opts.cookies);
-  if (opts.csrf) headers["X-CSRF-Token"] = opts.csrf;
-  if (opts.bearer) headers.Authorization = `Bearer ${opts.bearer}`;
-  if (opts.origin !== undefined) headers.Origin = opts.origin;
-  const res = await handler(
-    new Request(`${API}${path}`, {
-      method,
-      headers,
-      body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-    }),
-  );
-  let body: Record<string, unknown> = {};
-  try {
-    body = (await res.json()) as Record<string, unknown>;
-  } catch {
-    /* non-JSON (e.g. preflight) */
-  }
-  return { status: res.status, body, res };
-}
-
-async function seedAccount(overrides: Partial<StaffAccountDoc> & { username: string }) {
-  const now = new Date();
-  return insertDoc("staffAccounts", {
-    _id: newIdSafe("staff"),
-    staffCode: `PH-${Math.floor(Math.random() * 9000 + 1000)}`,
-    email: null,
-    displayName: overrides.username,
-    passwordHash: await hashPassword("correct-horse-password-12"),
-    rank: "junior_mod",
-    status: "active",
-    standing: "good",
-    standingReason: null,
-    statusSince: now,
-    mustChangePassword: false,
-    tokenVersion: 1,
-    discordId: null,
-    discordUsername: null,
-    avatarUrl: null,
-    bannerUrl: null,
-    birthday: null,
-    timezone: null,
-    pronouns: null,
-    bio: null,
-    joinedAt: now,
-    lastActiveAt: null,
-    settings: {},
-    archivedAt: null,
-    createdAt: now,
-    updatedAt: now,
-    createdBy: null,
-    updatedBy: null,
-    ...overrides,
-  } as StaffAccountDoc);
-}
 
 describe.runIf(mongoReady)("authentication", () => {
   it("logs in with valid credentials and establishes a session", async () => {

@@ -1,5 +1,5 @@
 import { findById, updateById, type ApplicationDoc } from "@/db";
-import { ApiError, json, readJson, str } from "@/lib/http";
+import { ApiError, json, readJson, safeJsonObject, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, requireActor, requirePermission } from "@/lib/auth";
 import { audit } from "@/lib/services";
@@ -24,10 +24,8 @@ export const PUT = route(async (req: Request) => {
   requirePermission(actor, "manage:application_privacy");
   const body = await readJson(req);
   const id = str(body, "applicationId", { required: true })!;
-  const privacy = (body.privacy ?? {}) as Record<string, unknown>;
-  if (typeof privacy !== "object" || Array.isArray(privacy)) {
-    throw new ApiError("bad_request", "`privacy` must be an object.");
-  }
+  // Opaque settings object owned by the frontend; bounded + operator-free.
+  const privacy = safeJsonObject(body.privacy ?? {}, "privacy");
   const row = await updateById("applications", id, {
     privacy,
     updatedAt: new Date(),

@@ -1,5 +1,6 @@
 import { findMany, findOne, insertDoc, type TeamDoc } from "@/db";
 import { ApiError, json, newId, readJson, str } from "@/lib/http";
+import { assertStaffExists } from "@/lib/services";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, requireActor, requirePermission } from "@/lib/auth";
 import { audit } from "@/lib/services";
@@ -27,6 +28,8 @@ export const POST = route(async (req: Request) => {
   const slug = str(body, "slug", { required: true, max: 60 })!.toLowerCase();
   const existing = await findOne<TeamDoc>("teams", { slug });
   if (existing) throw new ApiError("conflict", "A team with that slug already exists.");
+  const leadId = str(body, "leadId") ?? null;
+  if (leadId) await assertStaffExists(leadId);
   const now = new Date();
   const row = await insertDoc<TeamDoc>("teams", {
     _id: newId("team"),
@@ -34,7 +37,7 @@ export const POST = route(async (req: Request) => {
     name: str(body, "name", { required: true, max: 100 })!,
     description: str(body, "description", { max: 1000 }) ?? "",
     color: str(body, "color", { max: 20 }) ?? null,
-    leadId: str(body, "leadId") ?? null,
+    leadId,
     archivedAt: null,
     createdAt: now,
     updatedAt: now,

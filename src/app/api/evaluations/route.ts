@@ -10,7 +10,7 @@ import type { Filter } from "mongodb";
 import { ApiError, enumValue, intValue, json, newId, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, requireActor, requirePermission } from "@/lib/auth";
-import { audit, recordActivity } from "@/lib/services";
+import { assertCanActOnStaff, audit, notifyStaff, recordActivity } from "@/lib/services";
 
 export { OPTIONS } from "@/lib/route";
 export const runtime = "nodejs";
@@ -39,6 +39,7 @@ export const POST = route(async (req: Request) => {
   requirePermission(actor, "create:evaluations");
   const body = await readJson(req);
   const staffId = str(body, "staffId", { required: true })!;
+  await assertCanActOnStaff(actor, staffId);
   const status = enumValue(body, "status", ["draft", "completed"] as const) ?? "draft";
   const scoresRaw = (body.scores && typeof body.scores === "object" ? body.scores : {}) as Record<
     string,
@@ -47,7 +48,13 @@ export const POST = route(async (req: Request) => {
   // Scores must be a flat string->number map; anything else is rejected so
   // hostile payloads cannot smuggle operators into stored documents.
   const scores: Record<string, number> = {};
-  for (const [k, v] of Object.entries(scoresRaw)) {
+  const entries = Object.entries(scoresRaw);
+  if (entries.length > 50) throw new ApiError("bad_request", "`scores` has too many entries (max 50).");
+  for (const [k, v] of entries) {
+    // Keys become stored field names: no operators (`$…`), no dotted paths.
+    if (!k || k.length > 60 || k.startsWith("$") || k.includes(".") || k.includes("\0")) {
+      throw new ApiError("bad_request", "`scores` contains an invalid key.");
+    }
     if (typeof v !== "number" || !Number.isFinite(v)) {
       throw new ApiError("bad_request", `\`scores.${k}\` must be a number.`);
     }
@@ -88,6 +95,12 @@ export const POST = route(async (req: Request) => {
       kind: "evaluation",
       message: "Evaluation completed",
       actorId: actor.realAccount.id,
+    });
+    await notifyStaff({
+      staffId,
+      actorId: actor.realAccount.id,
+      kind: "evaluation",
+      title: "An evaluation was completed for you",
     });
   }
 

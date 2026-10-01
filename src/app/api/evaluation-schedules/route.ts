@@ -8,7 +8,7 @@ import type { Filter } from "mongodb";
 import { ApiError, dateValue, intValue, json, newId, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, requireActor, requirePermission } from "@/lib/auth";
-import { audit } from "@/lib/services";
+import { assertStaffExists, audit } from "@/lib/services";
 
 export { OPTIONS } from "@/lib/route";
 export const runtime = "nodejs";
@@ -36,6 +36,7 @@ export const POST = route(async (req: Request) => {
   if (cadenceDays < 7 || cadenceDays > 365) throw new ApiError("bad_request", "`cadenceDays` must be 7-365.");
   const nextDueAt = dateValue(body, "nextDueAt") ?? new Date(Date.now() + cadenceDays * 86400000);
   const assigneeId = str(body, "assigneeId") ?? null;
+  await assertStaffExists(staffId, ...(assigneeId ? [assigneeId] : []));
 
   const row = await upsertGet<EvaluationScheduleDoc>(
     "evaluationSchedules",

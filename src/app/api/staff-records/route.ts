@@ -9,7 +9,7 @@ import type { ClientSession } from "mongodb";
 import { ApiError, enumValue, json, newId, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, requireActor, requirePermission } from "@/lib/auth";
-import { audit } from "@/lib/services";
+import { assertCanActOnStaff, audit } from "@/lib/services";
 
 export { OPTIONS } from "@/lib/route";
 export const runtime = "nodejs";
@@ -25,12 +25,18 @@ export const GET = route(async (req: Request) => {
   const url = new URL(req.url);
   const staffId = url.searchParams.get("staffId");
   const canSeePrivate = actor.permissions.has("view:records_private");
+  // Without the management permission a caller only ever sees their own
+  // staff-visible records (see GET /api/records).
+  if (staffId && staffId !== actor.account.id && !canSeePrivate) {
+    throw new ApiError("forbidden", "Missing required permission: view:records_private.");
+  }
+  const scope = staffId ?? (canSeePrivate ? null : actor.account.id);
 
   const rows = await findMany<StaffRecordDoc>(
     "staffRecords",
     {
       archivedAt: null,
-      ...(staffId ? { staffId } : {}),
+      ...(scope ? { staffId: scope } : {}),
       ...(canSeePrivate ? {} : { visibility: "staff" }),
     },
     { sort: { createdAt: -1 } },
@@ -43,10 +49,12 @@ export const POST = route(async (req: Request) => {
   assertMutationAllowed(req, actor);
   requirePermission(actor, "create:records");
   const body = await readJson(req);
+  const staffId = str(body, "staffId", { required: true })!;
+  await assertCanActOnStaff(actor, staffId);
   const now = new Date();
   const row = await insertDoc<StaffRecordDoc>("staffRecords", {
     _id: newId("rec"),
-    staffId: str(body, "staffId", { required: true })!,
+    staffId,
     type: enumValue(body, "type", TYPES, true)!,
     severity: enumValue(body, "severity", SEVERITIES) ?? "low",
     visibility: enumValue(body, "visibility", ["private", "staff"] as const) ?? "private",
