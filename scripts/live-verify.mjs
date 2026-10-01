@@ -253,6 +253,19 @@ async function corsChecks() {
   const wrongMethod = await http("GET", "/api/auth/login");
   check("B16", "405 (wrong method) carries CORS headers", wrongMethod.status === 405 && credentialedOk(wrongMethod), `HTTP ${wrongMethod.status} ACAO=${wrongMethod.h("access-control-allow-origin")}`, "hardening");
 
+  // URL hygiene: a redirect response carries no CORS headers, and browsers refuse
+  // to follow a redirect on a preflight, so sloppy URLs surface as opaque
+  // "missing Access-Control-Allow-Origin" errors.
+  const slash = await http("GET", "/api/auth/session/");
+  check("B19", "trailing-slash URL (/api/auth/session/) is served directly with CORS headers, not redirected",
+    slash.status === 200 && credentialedOk(slash), `HTTP ${slash.status} location=${slash.h("location")} ACAO=${slash.h("access-control-allow-origin")}`);
+  const slashPf = await http("OPTIONS", "/api/auth/login/", { headers: { "Access-Control-Request-Method": "POST" } });
+  check("B20", "preflight on a trailing-slash URL (/api/auth/login/) succeeds (browsers cannot follow redirects on preflight)",
+    slashPf.status === 204 && credentialedOk(slashPf), `HTTP ${slashPf.status} location=${slashPf.h("location")}`);
+  const dbl = await http("GET", "//api/auth/session", { path: true });
+  record("B21", "double-slash URL (//api/auth/session — e.g. API base URL with a trailing slash + '/api/...')", "INFO",
+    `HTTP ${dbl.status}${dbl.h("location") ? ` -> ${dbl.h("location")}` : ""} ACAO=${dbl.h("access-control-allow-origin") ?? "none"} (a redirect has no CORS headers; the frontend must not emit '//api')`, "info");
+
   const failures = [];
   for (const p of PREFLIGHT_PATHS) {
     const r = await http("OPTIONS", p, { headers: { "Access-Control-Request-Method": "GET" } });
@@ -260,6 +273,30 @@ async function corsChecks() {
   }
   check("B17", `preflight succeeds on ${PREFLIGHT_PATHS.length} sampled routes`, failures.length === 0, failures.join(", "));
   check("B18", "never `Access-Control-Allow-Origin: *` together with credentials", wildcardViolations.length === 0, wildcardViolations.join(", "));
+}
+
+async function cookieConfiguration() {
+  begin("B2. Cookie configuration visible without credentials");
+  // POST /api/auth/logout without a session changes nothing, but its Set-Cookie
+  // headers are built with the SAME attributes as the real session cookies, so
+  // they reveal the deployed cookie mode (SameSite / Secure / HttpOnly).
+  const r = await http("POST", "/api/auth/logout", { json: {} });
+  check("B2.1", "POST /api/auth/logout (no session) -> 200 with CORS headers", r.status === 200 && credentialedOk(r), `HTTP ${r.status}`);
+  const cookies = r.setCookies.map(cookieAttrs);
+  const session = cookies.find((c) => c.name === "ph_session");
+  const csrf = cookies.find((c) => c.name === "ph_csrf");
+  check("B2.2", "session cookie attributes: HttpOnly, Path=/, Max-Age=0 on logout", Boolean(session?.httponly) && session?.path === "/" && Number(session?.["max-age"]) === 0, JSON.stringify(session ?? {}));
+  check("B2.3", "CSRF cookie is readable by JS (not HttpOnly)", Boolean(csrf) && !csrf.httponly, JSON.stringify(csrf ?? {}));
+  check("B2.4", `cookies are Secure${IS_HTTPS ? "" : " (not required on http)"}`, !IS_HTTPS || (Boolean(session?.secure) && Boolean(csrf?.secure)), "missing Secure");
+  check("B2.5", `cookies use SameSite=${EXPECT_SAMESITE} (a cross-site frontend REQUIRES None => COOKIE_SAMESITE=none on the backend)`,
+    (session?.samesite || "").toLowerCase() === EXPECT_SAMESITE && (csrf?.samesite || "").toLowerCase() === EXPECT_SAMESITE,
+    `session SameSite=${session?.samesite} csrf SameSite=${csrf?.samesite}`);
+  if (process.env.EXTRA_ORIGINS) {
+    for (const origin of process.env.EXTRA_ORIGINS.split(",").map((s) => s.trim()).filter(Boolean)) {
+      const x = await http("OPTIONS", "/api/auth/login", { origin, headers: { "Access-Control-Request-Method": "POST" } });
+      record(`B2.x`, `other origin ${origin}`, "INFO", x.status === 204 && x.h("access-control-allow-origin") === origin ? "ALLOWED" : `rejected (HTTP ${x.status})`, "info");
+    }
+  }
 }
 
 async function unavailableRoutes() {
@@ -531,6 +568,7 @@ console.log(`Verifying ${BASE}\nFrontend origin: ${ORIGIN}\nAuthenticated sequen
 try {
   await deploymentAndHealth();
   await corsChecks();
+  await cookieConfiguration();
   await unavailableRoutes();
   await unauthenticatedProtection();
   await validation();

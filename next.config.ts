@@ -17,6 +17,11 @@ const API_SECURITY_HEADERS = [
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
+  // Never answer an API request with a 308: a redirect response carries no CORS
+  // headers and browsers refuse to follow a redirect on a PREFLIGHT, so
+  // `POST /api/auth/login/` (trailing slash) would fail as an opaque CORS error.
+  // With this flag `/api/x/` is served directly, exactly like `/api/x`.
+  skipTrailingSlashRedirect: true,
   async headers() {
     return [{ source: "/api/:path*", headers: API_SECURITY_HEADERS }];
   },
