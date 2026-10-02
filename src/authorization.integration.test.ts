@@ -86,7 +86,7 @@ const READS: Row[] = [
   { method: "GET", path: "/api/teams", perm: "view:teams", load: () => import("@/app/api/teams/route") },
   { method: "GET", path: "/api/commendations", perm: "view:commendations", load: () => import("@/app/api/commendations/route") },
   { method: "GET", path: "/api/records", perm: "view:records", load: () => import("@/app/api/records/route") },
-  { method: "GET", path: "/api/staff-records", perm: "view:records", load: () => import("@/app/api/staff-records/route") },
+  { method: "GET", path: "/api/staff-records", perm: "view:records_private", load: () => import("@/app/api/staff-records/route") },
   { method: "GET", path: "/api/backgrounds", perm: "view:backgrounds", load: () => import("@/app/api/backgrounds/route") },
 ];
 
@@ -200,11 +200,20 @@ describe.runIf(db.ready)("cross-user data access: records are 'mine' unless the 
     }));
     expect(w2.status, describeResult(w2)).toBe(201);
     const note = await call(postStaffRecord, "POST", "/api/staff-records", authed(A.senior.session, {
-      body: { staffId: A.junior.id, type: "note", title: "Coaching note", visibility: "private" },
+      body: {
+        staffId: A.junior.id,
+        type: "performance_improvement",
+        severity: "low",
+        title: "Coaching note",
+        description: "Private coaching note.",
+        occurredAt: new Date().toISOString(),
+      },
     }));
     expect(note.status, describeResult(note)).toBe(201);
 
-    const staffIds = (r: CallResult) => (r.body.items as { staffId: string }[]).map((i) => i.staffId);
+    // `GET /records` and `GET /staff-records` both answer with the contract
+    // envelope `{records: [...]}` (see frontendcontract §5).
+    const staffIds = (r: CallResult) => (r.body.records as { staffId: string }[]).map((i) => i.staffId);
 
     // Junior: only their own staff-visible warning.
     const junior = await call(getRecords, "GET", "/api/records", authed(A.junior.session));
@@ -228,18 +237,25 @@ describe.runIf(db.ready)("cross-user data access: records are 'mine' unless the 
     const one = await call(getRecords, "GET", `/api/records?staffId=${A.junior.id}`, authed(A.senior.session));
     expect(staffIds(one)).toEqual([A.junior.id]);
 
-    // The full store: junior sees only their staff-visible entries; the private
-    // coaching note and the private halves of warnings are never exposed to them.
+    // The internal store is the management surface: without `view:records_private`
+    // there is no read of it at all (not even of one's own rows) — the rows a
+    // junior mod IS entitled to are served by `GET /records`, asserted above.
     const store = await call(getStaffRecords, "GET", "/api/staff-records", authed(A.junior.session));
-    expect(store.status).toBe(200);
-    const items = store.body.items as { staffId: string; visibility: string }[];
-    expect(items.length).toBeGreaterThan(0);
-    expect(items.every((i) => i.staffId === A.junior.id && i.visibility === "staff")).toBe(true);
+    expect(store.status).toBe(403);
+    expect(store.body.code).toBe("forbidden");
     const storePeek = await call(getStaffRecords, "GET", `/api/staff-records?staffId=${A.mod.id}`, authed(A.junior.session));
     expect(storePeek.status).toBe(403);
 
     const seniorStore = await call(getStaffRecords, "GET", `/api/staff-records?staffId=${A.junior.id}`, authed(A.senior.session));
-    expect((seniorStore.body.items as { visibility: string }[]).some((i) => i.visibility === "private")).toBe(true);
+    expect(seniorStore.status, describeResult(seniorStore)).toBe(200);
+    const seniorRows = seniorStore.body.records as { staffId: string; visibility?: string }[];
+    expect(seniorRows.length).toBeGreaterThan(0);
+    expect(seniorRows.every((i) => i.staffId === A.junior.id)).toBe(true);
+    // Reads of the internal store are permission-scoped (rank ceilings apply to
+    // the writes, which the hierarchy tests below assert).
+    const seniorReadAdmin = await call(getStaffRecords, "GET", `/api/staff-records?staffId=${A.admin.id}`, authed(A.senior.session));
+    expect(seniorReadAdmin.status, describeResult(seniorReadAdmin)).toBe(200);
+    expect((seniorReadAdmin.body.records as unknown[]).length).toBe(0);
   });
 
   it("other 'own vs all' resources keep their scoping (evaluations, training, requests, activity)", async () => {

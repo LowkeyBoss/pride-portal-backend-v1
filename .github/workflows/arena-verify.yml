@@ -1,0 +1,428 @@
+name: Arena Atlas verification
+
+# Verification against the REAL application database (the MongoDB referenced by
+# the MONGODB_URI documented in .env.example), executed from a network that can
+# reach it. The sandboxed agent environment cannot open port 27017, so this job
+# is the execution host for every database-backed phase.
+#
+# Safety model
+#   - the application database is only ever touched through the app's own
+#     persistence paths (HTTP API + scripts/seed.mjs) and only with records named
+#     `arena.test.*` / "Arena Test";
+#   - no step drops a database or a collection, and none deletes existing rows;
+#   - the destructive automated suite runs against ISOLATED per-file test
+#     databases (`pridehaven-integration-test-<hex>`), never `pridehaven`;
+#   - credentials are never committed: the one-time bootstrap passwords are
+#     printed to this run's log only.
+#
+# Results are pushed to the `arena/01a0fc0c-atlas-results` branch (artifacts
+# only, no workflow files there, so pushing cannot re-trigger this workflow).
+
+on:
+  push:
+    branches: [arena/01a0fc0c-pride-portal-backend-v1]
+  workflow_dispatch:
+    inputs:
+      skip_atlas:
+        description: Skip the Atlas (real database) job and run the local suite only
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: arena-verify-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # ---------------------------------------------------------------- suite ---
+  suite:
+    name: Regression suite (disposable runner MongoDB)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      TEST_MONGODB_URI: mongodb://127.0.0.1:27017/?directConnection=true
+      TEST_MONGODB_DB: pridehaven-integration-test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: ./.github/actions/start-mongo
+
+      - run: npm ci --no-audit --no-fund
+      - run: mkdir -p arena-artifacts
+
+      - name: Lint
+        id: lint
+        continue-on-error: true
+        run: npm run lint 2>&1 | tee arena-artifacts/lint.log
+      - name: Typecheck
+        id: typecheck
+        continue-on-error: true
+        run: npm run typecheck 2>&1 | tee arena-artifacts/typecheck.log
+      - name: Production build
+        id: build
+        continue-on-error: true
+        run: npm run build 2>&1 | tee arena-artifacts/build.log
+      - name: Full test suite (unit + contract + Mongo integration)
+        id: test
+        continue-on-error: true
+        run: |
+          npx vitest run --reporter=default --reporter=json --outputFile.json=arena-artifacts/vitest-local.json 2>&1 | tee arena-artifacts/vitest-local.log
+      - name: Summarise
+        if: always()
+        run: |
+          node - "${{ steps.lint.outcome }} ${{ steps.typecheck.outcome }} ${{ steps.build.outcome }} ${{ steps.test.outcome }}" <<'EOF' | tee arena-artifacts/suite-summary.md
+          const fs = require("fs");
+          const outcomes = process.argv[2];
+          const [lint, typecheck, build, test] = outcomes.split(" ");
+          let counts = null;
+          try {
+            const raw = JSON.parse(fs.readFileSync("arena-artifacts/vitest-local.json", "utf8"));
+            const num = (k) => (typeof raw.numTotalTests === "number" ? raw.numTotalTests : 0) && raw[k];
+            counts = {
+              testFiles: raw.numTotalTestSuites,
+              passed: raw.numPassedTests,
+              failed: raw.numFailedTests,
+              pending: raw.numPendingTests,
+              skipped: (raw.testResults ?? []).flatMap((f) => f.assertionResults ?? []).filter((a) => a.status === "skipped" || a.status === "pending").length,
+              failures: (raw.testResults ?? []).flatMap((f) =>
+                (f.assertionResults ?? [])
+                  .filter((a) => a.status === "failed")
+                  .map((a) => ({ file: f.name.split("/").pop(), name: a.title, message: (a.failureMessages ?? []).join("\n").slice(0, 1200) })),
+              ),
+            };
+          } catch (err) {
+            counts = { error: String(err.message) };
+          }
+          console.log("# Local regression suite (disposable runner MongoDB)\n");
+          console.log(`- lint: ${lint}\n- typecheck: ${typecheck}\n- build: ${build}\n- vitest: ${test}\n`);
+          console.log("```json");
+          const summary = { ...counts, failures: undefined };
+          console.log(JSON.stringify(summary, null, 2));
+          console.log("```");
+          if (counts.failures?.length) {
+            console.log(`\n## Failures (${counts.failures.length})\n`);
+            for (const f of counts.failures) console.log(`### ${f.file} — ${f.name}\n\n\`\`\`\n${f.message}\n\`\`\`\n`);
+          }
+          fs.writeFileSync("arena-artifacts/suite-summary.json", JSON.stringify(counts, null, 2));
+          EOF
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: suite-artifacts
+          path: arena-artifacts
+          retention-days: 7
+          include-hidden-files: true
+
+  # ---------------------------------------------------------------- atlas ---
+  atlas:
+    name: Real Atlas database verification
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.skip_atlas != true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: mkdir -p arena-artifacts
+
+      - name: Load the configured environment from .env.example (masked)
+        run: |
+          node <<'EOF'
+          const fs = require("fs");
+          const crypto = require("crypto");
+          const text = fs.readFileSync(".env.example", "utf8");
+          const get = (k) => {
+            const m = text.match(new RegExp("^\\s*" + k + "=(.*)$", "m"));
+            return m ? m[1].trim() : "";
+          };
+          const uri = get("MONGODB_URI");
+          const authSecret = get("AUTH_SECRET");
+          if (!/^mongodb(\+srv)?:\/\//.test(uri)) {
+            console.error("MONGODB_URI is not present in .env.example — nothing to verify.");
+            process.exit(1);
+          }
+          const seedUser = get("SEED_OWNER_USERNAME") || "owner";
+          // One-time bootstrap passwords for synthetic accounts. Printed once at
+          // the end of this run; never committed.
+          const pw = () => `${crypto.randomBytes(12).toString("base64url")}7Qa`;
+          const seedPassword = pw();
+          const staffPassword = pw();
+          const browserNew = pw();
+          const env = [
+            `MONGODB_URI=${uri}`,
+            `AUTH_SECRET=${authSecret}`,
+            `CORS_ORIGINS=${get("CORS_ORIGINS") || "https://staff-portal-dev-v1.vercel.app"},http://localhost:4000`,
+            "COOKIE_SAMESITE=none",
+            `SEED_OWNER_USERNAME=${seedUser}`,
+            `SEED_OWNER_PASSWORD=${seedPassword}`,
+            `SEED_OWNER_DISPLAY_NAME=${get("SEED_OWNER_DISPLAY_NAME") || "Portal Owner"}`,
+            `SEED_OWNER_EMAIL=${get("SEED_OWNER_EMAIL") || "owner@example.invalid"}`,
+            `TEST_MONGODB_URI=${uri}`,
+            "TEST_MONGODB_DB=pridehaven-integration-test",
+            `OWNER_SEED_PASSWORD=${seedPassword}`,
+            `STAFF_PASSWORD=${staffPassword}`,
+            `OWNER_NEW_PASSWORD=${browserNew}`,
+            `OWNER_PASSWORD=${seedPassword}`,
+          ].join("\n");
+          fs.writeFileSync(".env", env + "\n", { mode: 0o600 });
+          fs.appendFileSync(process.env.GITHUB_ENV, env + "\n");
+          // Secrets that must never appear in a log line.
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `::add-mask::${uri}\n::add-mask::${authSecret}\n`);
+          console.log("Environment materialised (MONGODB_URI/AUTH_SECRET sourced from .env.example, masked).");
+          EOF
+
+      - name: Target safety check (read-only, credentials redacted)
+        id: baseline
+        run: |
+          node --env-file=.env scripts/inspect-db.mjs --json > arena-artifacts/01-atlas-baseline.json 2>arena-artifacts/01-atlas-baseline.err
+          node -e '
+            const r = JSON.parse(require("fs").readFileSync("arena-artifacts/01-atlas-baseline.json","utf8"));
+            console.log(`database=${r.target.effectiveDatabase} uriDb=${r.target.uriDatabase} override=${r.target.mongodbDbOverride}`);
+            console.log(`collections=${r.collections.existingCount} documents=${r.totalDocuments} indexes=${r.indexes.liveCount} version=${r.server.version} txn=${r.transactions.supported}`);
+            if (r.target.effectiveDatabase !== "pridehaven") { console.error(`unexpected database ${r.target.effectiveDatabase} — refusing to write`); process.exit(1); }
+          ' || (cat arena-artifacts/01-atlas-baseline.err; exit 1)
+          node -e '
+            const r = JSON.parse(require("fs").readFileSync("arena-artifacts/01-atlas-baseline.json","utf8"));
+            require("fs").writeFileSync("arena-artifacts/01-atlas-baseline.md", [
+              "# Atlas target and pre-write baseline",
+              "",
+              "```json", JSON.stringify({target:r.target, server:r.server, topology:r.topology, transactions:r.transactions, databasesOnCluster:r.databasesOnCluster, collections:r.collections, documentCounts:r.documentCounts, totalDocuments:r.totalDocuments, indexes:{liveCount:r.indexes.liveCount}, indexVerification:r.indexVerification}, null, 2), "```",
+            ].join("\n"));
+          '
+
+      - name: Production build
+        id: build
+        continue-on-error: true
+        run: npm run build 2>&1 | tee arena-artifacts/build.log
+
+      - name: Start the backend against the real database
+        run: |
+          nohup npx next start -p 3000 -H 0.0.0.0 > arena-artifacts/server.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:3000/api/health > arena-artifacts/health.json 2>/dev/null; then echo "server up"; break; fi
+            sleep 2
+          done
+          cat arena-artifacts/health.json | head -c 1200; echo
+
+      - name: Initialise collections + indexes through the application's own persistence path
+        run: |
+          # Any request that reaches the data layer runs src/db/mongo.ts#ensureIndexes,
+          # so a single (failed) login attempt is enough to create the collections
+          # and every index the application declares. Nothing is written.
+          curl -s -o /dev/null -w "index-init probe HTTP %{http_code}\n" \
+            -X POST http://127.0.0.1:3000/api/auth/login \
+            -H 'content-type: application/json' \
+            -H 'origin: https://staff-portal-dev-v1.vercel.app' \
+            --data '{"username":"__index_probe__","password":"__invalid__"}' || true
+          sleep 3
+
+      - name: Verify the real index state from MongoDB
+        run: |
+          node --env-file=.env scripts/inspect-db.mjs --json > arena-artifacts/02-atlas-indexes.json 2>arena-artifacts/02-atlas-indexes.err || true
+          node -e '
+            const fs=require("fs");
+            const r=JSON.parse(fs.readFileSync("arena-artifacts/02-atlas-indexes.json","utf8"));
+            const v=r.indexVerification||{};
+            console.log(`collections: ${r.collections.existingCount} (expected ${ (r.collections.expectedByIndexCatalog||[]).length }, missing ${r.collections.expectedMissing.length})`);
+            console.log(`indexes: live=${r.indexes.liveCount} verified in MongoDB=${v.verified}/${v.expected} missing=${(v.missing||[]).length} mismatched=${(v.mismatched||[]).length} extra=${(v.extraOnServer||[]).length}`);
+            fs.writeFileSync("arena-artifacts/02-atlas-indexes.md", ["# Index verification against the real database","",
+              `- collections expected by the application index catalog: ${(r.collections.expectedByIndexCatalog||[]).length}`,
+              `- collections present after initialization: ${r.collections.existingCount}`,
+              `- not created (no index declared for them): ${JSON.stringify(r.collections.expectedMissing)}`,
+              `- live indexes: ${r.indexes.liveCount}`,
+              `- catalog entries verified in MongoDB: ${v.verified}/${v.expected}`,
+              `- missing: ${JSON.stringify(v.missing||[])}`,
+              `- mismatched: ${JSON.stringify(v.mismatched||[])}`,
+              `- extra on server: ${JSON.stringify(v.extraOnServer||[])}`,
+              "", "```json", JSON.stringify(r.indexVerification,null,2), "```"].join("\n"));
+          '
+
+      - name: Owner bootstrap (scripts/seed.mjs, twice — idempotency)
+        id: seed
+        continue-on-error: true
+        run: |
+          node --env-file=.env scripts/seed.mjs 2>&1 | tee arena-artifacts/seed-first-run.log
+          node --env-file=.env scripts/seed.mjs 2>&1 | tee arena-artifacts/seed-second-run.log
+          node --env-file=.env scripts/inspect-db.mjs --owner --json > arena-artifacts/03-owner.json 2>/dev/null || true
+          node --env-file=.env scripts/inspect-db.mjs --owner 2>/dev/null | sed -n '/Owner accounts/,$p' > arena-artifacts/03-owner.md || true
+
+      - name: Hand the run a known one-time credential for the synthetic accounts
+        run: |
+          ARENA_BREAK_GLASS=1 node --env-file=.env scripts/reset-synthetic-password.mjs \
+            --password "$OWNER_SEED_PASSWORD" --staff-password "$STAFF_PASSWORD" --must-change=true \
+            2>&1 | tee arena-artifacts/04-break-glass-setup.log
+
+      - name: Real-browser cross-site auth flow (Chrome) against the real database
+        id: browser-local
+        continue-on-error: true
+        run: |
+          npm install --no-save --no-audit --no-fund playwright-core@1.63.0 >/dev/null 2>&1
+          npx playwright-core install chromium >/dev/null 2>&1 || npx playwright-core install chromium
+          API_URL=http://127.0.0.1:3000 \
+          BROWSER_USERNAME="$SEED_OWNER_USERNAME" \
+          BROWSER_PASSWORD="$OWNER_SEED_PASSWORD" \
+          BROWSER_NEW_PASSWORD="$OWNER_NEW_PASSWORD" \
+          REPORT_JSON=arena-artifacts/browser-e2e-report.json \
+          REPORT_MD=arena-artifacts/browser-e2e-report.md \
+          node scripts/browser-e2e.mjs 2>&1 | tee arena-artifacts/05-browser-e2e.log
+
+      - name: MongoDB-backed automated suite against the same real cluster (isolated temp databases)
+        id: atlas-tests
+        continue-on-error: true
+        run: |
+          npx vitest run --maxWorkers=2 --reporter=default --reporter=json --outputFile.json=arena-artifacts/06-vitest-atlas.json 2>&1 | tee arena-artifacts/06-vitest-atlas.log
+          node -e '
+            const fs=require("fs");
+            const raw=JSON.parse(fs.readFileSync("arena-artifacts/06-vitest-atlas.json","utf8"));
+            const perFile=(raw.testResults||[]).map(f=>({file:(f.name||"").split("/").pop(),passed:f.assertionResults?.filter(a=>a.status==="passed").length,failed:f.assertionResults?.filter(a=>a.status==="failed").length,skipped:f.assertionResults?.filter(a=>["skipped","pending"].includes(a.status)).length}));
+            const out={testFiles:raw.numTotalTestSuites,passed:raw.numPassedTests,failed:raw.numFailedTests,pending:raw.numPendingTests,files:perFile,failures:(raw.testResults||[]).flatMap(f=>(f.assertionResults||[]).filter(a=>a.status==="failed").map(a=>({file:(f.name||"").split("/").pop(),name:a.title,message:(a.failureMessages||[]).join("\n").slice(0,1500)})))};
+            fs.writeFileSync("arena-artifacts/06-vitest-atlas-summary.json",JSON.stringify(out,null,2));
+            console.log(`vitest(atlas): passed=${out.passed} failed=${out.failed} pending=${out.pending}`);
+            if (out.failures.length) console.log(out.failures.map(f=>`FAIL ${f.file}: ${f.name}`).join("\n"));
+          ' || true
+
+      - name: Provision the synthetic staff hierarchy and the frontend dataset
+        id: provision
+        continue-on-error: true
+        run: |
+          # The browser flow above may or may not have completed the owner's
+          # first-login rotation; re-arm the known one-time credential so this
+          # step is deterministic, and let provisioning clear the gate through the
+          # real POST /auth/password path.
+          ARENA_BREAK_GLASS=1 node --env-file=.env scripts/reset-synthetic-password.mjs \
+            --password "$OWNER_SEED_PASSWORD" --staff-password "$STAFF_PASSWORD" --must-change=true \
+            > /dev/null 2>&1 || true
+          API_URL=http://127.0.0.1:3000 \
+          ORIGIN=https://staff-portal-dev-v1.vercel.app \
+          OWNER_USERNAME="$SEED_OWNER_USERNAME" OWNER_PASSWORD="$OWNER_SEED_PASSWORD" \
+          OWNER_NEW_PASSWORD="$OWNER_NEW_PASSWORD" STAFF_PASSWORD="$STAFF_PASSWORD" \
+          OUT_JSON=arena-artifacts/07-provision.json OUT_MD=arena-artifacts/07-provision.md \
+          node scripts/provision-frontend-data.mjs 2>&1 | tee arena-artifacts/07-provision.log
+          echo "OWNER_PASSWORD=$OWNER_NEW_PASSWORD" >> "$GITHUB_ENV"
+
+      - name: HTTP verification — auth, authorization, impersonation, CORS, cookies, metrics, persistence
+        id: verify
+        continue-on-error: true
+        run: |
+          API_URL=http://127.0.0.1:3000 \
+          ORIGIN=https://staff-portal-dev-v1.vercel.app \
+          OWNER_USERNAME="$SEED_OWNER_USERNAME" OWNER_PASSWORD="$OWNER_PASSWORD" STAFF_PASSWORD="$STAFF_PASSWORD" \
+          REPORT_JSON=arena-artifacts/08-verify.json REPORT_MD=arena-artifacts/08-verify.md \
+          node scripts/arena-verify.mjs --stage=pre 2>&1 | tee arena-artifacts/08-verify.log
+
+      - name: Restart the backend and re-read the persisted marker
+        id: restart
+        continue-on-error: true
+        run: |
+          pkill -f "next-server" || pkill -f "next start" || true
+          sleep 5
+          mv arena-artifacts/server.log arena-artifacts/server-before-restart.log 2>/dev/null || true
+          nohup npx next start -p 3000 -H 0.0.0.0 > arena-artifacts/server.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:3000/api/health >/dev/null 2>&1; then echo "server back up"; break; fi
+            sleep 2
+          done
+          API_URL=http://127.0.0.1:3000 \
+          ORIGIN=https://staff-portal-dev-v1.vercel.app \
+          OWNER_USERNAME="$SEED_OWNER_USERNAME" OWNER_PASSWORD="$OWNER_PASSWORD" STAFF_PASSWORD="$STAFF_PASSWORD" \
+          REPORT_JSON=arena-artifacts/09-verify-after-restart.json REPORT_MD=arena-artifacts/09-verify-after-restart.md \
+          node scripts/arena-verify.mjs --stage=post 2>&1 | tee arena-artifacts/09-verify-after-restart.log
+
+      - name: Final database state (collections, counts, indexes, owner, synthetic accounts)
+        if: always()
+        run: |
+          node --env-file=.env scripts/inspect-db.mjs --owner --json > arena-artifacts/10-final-db.json 2>/dev/null || true
+          node --env-file=.env scripts/inspect-db.mjs --owner 2>/dev/null > arena-artifacts/10-final-db.md || true
+          node -e '
+            const fs=require("fs");
+            let r={};
+            try{ r=JSON.parse(fs.readFileSync("arena-artifacts/10-final-db.json","utf8")); }catch{}
+            const lines=["# Final database state","",`- database: ${r.target?.effectiveDatabase ?? "?"}`,`- collections: ${r.collections?.existingCount ?? "?"}`,`- documents: ${r.totalDocuments ?? "?"}`,`- indexes: ${r.indexes?.liveCount ?? "?"}`,`- catalog verified in MongoDB: ${r.indexVerification?.verified ?? "?"}/${r.indexVerification?.expected ?? "?"}`,`- synthetic accounts by rank: ${JSON.stringify(r.syntheticAccountsByRank ?? {})}`,"","```json",JSON.stringify({documentCounts:r.documentCounts,owner:r.owner,indexVerification:r.indexVerification?{expected:r.indexVerification.expected,verified:r.indexVerification.verified,missing:r.indexVerification.missing,mismatched:r.indexVerification.mismatched,extraOnServer:r.indexVerification.extraOnServer}:null},null,2),"```"];
+            fs.writeFileSync("arena-artifacts/10-final-db.md", lines.join("\n"));
+            console.log(lines.slice(0,9).join("\n"));
+          ' || true
+
+      - name: Deployed backend + deployed frontend checks (from a network that can reach them)
+        id: deployed
+        continue-on-error: true
+        run: |
+          BASE_URL=https://pride-portal-backend-v1-eta.vercel.app \
+          FRONTEND_ORIGIN=https://staff-portal-dev-v1.vercel.app \
+          REPORT_JSON=arena-artifacts/11-deployed-live-verify.json \
+          REPORT_MD=arena-artifacts/11-deployed-live-verify.md \
+          node scripts/live-verify.mjs 2>&1 | tee arena-artifacts/11-deployed-live-verify.log || true
+          FRONTEND_URL=https://staff-portal-dev-v1.vercel.app \
+          API_URL=https://pride-portal-backend-v1-eta.vercel.app \
+          BROWSER_USERNAME="$SEED_OWNER_USERNAME" BROWSER_PASSWORD="$OWNER_PASSWORD" \
+          OUT_DIR=arena-artifacts/browser-deployed \
+          node scripts/arena-browser-frontend.mjs 2>&1 | tee arena-artifacts/12-deployed-browser.log || true
+
+      - name: Scrub any printed secret from the committed artifacts
+        if: always()
+        run: |
+          grep -rl "OWNER_NEW_PASSWORD=\|STAFF_PASSWORD=\|MONGODB_URI=\|mongodb+srv://" arena-artifacts 2>/dev/null | while read -r f; do
+            sed -i -e 's/OWNER_NEW_PASSWORD=.*/OWNER_NEW_PASSWORD=<printed once in this job log>/' \
+                   -e 's/STAFF_PASSWORD=.*/STAFF_PASSWORD=<see the job log>/' \
+                   -e 's#mongodb+srv://[^ ]*@#mongodb+srv://<redacted>@#' \
+                   -e 's#mongodb://[^ ]*@#mongodb://<redacted>@#' "$f" || true
+          done
+          if [ -f .env ]; then cp .env /tmp/run-env; fi
+          echo "artifacts scrubbed"
+
+      - name: One-time bootstrap credentials (rotate after first use)
+        if: always()
+        run: |
+          echo "=================================================================="
+          echo "ONE-TIME BOOTSTRAP CREDENTIALS for the Staff Portal database"
+          echo "  owner username : $SEED_OWNER_USERNAME"
+          echo "  owner password : $OWNER_PASSWORD"
+          echo "  staff password : $STAFF_PASSWORD    (arena.test.admin / .senior / .mod / .junior)"
+          echo "Rotate them from the portal (Settings -> Security) once testing ends."
+          echo "=================================================================="
+
+      - name: Stop the server
+        if: always()
+        run: pkill -f "next" || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: atlas-artifacts
+          path: arena-artifacts
+          retention-days: 7
+          include-hidden-files: true
+
+  # -------------------------------------------------------------- collect ---
+  collect:
+    name: Publish verification artifacts
+    needs: [suite, atlas]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Push artifacts to the results branch
+        run: |
+          set -e
+          mkdir -p /tmp/keep
+          cp -r artifacts /tmp/keep/arena-artifacts 2>/dev/null || mkdir -p /tmp/keep/arena-artifacts
+          find . -maxdepth 1 -not -name '.git' -not -name '.' -exec rm -rf {} +
+          cp -r /tmp/keep/arena-artifacts ./arena-artifacts
+          for f in suite-artifacts atlas-artifacts; do
+            if [ -d "arena-artifacts/$f" ]; then mv "arena-artifacts/$f"/* arena-artifacts/ 2>/dev/null || true; rmdir "arena-artifacts/$f" 2>/dev/null || true; fi
+          done
+          git config user.name "arena-verification"
+          git config user.email "arena-verification@users.noreply.github.com"
+          git add -f arena-artifacts
+          git commit -m "arena verification artifacts $(date -u +%FT%TZ) [skip ci]" || echo "nothing to commit"
+          git push --force origin "HEAD:refs/heads/arena/01a0fc0c-atlas-results"

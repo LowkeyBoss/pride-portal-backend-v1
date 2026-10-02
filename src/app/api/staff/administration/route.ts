@@ -25,6 +25,10 @@ const PROFILE_STATUSES = ["active", "away", "on_leave", "inactive"] as const;
 export const PATCH = route(async (req: Request) => {
   const actor = await requireActor(req);
   assertMutationAllowed(req, actor);
+  // Authorization is decided before the body is parsed: a caller who cannot
+  // administer staff at all must receive 403 regardless of what they sent
+  // (every other mutation route in this API follows the same ordering).
+  requirePermission(actor, "manage:staff");
   const body = await readJson(req);
   const staffId = str(body, "staffId", { required: true, max: 120 })!;
   const legacyRank = enumValue(body, "rank", ["junior_mod", "moderator", "senior_mod", "admin", "owner"] as const);
@@ -39,7 +43,6 @@ export const PATCH = route(async (req: Request) => {
   const targetRank = isRank(target.rank) ? target.rank : "junior_mod";
   if (target.id === actor.realAccount.id) throw new ApiError("forbidden", "You cannot administer your own account.");
   if (!canActOn(actor.rank, targetRank)) throw new ApiError("forbidden", "Target is at or above your rank.");
-  requirePermission(actor, "manage:staff");
 
   const note = nullableStr(body, "note", 1000) ?? str(body, "reason", { max: 1000 }) ?? null;
   const now = new Date();
