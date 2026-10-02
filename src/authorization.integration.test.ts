@@ -72,7 +72,11 @@ const READS: Row[] = [
   { method: "GET", path: "/api/dashboard/summary", perm: "view:dashboard", load: () => import("@/app/api/dashboard/summary/route") },
   { method: "GET", path: "/api/settings", perm: "view:settings", load: () => import("@/app/api/settings/route") },
   { method: "GET", path: "/api/notifications", perm: "view:notifications", load: () => import("@/app/api/notifications/route") },
+  { method: "GET", path: "/api/training", perm: "view:training", load: () => import("@/app/api/training/route") },
   { method: "GET", path: "/api/training/catalog", perm: "view:training", load: () => import("@/app/api/training/catalog/route") },
+  { method: "GET", path: "/api/training/assignments", perm: "view:training", load: () => import("@/app/api/training/assignments/route") },
+  { method: "GET", path: "/api/evaluations", perm: "view:evaluations", load: () => import("@/app/api/evaluations/route") },
+  { method: "GET", path: "/api/evaluations/templates", perm: "view:evaluations", load: () => import("@/app/api/evaluations/templates/route") },
   { method: "GET", path: "/api/documents", perm: "view:documents", load: () => import("@/app/api/documents/route") },
   { method: "GET", path: "/api/announcements", perm: "view:announcements", load: () => import("@/app/api/announcements/route") },
   { method: "GET", path: "/api/requests", perm: "view:requests", load: () => import("@/app/api/requests/route") },
@@ -284,7 +288,7 @@ describe.runIf(db.ready)("rank hierarchy: records and evaluations only about sta
     const bodies = (staffId: string) => ({
       warn: { staffId, level: "verbal", title: "t" },
       record: { staffId, type: "note", title: "t" },
-      evaluation: { staffId, status: "draft" },
+      evaluation: { action: "assign", staffId, evaluatorId: A.senior.id, period: "Q4 2026" },
     });
 
     for (const target of [A.admin.id, A.owner.id, A.senior.id, peer.id]) {

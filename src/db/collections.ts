@@ -24,7 +24,9 @@ export type CollectionName =
   | "evaluationTemplates"
   | "evaluations"
   | "evaluationSchedules"
+  | "trainingTracks"
   | "trainingModules"
+  | "trainingProgress"
   | "trainingAssignments"
   | "documents"
   | "documentRevisions"
@@ -275,15 +277,38 @@ export interface EvaluationTemplateFields {
 export type EvaluationTemplateDoc = Doc<EvaluationTemplateFields>;
 export type EvaluationTemplate = Api<EvaluationTemplateFields>;
 
+export interface EvaluationScoreFields {
+  moderation: number | null;
+  communication: number | null;
+  teamwork: number | null;
+  activity: number | null;
+  judgment: number | null;
+}
+
+/** `scheduled` (assigned) | `in_progress` | `completed`. */
+export const EVALUATION_STATUSES = ["scheduled", "in_progress", "completed"] as const;
+export type EvaluationStatus = (typeof EVALUATION_STATUSES)[number];
+
 export interface EvaluationFields {
   staffId: string;
-  templateId: string | null;
-  period: string | null;
-  status: string; // draft | completed
-  score: number | null;
-  scores: Record<string, number>;
-  summary: string;
-  completedAt: Date | null;
+  evaluatorId: string | null;
+  period: string;
+  status: EvaluationStatus;
+  /** When the scheduled evaluation is due (from the `assign` action). */
+  dueAt: Date | null;
+  /** When the evaluation was completed. */
+  evaluationDate: Date | null;
+  scores: EvaluationScoreFields;
+  overallScore: number | null;
+  /** Subject's standing at completion — a snapshot only. Never written by completions. */
+  standing: string | null;
+  strengths: string[];
+  improvements: string[];
+  /** Free-text notes; the frontend sends this field as `feedback` on `complete`. */
+  notes: string;
+  nextEvaluationDate: Date | null;
+  acknowledged: boolean;
+  acknowledgedAt: Date | null;
   archivedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
@@ -308,15 +333,70 @@ export interface EvaluationScheduleFields {
 export type EvaluationScheduleDoc = Doc<EvaluationScheduleFields>;
 export type EvaluationSchedule = Api<EvaluationScheduleFields>;
 
-export interface TrainingModuleFields {
-  slug: string;
+/* ------------------------------- training ----------------------------- */
+
+export const TRACK_STATUSES = ["draft", "published", "archived"] as const;
+export type TrackStatus = (typeof TRACK_STATUSES)[number];
+
+/** Who a track is required for. */
+export type TrackRequirement = { kind: "everyone" } | { kind: "rank"; role: string };
+
+export interface TrainingTrackFields {
   title: string;
-  summary: string;
+  icon: string;
+  accent: string;
+  description: string;
+  requirement: TrackRequirement;
+  eligibleStaffIds: string[];
+  status: TrackStatus;
+  order: number;
+  metadata: Record<string, unknown>;
+  archivedAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+  createdBy: string | null;
+  updatedBy: string | null;
+}
+export type TrainingTrackDoc = Doc<TrainingTrackFields>;
+export type TrainingTrack = Api<TrainingTrackFields>;
+
+export const MODULE_TYPES = ["lesson", "article", "quiz", "assessment"] as const;
+export type TrainingModuleType = (typeof MODULE_TYPES)[number];
+
+export const MODULE_STATUSES = ["draft", "published", "archived"] as const;
+export type ModuleStatus = (typeof MODULE_STATUSES)[number];
+
+export const COMPLETION_RULES = ["read", "quiz", "manual"] as const;
+export type CompletionRule = (typeof COMPLETION_RULES)[number];
+
+export interface TrainingModuleSection {
+  id: string;
+  heading: string;
   body: string;
-  category: string;
-  required: boolean;
-  minutes: number;
-  orderIndex: number;
+}
+
+export interface TrainingModuleQuizItem {
+  id: string;
+  prompt: string;
+  options: string[];
+  answerIndex: number;
+  explanation: string;
+}
+
+export interface TrainingModuleFields {
+  trackId: string | null;
+  order: number;
+  title: string;
+  description: string;
+  instructions: string;
+  type: TrainingModuleType;
+  durationMinutes: number;
+  sections: TrainingModuleSection[];
+  quiz: TrainingModuleQuizItem[];
+  passingScore: number | null;
+  completionRule: CompletionRule;
+  status: ModuleStatus;
+  metadata: Record<string, unknown>;
   archivedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
@@ -326,12 +406,55 @@ export interface TrainingModuleFields {
 export type TrainingModuleDoc = Doc<TrainingModuleFields>;
 export type TrainingModule = Api<TrainingModuleFields>;
 
-export interface TrainingAssignmentFields {
+/**
+ * Per-member, per-module progress. Rows exist only when they were created by a
+ * real event (an assignment, a start, or a completion) — no rows are invented
+ * for modules a member has never touched.
+ */
+export const PROGRESS_STATUSES = ["not_started", "in_progress", "completed"] as const;
+export type ProgressStatus = (typeof PROGRESS_STATUSES)[number];
+
+export interface TrainingProgressFields {
   staffId: string;
   moduleId: string;
-  status: string; // assigned | in_progress | completed
-  dueAt: Date | null;
+  status: ProgressStatus;
+  score: number | null;
+  startedAt: Date | null;
   completedAt: Date | null;
+  assignedBy: string | null;
+  dueDate: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+export type TrainingProgressDoc = Doc<TrainingProgressFields>;
+export type TrainingProgress = Api<TrainingProgressFields>;
+
+export interface TrainingAssignmentEventFields {
+  id: string;
+  action: string;
+  at: Date;
+  by: string | null;
+  note: string | null;
+}
+
+/** `assigned` | `in_progress` | `completed` | `unassigned` (kept for history). */
+export const ASSIGNMENT_STATUSES = ["assigned", "in_progress", "completed", "unassigned"] as const;
+export type AssignmentStatus = (typeof ASSIGNMENT_STATUSES)[number];
+
+export interface TrainingAssignmentFields {
+  staffId: string;
+  trackId: string;
+  moduleIds: string[];
+  assignedBy: string | null;
+  assignedAt: Date;
+  dueDate: Date | null;
+  note: string | null;
+  status: AssignmentStatus;
+  completedAt: Date | null;
+  unassignedBy: string | null;
+  unassignedAt: Date | null;
+  unassignReason: string | null;
+  events: TrainingAssignmentEventFields[];
   createdAt: Date;
   updatedAt: Date;
   createdBy: string | null;

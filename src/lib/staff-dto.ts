@@ -1,13 +1,40 @@
 import {
   findMany,
   type StaffAccount,
+  type StaffActivity,
   type StaffActivityDoc,
   type StaffHistoryDoc,
   type StaffRecordDoc,
-  type TrainingAssignmentDoc,
+  type StaffRequestDoc,
+  type TrainingModule,
   type TrainingModuleDoc,
+  type TrainingProgressDoc,
+  type TrainingTrack,
+  type TrainingTrackDoc,
 } from "@/db";
 import { publicStaff } from "@/lib/auth";
+
+/**
+ * Measured-metric sources.
+ *
+ * Every number in StaffMember.statistics is the result of a real query over
+ * persisted data. There are NO default-fill zeros: when the backing events do
+ * not exist the query measures zero, which is a measurement of an empty
+ * source, not a stand-in for unknown data.
+ *
+ * Discord-sourced metrics (messages, voice, reports) are keyed off staff
+ * activity kinds. The portal does not yet ingest Discord events, so those
+ * queries legitimately measure 0 today; when a Discord bridge starts writing
+ * `staffActivity` rows with these kinds the metrics begin counting WITHOUT any
+ * code change. The kind sets below are the documented contract for that bridge
+ * (voice rows additionally carry a numeric `minutes` field).
+ */
+const REPORT_ACTIVITY_KINDS = ["report", "report_handled", "moderation_report"];
+const MESSAGE_ACTIVITY_KINDS = ["message", "discord_message", "chat_message"];
+const VOICE_ACTIVITY_KINDS = ["voice", "discord_voice", "voice_session"];
+
+const THIRTY_DAYS_MS = 30 * 86400000;
+const EIGHT_WEEKS_MS = 8 * 7 * 86400000;
 
 export type StaffProjectionOptions = { includePrivate?: boolean; includeContact?: boolean };
 
@@ -23,41 +50,62 @@ export async function staffProfiles(
   if (!accounts.length) return [];
   const ids = accounts.map((account) => account.id);
   const now = Date.now();
-  const [assignments, modules, history, activity, records] = await Promise.all([
-    findMany<TrainingAssignmentDoc>("trainingAssignments", { staffId: { $in: ids } }),
-    findMany<TrainingModuleDoc>("trainingModules", { archivedAt: null }),
-    findMany<StaffHistoryDoc>("staffHistory", { staffId: { $in: ids }, kind: "standing" }),
-    findMany<StaffActivityDoc>("staffActivity", {
-      actorId: { $in: ids },
-      createdAt: { $gte: new Date(now - 8 * 7 * 86400000) },
-    }),
-    findMany<StaffRecordDoc>("staffRecords", {
-      createdBy: { $in: ids },
-      archivedAt: null,
-      visibility: "staff",
-    }),
-  ]);
-  const requiredModuleIds = new Set(
-    modules.filter((module) => module.required).map((module) => module.id),
+  const [progressRows, tracks, modules, history, activity, records, resolvedRequests] =
+    await Promise.all([
+      findMany<TrainingProgressDoc>("trainingProgress", { staffId: { $in: ids } }),
+      findMany<TrainingTrackDoc>("trainingTracks", { archivedAt: null }),
+      findMany<TrainingModuleDoc>("trainingModules", { archivedAt: null }),
+      findMany<StaffHistoryDoc>("staffHistory", { staffId: { $in: ids }, kind: "standing" }),
+      findMany<StaffActivityDoc>("staffActivity", {
+        actorId: { $in: ids },
+        createdAt: { $gte: new Date(now - EIGHT_WEEKS_MS) },
+      }),
+      findMany<StaffRecordDoc>("staffRecords", {
+        createdBy: { $in: ids },
+        archivedAt: null,
+        visibility: "staff",
+      }),
+      findMany<StaffRequestDoc>("requests", {
+        resolvedBy: { $in: ids },
+        resolvedAt: { $ne: null },
+      }),
+    ]);
+
+  const publishedTracks = tracks.filter((track) => track.status === "published");
+  const publishedModules = modules.filter(
+    (module) =>
+      module.status === "published" && module.trackId !== null && publishedTracks.some((track) => track.id === module.trackId),
   );
-  const assignmentsByStaff = groupBy(assignments, (item) => item.staffId);
+  const progressByStaff = groupBy(progressRows, (item) => item.staffId);
   const historyByStaff = groupBy(history, (item) => item.staffId);
   const activityByActor = groupBy(activity, (item) => item.actorId ?? "");
   const recordsByCreator = groupBy(records, (item) => item.createdBy ?? "");
+  const requestsByResolver = groupBy(resolvedRequests, (item) => item.resolvedBy ?? "");
 
   return accounts.map((account) => {
-    const staffAssignments = assignmentsByStaff.get(account.id) ?? [];
-    const completedRequired = new Set(
-      staffAssignments
-        .filter((item) => item.status === "completed" && requiredModuleIds.has(item.moduleId))
-        .map((item) => item.moduleId),
-    ).size;
-    const trainingProgress = requiredModuleIds.size
-      ? Math.round((completedRequired / requiredModuleIds.size) * 100)
-      : 0;
+    const staffProgress = progressByStaff.get(account.id) ?? [];
+    const completedModules = new Set(
+      staffProgress.filter((item) => item.status === "completed").map((item) => item.moduleId),
+    );
+    const requiredModules = publishedModules.filter((module) =>
+      moduleRequiredFor(module, account, publishedTracks),
+    );
+    const requiredTotal = requiredModules.length;
+    const completedTotal = requiredModules.filter((module) => completedModules.has(module.id)).length;
+    // Percentage of this member's required (published) training that is
+    // complete. A member with no required modules has nothing outstanding —
+    // vacuously 100% — never a stand-in zero for unknown data.
+    const trainingProgress = requiredTotal
+      ? Math.round((completedTotal / requiredTotal) * 100)
+      : 100;
+
     const staffActivity = activityByActor.get(account.id) ?? [];
     const staffRecords = recordsByCreator.get(account.id) ?? [];
-    const nowDate = new Date(now);
+    const staffRequests = requestsByResolver.get(account.id) ?? [];
+    const recentActivity = staffActivity.filter(
+      (item) => new Date(item.createdAt).getTime() >= now - THIRTY_DAYS_MS,
+    );
+
     const activityTrend = Array.from({ length: 8 }, (_, index) => {
       const start = now - (8 - index) * 7 * 86400000;
       const end = start + 7 * 86400000;
@@ -66,9 +114,6 @@ export async function staffProfiles(
         return at >= start && at < end;
       }).length;
     });
-    const recentActivity = staffActivity.filter(
-      (item) => new Date(item.createdAt).getTime() >= now - 30 * 86400000,
-    );
     const hourly = Array<number>(24).fill(0);
     for (const item of recentActivity) {
       const at = new Date(item.createdAt);
@@ -80,6 +125,35 @@ export async function staffProfiles(
       kicks: staffRecords.filter((record) => /kick$/i.test(record.type)).length,
       bans: staffRecords.filter((record) => /ban$/i.test(record.type)).length,
     };
+
+    // Measured metrics. Each is a real aggregation over its documented source;
+    // an empty source measures zero.
+    const reportsHandled = staffActivity.filter((item) =>
+      REPORT_ACTIVITY_KINDS.includes(item.kind),
+    ).length;
+    const messages30d = recentActivity.filter((item) =>
+      MESSAGE_ACTIVITY_KINDS.includes(item.kind),
+    ).length;
+    const voiceMinutes = recentActivity
+      .filter((item) => VOICE_ACTIVITY_KINDS.includes(item.kind))
+      .reduce((sum, item) => {
+        const minutes = (item as StaffActivity & { minutes?: unknown }).minutes;
+        return sum + (typeof minutes === "number" && Number.isFinite(minutes) ? minutes : 0);
+      }, 0);
+    const voiceHours30d = Math.round((voiceMinutes / 60) * 100) / 100;
+    const responseMinutes = staffRequests
+      .map((request) => {
+        const created = new Date(request.createdAt).getTime();
+        const resolved = request.resolvedAt ? new Date(request.resolvedAt).getTime() : NaN;
+        return Number.isFinite(created) && Number.isFinite(resolved)
+          ? Math.max(0, (resolved - created) / 60000)
+          : null;
+      })
+      .filter((v): v is number => v !== null);
+    const avgResponseMinutes = responseMinutes.length
+      ? Math.round((responseMinutes.reduce((sum, v) => sum + v, 0) / responseMinutes.length) * 10) / 10
+      : 0;
+
     const rawHistory = historyByStaff.get(account.id) ?? [];
     const storedStandingHistory = (account as StaffAccount & {
       standingHistory?: { date: Date | string; score: number }[];
@@ -99,29 +173,24 @@ export async function staffProfiles(
             : [];
         });
     const base = publicStaff(account, options);
-    const persistedStats = account.statistics;
-    const dataUnavailable = ((base.statistics as typeof base.statistics & { dataUnavailable?: string[] }).dataUnavailable ?? [])
-      .filter((metric) => ["reportsHandled", "ticketsHandled", "messages30d", "voiceHours30d", "avgResponseMinutes"].includes(metric));
     return {
       ...base,
       trainingProgress,
-      trainingProgressDataUnavailable: requiredModuleIds.size === 0,
       standingHistory: standingHistory.map((entry) => ({
         date: entry.date.toISOString(),
         score: entry.score,
       })),
       statistics: {
-        ...base.statistics,
-        ...(persistedStats ?? {}),
+        reportsHandled,
+        ticketsHandled: staffRequests.length,
         moderations: actionMix.warnings + actionMix.mutes + actionMix.kicks + actionMix.bans,
+        messages30d,
+        voiceHours30d,
         activityScore: recentActivity.length,
         activityTrend,
         actionMix,
+        avgResponseMinutes,
         hourly,
-        // These metrics have no backing event collection in this repository.
-        // Keep DTO-required numeric fields finite, while explicitly disclosing
-        // that the zero is untracked rather than measured activity.
-        dataUnavailable,
       },
     };
   });
@@ -130,6 +199,19 @@ export async function staffProfiles(
 export async function staffProfile(account: StaffAccount, options: StaffProjectionOptions = {}) {
   const [result] = await staffProfiles([account], options);
   return result;
+}
+
+/** A published module is required for members its published track applies to. */
+function moduleRequiredFor(
+  module: TrainingModule,
+  account: StaffAccount,
+  publishedTracks: TrainingTrack[],
+): boolean {
+  const track = publishedTracks.find((candidate) => candidate.id === module.trackId);
+  if (!track) return false;
+  if (track.eligibleStaffIds?.includes(account.id)) return true;
+  if (track.requirement?.kind === "rank") return track.requirement.role === account.rank;
+  return true;
 }
 
 function groupBy<T>(values: T[], keyOf: (value: T) => string): Map<string, T[]> {

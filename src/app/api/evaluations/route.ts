@@ -5,17 +5,28 @@ import {
   updateById,
   type EvaluationDoc,
   type EvaluationScheduleDoc,
+  type StaffAccountDoc,
 } from "@/db";
 import type { Filter } from "mongodb";
-import { ApiError, enumValue, intValue, json, newId, readJson, str } from "@/lib/http";
+import { ApiError, dateValue, json, newId, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
-import { assertMutationAllowed, requireActor, requirePermission } from "@/lib/auth";
+import { assertMutationAllowed, requireActor, requirePermission, type Actor } from "@/lib/auth";
 import { assertCanActOnStaff, audit, notifyStaff, recordActivity } from "@/lib/services";
+import {
+  evaluationDto,
+  overallScoreOf,
+  parseScores,
+} from "@/lib/evaluation-dto";
 
 export { OPTIONS } from "@/lib/route";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+/**
+ * `GET /evaluations` → `{evaluations: [Evaluation]}` (frontendcontract §5).
+ * `?staffId=` narrows to one member; without `view:evaluations_all` the caller
+ * only ever sees their own rows.
+ */
 export const GET = route(async (req: Request) => {
   const actor = await requireActor(req);
   requirePermission(actor, "view:evaluations");
@@ -30,48 +41,61 @@ export const GET = route(async (req: Request) => {
   const rows = await findMany<EvaluationDoc>("evaluations", filter, {
     sort: { createdAt: -1 },
   });
-  return json(req, { items: rows, nextCursor: null });
+  return json(req, { evaluations: rows.map(evaluationDto) });
 });
 
+/**
+ * `POST /evaluations` — the three contract actions, each returning
+ * `{evaluation: Evaluation}`:
+ *   {action:"assign",      staffId, evaluatorId, period, dueAt}
+ *   {action:"complete",    evaluationId, scores, strengths, improvements, feedback}
+ *   {action:"acknowledge", evaluationId}
+ *
+ * Evaluations NEVER change a member's standing: `standing` on the entity is a
+ * snapshot of the subject's standing at completion, and acknowledgement is the
+ * subject's own receipt — neither writes to the staff account.
+ */
 export const POST = route(async (req: Request) => {
   const actor = await requireActor(req);
   assertMutationAllowed(req, actor);
-  requirePermission(actor, "create:evaluations");
   const body = await readJson(req);
+  const action = str(body, "action", { required: true })!;
+
+  if (action === "assign") return assignEvaluation(req, actor, body);
+  if (action === "complete") return completeEvaluation(req, actor, body);
+  if (action === "acknowledge") return acknowledgeEvaluation(req, actor, body);
+  throw new ApiError("bad_request", "`action` must be one of: assign, complete, acknowledge.");
+});
+
+async function assignEvaluation(req: Request, actor: Actor, body: Record<string, unknown>) {
+  requirePermission(actor, "create:evaluations");
   const staffId = str(body, "staffId", { required: true })!;
+  const evaluatorId = str(body, "evaluatorId", { required: true })!;
+  const period = str(body, "period", { required: true, max: 80 })!;
   await assertCanActOnStaff(actor, staffId);
-  const status = enumValue(body, "status", ["draft", "completed"] as const) ?? "draft";
-  const scoresRaw = (body.scores && typeof body.scores === "object" ? body.scores : {}) as Record<
-    string,
-    unknown
-  >;
-  // Scores must be a flat string->number map; anything else is rejected so
-  // hostile payloads cannot smuggle operators into stored documents.
-  const scores: Record<string, number> = {};
-  const entries = Object.entries(scoresRaw);
-  if (entries.length > 50) throw new ApiError("bad_request", "`scores` has too many entries (max 50).");
-  for (const [k, v] of entries) {
-    // Keys become stored field names: no operators (`$…`), no dotted paths.
-    if (!k || k.length > 60 || k.startsWith("$") || k.includes(".") || k.includes("\0")) {
-      throw new ApiError("bad_request", "`scores` contains an invalid key.");
-    }
-    if (typeof v !== "number" || !Number.isFinite(v)) {
-      throw new ApiError("bad_request", `\`scores.${k}\` must be a number.`);
-    }
-    scores[k] = v;
-  }
+
+  const evaluator = await findOne<StaffAccountDoc>("staffAccounts", { _id: evaluatorId, archivedAt: null });
+  if (!evaluator) throw new ApiError("not_found", "Evaluator not found.");
 
   const now = new Date();
+  const dueAt = dateValue(body, "dueAt") ?? null;
   const row = await insertDoc<EvaluationDoc>("evaluations", {
     _id: newId("eval"),
     staffId,
-    templateId: str(body, "templateId") ?? null,
-    period: str(body, "period", { max: 40 }) ?? null,
-    status,
-    score: intValue(body, "score") ?? null,
-    scores,
-    summary: str(body, "summary", { max: 5000 }) ?? "",
-    completedAt: status === "completed" ? now : null,
+    evaluatorId,
+    period,
+    status: "scheduled",
+    dueAt,
+    evaluationDate: null,
+    scores: { moderation: null, communication: null, teamwork: null, activity: null, judgment: null },
+    overallScore: null,
+    standing: null,
+    strengths: [],
+    improvements: [],
+    notes: "",
+    nextEvaluationDate: dueAt,
+    acknowledged: false,
+    acknowledgedAt: null,
     archivedAt: null,
     createdAt: now,
     updatedAt: now,
@@ -79,31 +103,138 @@ export const POST = route(async (req: Request) => {
     updatedBy: actor.realAccount.id,
   });
 
-  if (status === "completed") {
-    // Evaluation completion never changes staff standing automatically.
-    const schedule = await findOne<EvaluationScheduleDoc>("evaluationSchedules", { staffId });
-    if (schedule) {
-      await updateById("evaluationSchedules", schedule.id, {
-        lastCompletedAt: now,
-        nextDueAt: new Date(now.getTime() + schedule.cadenceDays * 86400000),
-        updatedAt: now,
-        updatedBy: actor.realAccount.id,
-      });
-    }
-    await recordActivity({
-      staffId,
-      kind: "evaluation",
-      message: "Evaluation completed",
-      actorId: actor.realAccount.id,
-    });
-    await notifyStaff({
-      staffId,
-      actorId: actor.realAccount.id,
-      kind: "evaluation",
-      title: "An evaluation was completed for you",
+  await notifyStaff({
+    staffId,
+    actorId: actor.realAccount.id,
+    kind: "evaluation",
+    title: "An evaluation was scheduled for you",
+    body: period ? `Period: ${period}` : "",
+  });
+  await audit({ req, actor, action: "evaluations.assigned", severity: "moderate", entityId: row.id, metadata: { staffId, evaluatorId } });
+  return json(req, { evaluation: evaluationDto(row) }, 201);
+}
+
+async function completeEvaluation(req: Request, actor: Actor, body: Record<string, unknown>) {
+  requirePermission(actor, "create:evaluations");
+  const evaluationId = str(body, "evaluationId", { required: true })!;
+  const row = await findOne<EvaluationDoc>("evaluations", { _id: evaluationId, archivedAt: null });
+  if (!row) throw new ApiError("not_found", "Evaluation not found.");
+  if (row.status === "completed") {
+    throw new ApiError("conflict", "This evaluation is already completed.");
+  }
+
+  // Only the assigned evaluator (or a manager) may complete an evaluation,
+  // and the subject must still be below the actor's rank.
+  if (row.evaluatorId !== actor.account.id) {
+    requirePermission(actor, "manage:evaluations");
+  }
+  await assertCanActOnStaff(actor, row.staffId);
+
+  const scores = parseScores(body.scores);
+  const strengths = stringArray(body.strengths, "strengths");
+  const improvements = stringArray(body.improvements, "improvements");
+  // The frontend transmits the notes text as `feedback` (frontendcontract §5).
+  const feedback = str(body, "feedback", { max: 5000 }) ?? "";
+
+  const now = new Date();
+  const subject = await findOne<StaffAccountDoc>(
+    "staffAccounts",
+    { _id: row.staffId },
+  );
+  if (!subject) throw new ApiError("not_found", "Staff account not found.");
+
+  // Completion rolls the member's review schedule forward (real persisted
+  // schedule data) — it does not touch their standing.
+  const schedule = await findOne<EvaluationScheduleDoc>("evaluationSchedules", { staffId: row.staffId, archivedAt: null });
+  let nextEvaluationDate: Date | null = null;
+  if (schedule) {
+    nextEvaluationDate = new Date(now.getTime() + schedule.cadenceDays * 86400000);
+    await updateById("evaluationSchedules", schedule.id, {
+      lastCompletedAt: now,
+      nextDueAt: nextEvaluationDate,
+      updatedAt: now,
+      updatedBy: actor.realAccount.id,
     });
   }
 
-  await audit({ req, actor, action: "evaluations.created", severity: "moderate", entityId: row.id });
-  return json(req, row, 201);
-});
+  const updated = await updateById<EvaluationDoc>("evaluations", row.id, {
+    status: "completed",
+    scores,
+    overallScore: overallScoreOf(scores),
+    // Snapshot of the subject's standing at completion. Informational only:
+    // completion never writes standing anywhere.
+    standing: normalizeStanding(subject.standing),
+    strengths,
+    improvements,
+    notes: feedback,
+    evaluationDate: now,
+    nextEvaluationDate,
+    updatedAt: now,
+    updatedBy: actor.realAccount.id,
+  });
+  if (!updated) throw new ApiError("not_found", "Evaluation not found.");
+
+  await recordActivity({
+    staffId: row.staffId,
+    kind: "evaluation",
+    message: "Evaluation completed",
+    actorId: actor.realAccount.id,
+  });
+  await notifyStaff({
+    staffId: row.staffId,
+    actorId: actor.realAccount.id,
+    kind: "evaluation",
+    title: "An evaluation was completed for you",
+    href: null,
+  });
+  await audit({ req, actor, action: "evaluations.completed", severity: "moderate", entityId: row.id, metadata: { staffId: row.staffId } });
+  return json(req, { evaluation: evaluationDto(updated) });
+}
+
+async function acknowledgeEvaluation(req: Request, actor: Actor, body: Record<string, unknown>) {
+  const evaluationId = str(body, "evaluationId", { required: true })!;
+  const row = await findOne<EvaluationDoc>("evaluations", { _id: evaluationId, archivedAt: null });
+  if (!row) throw new ApiError("not_found", "Evaluation not found.");
+
+  // Acknowledgement is the SUBJECT's receipt of their evaluation. Nobody can
+  // acknowledge on someone else's behalf, and it never mutates the account.
+  if (row.staffId !== actor.account.id) {
+    throw new ApiError("forbidden", "Only the evaluated staff member can acknowledge an evaluation.");
+  }
+
+  const now = new Date();
+  const updated = await updateById<EvaluationDoc>("evaluations", row.id, {
+    acknowledged: true,
+    acknowledgedAt: now,
+    updatedAt: now,
+    updatedBy: actor.realAccount.id,
+  });
+  if (!updated) throw new ApiError("not_found", "Evaluation not found.");
+
+  await audit({ req, actor, action: "evaluations.acknowledged", severity: "low", entityId: row.id });
+  return json(req, { evaluation: evaluationDto(updated) });
+}
+
+function stringArray(value: unknown, field: string): string[] {
+  if (value === undefined || value === null) return [];
+  if (!Array.isArray(value) || value.length > 50) {
+    throw new ApiError("bad_request", `\`${field}\` must be an array of at most 50 strings.`);
+  }
+  return value.map((item) => {
+    if (typeof item !== "string") throw new ApiError("bad_request", `\`${field}\` entries must be strings.`);
+    return item.slice(0, 500);
+  });
+}
+
+function normalizeStanding(value: string): string | null {
+  return [
+    "outstanding",
+    "good",
+    "satisfactory",
+    "needs_improvement",
+    "probation",
+    "unsatisfactory",
+  ].includes(value)
+    ? value
+    : null;
+}

@@ -146,61 +146,113 @@ describe.runIf(db.ready)("calendar", () => {
 });
 
 describe.runIf(db.ready)("training", () => {
-  it("catalog -> assignment -> own progress -> percent complete, with rights and 404s", async () => {
-    const { POST: createModule, PATCH: patchModule, DELETE: archiveModule } = await import("@/app/api/training/catalog/route");
+  it("catalog -> assignment -> own progress, with rights, views and 404s", async () => {
+    const { GET: catalog, POST: createModule, PATCH: patchModule, DELETE: archiveModule } = await import("@/app/api/training/catalog/route");
     const { POST: assign, GET: listAssignments } = await import("@/app/api/training/assignments/route");
-    const { GET: overview, POST: progress } = await import("@/app/api/training/route");
+    const { GET: progressList, POST: progress } = await import("@/app/api/training/route");
     const { GET: activity } = await import("@/app/api/staff/activity/route");
 
-    const mk = (slug: string, required: boolean) =>
-      call(createModule, "POST", "/api/training/catalog", as(A.admin, { body: { slug, title: slug.toUpperCase(), required, minutes: 20 } }));
-    const m1 = asRow(await mk("res-m1", true)).id as string;
-    const m2 = asRow(await mk("res-m2", true)).id as string;
-    const m3 = asRow(await mk("res-m3", false)).id as string;
-    expect((await mk("res-m1", true)).status).toBe(409); // slug is unique
+    // Only managers may build the catalog.
+    expect((await call(createModule, "POST", "/api/training/catalog", as(A.junior, { body: { entity: "track", title: "X" } }))).status).toBe(403);
+    const track = await call(createModule, "POST", "/api/training/catalog", as(A.admin, {
+      body: { entity: "track", title: "Onboarding", requirement: { kind: "everyone" }, status: "published" },
+    }));
+    expect(track.status, describeResult(track)).toBe(201);
+    const trackId = (track.body.track as Row).id as string;
+    expect((track.body.track as Row).modules).toEqual([]);
 
-    expect((await call(assign, "POST", "/api/training/assignments", as(A.junior, { body: { staffId: A.junior.id, moduleId: m1 } }))).status).toBe(403);
+    const mk = (title: string) =>
+      call(createModule, "POST", "/api/training/catalog", as(A.admin, {
+        body: { entity: "module", trackId, title, durationMinutes: 20, status: "published", sections: [{ heading: "h", body: "b" }] },
+      }));
+    const m1 = ((await (await mk("res-m1")).body.module) as Row).id as string;
+    const m2 = ((await (await mk("res-m2")).body.module) as Row).id as string;
+    expect(m1).toBeTruthy();
+    expect(m2).toBeTruthy();
+    expect((await call(createModule, "POST", "/api/training/catalog", as(A.admin, { body: { entity: "module", trackId: "trk_ghost", title: "X" } }))).status).toBe(404);
+
+    // Member view lists only published tracks with their modules.
+    const memberView = await call(catalog, "GET", "/api/training/catalog?view=member", as(A.junior));
+    expect(memberView.body.tracks as Row[]).toHaveLength(1);
+    expect(((memberView.body.tracks as Row[])[0].modules as Row[]).map((m) => m.id).sort()).toEqual([m1, m2].sort());
+    // Module lookup returns the nested contract shape.
+    const lookup = await call(catalog, "GET", `/api/training/catalog?moduleId=${m1}`, as(A.junior));
+    const inner = lookup.body.module as { module: Row; track: Row };
+    expect(inner.module.id).toBe(m1);
+    expect(inner.track.id).toBe(trackId);
+    expect((await call(catalog, "GET", "/api/training/catalog?moduleId=mod_ghost", as(A.junior))).body.module).toBeNull();
+
+    // Assignments: juniors cannot assign; unknown staff/modules are 404; re-assign updates.
+    expect((await call(assign, "POST", "/api/training/assignments", as(A.junior, { body: { action: "assign", staffId: A.junior.id, trackId, moduleIds: [m1] } }))).status).toBe(403);
     for (let i = 0; i < 2; i++) {
-      // Assigning twice is idempotent (one assignment per staff + module).
-      const r = await call(assign, "POST", "/api/training/assignments", as(A.senior, { body: { staffId: A.junior.id, moduleIds: [m1, m2] } }));
+      const r = await call(assign, "POST", "/api/training/assignments", as(A.senior, {
+        body: { action: "assign", staffId: A.junior.id, trackId, moduleIds: [m1, m2] },
+      }));
       expect(r.status, describeResult(r)).toBe(201);
+      const rows = r.body.assignments as Row[];
+      expect(rows).toHaveLength(1);
+      expect((rows[0].moduleIds as string[]).sort()).toEqual([m1, m2].sort());
+      expect((rows[0].events as Row[]).length).toBeGreaterThanOrEqual(1);
     }
-    expect((await call(assign, "POST", "/api/training/assignments", as(A.senior, { body: { staffId: A.junior.id, moduleId: "mod_ghost" } }))).status).toBe(404);
-    expect((await call(assign, "POST", "/api/training/assignments", as(A.senior, { body: { staffId: "staff_ghost", moduleId: m1 } }))).status).toBe(404);
-    const mine = await call(listAssignments, "GET", "/api/training/assignments", as(A.junior));
-    expect(items(mine)).toHaveLength(2);
+    expect((await call(assign, "POST", "/api/training/assignments", as(A.senior, { body: { action: "assign", staffId: A.junior.id, trackId, moduleIds: ["mod_ghost"] } }))).status).toBe(404);
+    expect((await call(assign, "POST", "/api/training/assignments", as(A.senior, { body: { action: "assign", staffId: "staff_ghost", trackId, moduleIds: [m1] } }))).status).toBe(404);
+
+    // The assignment placeholders exist as real progress rows (not started).
+    const mine = await call(progressList, "GET", "/api/training", as(A.junior));
+    expect((mine.body.progress as Row[]).map((r) => r.moduleId).sort()).toEqual([m1, m2].sort());
+    expect((mine.body.progress as Row[]).every((r) => r.status === "not_started" && r.completedAt === null)).toBe(true);
 
     // Own progress.
-    const start = await call(progress, "POST", "/api/training", as(A.junior, { body: { moduleId: m1, status: "in_progress" } }));
+    const start = await call(progress, "POST", "/api/training", as(A.junior, { body: { action: "start", moduleId: m1 } }));
     expect(start.status, describeResult(start)).toBe(200);
-    expect(asRow(start)).toMatchObject({ status: "in_progress", completedAt: null });
-    const done = await call(progress, "POST", "/api/training", as(A.junior, { body: { moduleId: m1, status: "completed" } }));
-    expect(asRow(done).status).toBe("completed");
-    expect(asRow(done).completedAt).toBeTruthy();
-    const view = await call(overview, "GET", "/api/training", as(A.junior));
-    expect(view.body.progress).toEqual({ requiredAssigned: 2, requiredCompleted: 1, percent: 50 });
-    expect(items(view).every((row) => typeof (row.module as Row).title === "string")).toBe(true);
+    expect(start.body.progress).toMatchObject({ status: "in_progress" });
+    expect((start.body.progress as Row).startedAt).toBeTruthy();
+    const done = await call(progress, "POST", "/api/training", as(A.junior, { body: { action: "complete", moduleId: m1, score: 90 } }));
+    expect((done.body.progress as Row).status).toBe("completed");
+    expect((done.body.progress as Row).score).toBe(90);
+    expect((done.body.progress as Row).completedAt).toBeTruthy();
+    expect((await call(progress, "POST", "/api/training", as(A.junior, { body: { action: "complete", moduleId: m1 } }))).status).toBe(409);
     const feed = await call(activity, "GET", `/api/staff/activity?staffId=${A.junior.id}`, as(A.junior));
-    expect(items(feed).map((e) => e.kind)).toContain("training");
+    expect((feed.body.items as Row[]).map((e) => e.kind)).toContain("training");
 
     // Refusals.
-    expect((await call(progress, "POST", "/api/training", as(A.junior, { body: { moduleId: m3, status: "completed" } }))).status).toBe(404); // not assigned
-    expect((await call(progress, "POST", "/api/training", as(A.junior, { body: { moduleId: m1, status: "done" } }))).status).toBe(400);
-    expect((await call(progress, "POST", "/api/training", as(A.junior, { body: { staffId: A.mod.id, moduleId: m1, status: "completed" } }))).status).toBe(403);
-    expect((await call(overview, "GET", `/api/training?staffId=${A.mod.id}`, as(A.junior))).status).toBe(403);
+    expect((await call(progress, "POST", "/api/training", as(A.junior, { body: { action: "complete", moduleId: "mod_ghost" } }))).status).toBe(404);
+    expect((await call(progress, "POST", "/api/training", as(A.junior, { body: { action: "restart", moduleId: m1 } }))).status).toBe(400);
+    expect((await call(progressList, "GET", `/api/training?staffId=${A.mod.id}`, as(A.junior))).status).toBe(403);
 
-    // A training manager (admin) can complete it on someone's behalf.
-    const onBehalf = await call(progress, "POST", "/api/training", as(A.admin, { body: { staffId: A.junior.id, moduleId: m2, status: "completed" } }));
-    expect(onBehalf.status, describeResult(onBehalf)).toBe(200);
-    expect((await call(overview, "GET", "/api/training", as(A.junior))).body.progress).toEqual({ requiredAssigned: 2, requiredCompleted: 2, percent: 100 });
+    // Assignment views.
+    const log = await call(listAssignments, "GET", "/api/training/assignments?view=log", as(A.senior));
+    expect((log.body.log as Row[]).some((row) => row.staffId === A.junior.id && row.trackId === trackId)).toBe(true);
+    const completions = await call(listAssignments, "GET", "/api/training/assignments?view=completions", as(A.senior));
+    expect((completions.body.completions as Row[]).some((row) => row.staffId === A.junior.id && row.moduleId === m1)).toBe(true);
+    const overview = await call(listAssignments, "GET", `/api/training/assignments?view=member&staffId=${A.junior.id}`, as(A.junior));
+    const ov = overview.body.overview as Row;
+    for (const key of ["completed", "required", "assigned", "locked"]) expect(Array.isArray(ov[key])).toBe(true);
+    expect(ov.progress).toBe(50);
+    expect((ov.completed as Row[]).map((r) => r.moduleId)).toEqual([m1]);
+    expect((ov.required as Row[]).map((r) => r.moduleId)).toEqual([m2]);
+    expect((ov.assigned as Row[]).map((r) => r.moduleId).sort()).toEqual([m1, m2].sort());
 
-    // Catalog edits persist; an archived module leaves everyone's overview.
-    const renamed = await call(patchModule, "PATCH", "/api/training/catalog", as(A.admin, { body: { id: m2, title: "Renamed", minutes: 45 } }));
-    expect(asRow(renamed)).toMatchObject({ title: "Renamed", minutes: 45 });
-    expect((await call(archiveModule, "DELETE", `/api/training/catalog?id=${m1}`, as(A.admin))).status).toBe(200);
-    const after = await call(overview, "GET", "/api/training", as(A.junior));
-    expect(items(after)).toHaveLength(1);
-    expect(after.body.progress).toEqual({ requiredAssigned: 1, requiredCompleted: 1, percent: 100 });
+    // Unassign clears the untouched placeholder; completed history stays.
+    const assignments = await call(listAssignments, "GET", `/api/training/assignments?staffId=${A.junior.id}`, as(A.senior));
+    const assignmentId = (assignments.body.assignments as Row[])[0].id as string;
+    const unassign = await call(assign, "POST", "/api/training/assignments", as(A.senior, {
+      body: { action: "unassign", assignmentId, reason: "switching tracks" },
+    }));
+    expect(unassign.status, describeResult(unassign)).toBe(200);
+    expect(unassign.body).toEqual({ ok: true });
+    const afterUnassign = await call(progressList, "GET", "/api/training", as(A.junior));
+    expect((afterUnassign.body.progress as Row[]).map((r) => r.moduleId)).toEqual([m1]);
+    expect((await call(assign, "POST", "/api/training/assignments", as(A.senior, { body: { action: "unassign", assignmentId, reason: "again" } }))).status).toBe(409);
+
+    // Catalog edits persist; module-order + status + delete-by-body work.
+    const renamed = await call(patchModule, "PATCH", "/api/training/catalog", as(A.admin, { body: { entity: "module", id: m2, title: "Renamed" } }));
+    expect((renamed.body.module as Row)).toMatchObject({ title: "Renamed" });
+    const ordered = await call(patchModule, "PATCH", "/api/training/catalog", as(A.admin, { body: { entity: "module-order", trackId, ids: [m2, m1] } }));
+    expect((ordered.body.modules as Row[]).map((m) => m.id)).toEqual([m2, m1]);
+    expect((await call(archiveModule, "DELETE", "/api/training/catalog", as(A.admin, { body: { entity: "module", id: m2 } }))).status).toBe(200);
+    const after = await call(catalog, "GET", "/api/training/catalog?view=member", as(A.junior));
+    expect(((after.body.tracks as Row[])[0].modules as Row[]).map((m) => m.id)).toEqual([m1]);
   });
 });
 
@@ -402,8 +454,29 @@ describe.runIf(db.ready)("evaluation schedules", () => {
     expect(mine(await call(list, "GET", "/api/evaluation-schedules?due=true", as(A.senior)))).toHaveLength(1);
 
     // Completing an evaluation rolls the schedule forward by the cadence.
-    const done = await call(evaluate, "POST", "/api/evaluations", as(A.senior, { body: { staffId: subject.id, status: "completed", score: 88, scores: { teamwork: 9 } } }));
-    expect(done.status, describeResult(done)).toBe(201);
+    const assignedEval = await call(evaluate, "POST", "/api/evaluations", as(A.admin, {
+      body: { action: "assign", staffId: subject.id, evaluatorId: A.senior.id, period: "Q3 2026" },
+    }));
+    expect(assignedEval.status, describeResult(assignedEval)).toBe(201);
+
+    // Scores must be exactly the five numeric criteria (validated while scheduled).
+    for (const scores of [{ ok: "nine" }, { $where: 1 }, { "a.b": 1 }, { nested: { x: 1 } }, { n: Number.NaN },
+      { moderation: 1, communication: 2, teamwork: 3, activity: 4, judgment: "x" },
+      { moderation: 1, communication: 2, teamwork: 3, activity: 4, judgment: 5, extra: 6 }]) {
+      const hostile = await call(evaluate, "POST", "/api/evaluations", as(A.senior, {
+        body: { action: "complete", evaluationId: (assignedEval.body.evaluation as Row).id, scores },
+      }));
+      expect(hostile.status, JSON.stringify(scores)).toBe(400);
+    }
+
+    const done = await call(evaluate, "POST", "/api/evaluations", as(A.senior, {
+      body: {
+        action: "complete", evaluationId: (assignedEval.body.evaluation as Row).id,
+        scores: { moderation: 9, communication: 9, teamwork: 9, activity: 9, judgment: 9 },
+        strengths: [], improvements: [], feedback: "Strong quarter",
+      },
+    }));
+    expect(done.status, describeResult(done)).toBe(200);
     const rolled = mine(await call(list, "GET", "/api/evaluation-schedules", as(A.senior)))[0];
     expect(rolled.lastCompletedAt).toBeTruthy();
     const days = (new Date(rolled.nextDueAt as string).getTime() - Date.now()) / 86_400_000;
@@ -413,11 +486,13 @@ describe.runIf(db.ready)("evaluation schedules", () => {
 
     const tweaked = await call(patch, "PATCH", "/api/evaluation-schedules", as(A.admin, { body: { id: rolled.id, cadenceDays: 60 } }));
     expect(asRow(tweaked).cadenceDays).toBe(60);
-    // Scores must be a flat string -> number map.
-    for (const scores of [{ ok: "nine" }, { $where: 1 }, { "a.b": 1 }, { nested: { x: 1 } }, { n: Number.NaN }]) {
-      const hostile = await call(evaluate, "POST", "/api/evaluations", as(A.senior, { body: { staffId: subject.id, scores } }));
-      expect(hostile.status, JSON.stringify(scores)).toBe(400);
-    }
+    // A completed evaluation cannot be completed again.
+    expect((await call(evaluate, "POST", "/api/evaluations", as(A.senior, {
+      body: {
+        action: "complete", evaluationId: (assignedEval.body.evaluation as Row).id,
+        scores: { moderation: 9, communication: 9, teamwork: 9, activity: 9, judgment: 9 },
+      },
+    }))).status).toBe(409);
   });
 });
 

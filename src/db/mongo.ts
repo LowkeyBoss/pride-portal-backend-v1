@@ -148,17 +148,25 @@ const INDEXES: IndexDef[] = [
   { collection: "staffRecords", spec: { staffId: 1, createdAt: -1 }, options: { name: "staff_idx" } },
   { collection: "staffHistory", spec: { staffId: 1, occurredAt: -1 }, options: { name: "staff_idx" } },
   { collection: "evaluations", spec: { staffId: 1, createdAt: -1 }, options: { name: "staff_idx" } },
+  { collection: "evaluations", spec: { evaluatorId: 1 }, options: { name: "evaluator_idx" } },
   {
     collection: "evaluationSchedules",
     spec: { staffId: 1 },
     options: { unique: true, name: "staff_uq" },
   },
-  { collection: "trainingModules", spec: { slug: 1 }, options: { unique: true, name: "slug_uq" } },
+  { collection: "trainingTracks", spec: { status: 1, order: 1 }, options: { name: "status_idx" } },
+  { collection: "trainingModules", spec: { trackId: 1, order: 1 }, options: { name: "track_idx" } },
+  {
+    collection: "trainingProgress",
+    spec: { staffId: 1, moduleId: 1 },
+    options: { unique: true, name: "progress_uq" },
+  },
   {
     collection: "trainingAssignments",
-    spec: { staffId: 1, moduleId: 1 },
-    options: { unique: true, name: "assignment_uq" },
+    spec: { staffId: 1, trackId: 1 },
+    options: { name: "staff_track_idx" },
   },
+  { collection: "trainingAssignments", spec: { trackId: 1 }, options: { name: "track_idx" } },
   { collection: "documents", spec: { slug: 1 }, options: { unique: true, name: "slug_uq" } },
   { collection: "documents", spec: { category: 1, status: 1 }, options: { name: "category_idx" } },
   {
