@@ -144,6 +144,10 @@ export const GET = route(async (req: Request) => {
 export const POST = route(async (req: Request) => {
   const actor = await requireActor(req);
   assertMutationAllowed(req, actor);
+  // Both branches of this envelope need the same permission, so it is checked
+  // before the body is parsed: a caller who may not assign training never
+  // learns the request schema from a 400.
+  requirePermission(actor, "assign:training");
   const body = await readJson(req);
   const action = str(body, "action", { required: true })!;
   if (action === "assign") return assign(req, actor, body);
@@ -264,7 +268,7 @@ async function assign(req: Request, actor: Actor, body: Record<string, unknown>)
   await notifyStaff({
     staffId,
     actorId: actor.realAccount.id,
-    kind: "training_assigned",
+    kind: "training",
     title: `${uniqueModuleIds.length} training module(s) assigned to you`,
     body: dueDate ? `Due ${dueDate.toISOString().slice(0, 10)}` : "",
   });
@@ -318,7 +322,7 @@ async function unassign(req: Request, actor: Actor, body: Record<string, unknown
   await notifyStaff({
     staffId: existing.staffId,
     actorId: actor.realAccount.id,
-    kind: "training_unassigned",
+    kind: "training",
     title: "A training assignment was removed",
     body: reason ?? "",
   });

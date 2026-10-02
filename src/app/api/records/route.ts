@@ -168,7 +168,12 @@ export const POST = route(async (req: Request) => {
 export const PATCH = route(async (req: Request) => {
   const actor = await requireActor(req);
   assertMutationAllowed(req, actor);
+  // The body is parsed first (unparseable JSON is a 400 for anyone), but the
+  // permission is decided from the peeked `action` before a single field is
+  // validated: `acknowledge` belongs to the subject, every other action needs
+  // manage:records, and a denied caller must see 403 rather than a schema 400.
   const body = await readJson(req);
+  if (body.action !== "acknowledge") requirePermission(actor, "manage:records");
   const action = enumValue(body, "action", ["resolve", "acknowledge"] as const, true)!;
   const id = str(body, "id", { required: true, max: 120 })!;
   const row = await findById<StaffRecordDoc>("staffRecords", id);
@@ -184,7 +189,6 @@ export const PATCH = route(async (req: Request) => {
     return json(req, { ok: true });
   }
 
-  requirePermission(actor, "manage:records");
   await assertCanActOnStaff(actor, row.staffId);
   const resolutionNote = str(body, "resolutionNote", { required: true, max: 1000 })!;
   const now = new Date();

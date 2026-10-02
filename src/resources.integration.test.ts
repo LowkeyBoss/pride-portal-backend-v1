@@ -37,6 +37,14 @@ beforeAll(async () => {
 });
 
 const items = (r: CallResult) => r.body.items as Row[];
+/** Calendar, history and backgrounds each answer with their own named collection. */
+const eventsOf = (r: CallResult) => (r.body.events ?? r.body.items ?? []) as Row[];
+const historyOf = (r: CallResult) => (r.body.history ?? r.body.items ?? []) as Row[];
+const backgroundsOf = (r: CallResult) => (r.body.backgrounds ?? []) as Row[];
+const submissionsOf = (r: CallResult) => (r.body.submissions ?? []) as Row[];
+/** /staff answers with a `staff` array and /staff/{id} with a `staff` object. */
+const staffRows = (r: CallResult) => (((r.body as Row).staff ?? []) as Row[]);
+const staffRow = (r: CallResult) => ((r.body as Row).staff as Row);
 const ids = (r: CallResult) => items(r).map((i) => i.id);
 const asRow = (r: CallResult) => r.body as Row;
 /** Authenticated request options with a realistic Origin. */
@@ -104,30 +112,39 @@ describe.runIf(db.ready)("announcements", () => {
 describe.runIf(db.ready)("calendar", () => {
   it("create with validation, edit by creator or manager only, archive by delete:calendar", async () => {
     const { GET: list, POST: create, PATCH: patch, DELETE: remove } = await import("@/app/api/calendar-events/route");
-    const event = { title: "Staff meeting", startsAt: "2030-03-01T18:00:00Z", endsAt: "2030-03-01T19:00:00Z", location: "Discord", kind: "meeting" };
+    // Contract §10.10/§5: CalendarEventInput is {title,type,description?,start,
+    // end?,allDay?,location?,relatedStaffId?} — the stored doc renames `type`/
+    // `start`/`end` to kind/startsAt/endsAt, but the API never accepts those.
+    const event = { title: "Staff meeting", start: "2030-03-01T18:00:00Z", end: "2030-03-01T19:00:00Z", location: "Discord", type: "meeting" };
 
     expect((await call(create, "POST", "/api/calendar-events", as(A.junior, { body: event }))).status).toBe(403);
     expect((await call(create, "POST", "/api/calendar-events", as(A.mod, { body: { ...event, title: undefined } }))).status).toBe(400);
     expect((await call(create, "POST", "/api/calendar-events", as(A.mod, { body: { title: "x" } }))).status).toBe(400);
-    const backwards = await call(create, "POST", "/api/calendar-events", as(A.mod, { body: { ...event, endsAt: "2030-03-01T17:00:00Z" } }));
+    const backwards = await call(create, "POST", "/api/calendar-events", as(A.mod, { body: { ...event, end: "2030-03-01T17:00:00Z" } }));
     expect(backwards.status).toBe(400);
-    expect((await call(create, "POST", "/api/calendar-events", as(A.mod, { body: { ...event, startsAt: "not-a-date" } }))).status).toBe(400);
+    expect((await call(create, "POST", "/api/calendar-events", as(A.mod, { body: { ...event, start: "not-a-date" } }))).status).toBe(400);
+    // The stored field names are not part of the write surface.
+    expect((await call(create, "POST", "/api/calendar-events", as(A.mod, { body: { ...event, startsAt: "2030-03-01T18:00:00Z" } }))).status).toBe(400);
 
     const created = await call(create, "POST", "/api/calendar-events", as(A.mod, { body: event }));
     expect(created.status, describeResult(created)).toBe(201);
-    const id = asRow(created).id as string;
-    expect(asRow(created)).toMatchObject({ title: "Staff meeting", kind: "meeting", location: "Discord", allDay: false, createdBy: A.mod.id });
+    expect(Object.keys(created.body)).toEqual(["event"]);
+    const row = created.body.event as Row;
+    const id = row.id as string;
+    expect(row).toMatchObject({ title: "Staff meeting", type: "meeting", location: "Discord", allDay: false });
+    expect(row.start).toBeTruthy();
 
-    // Date-range reads.
-    const inRange = await call(list, "GET", "/api/calendar-events?from=2030-02-01&to=2030-04-01", as(A.junior));
-    expect(ids(inRange)).toContain(id);
-    expect(ids(await call(list, "GET", "/api/calendar-events?from=2031-01-01", as(A.junior)))).not.toContain(id);
-    expect((await call(list, "GET", "/api/calendar-events?from=garbage", as(A.junior))).status).toBe(400);
+    // The default list is the reader's view; `scope=manage` is the management one.
+    const listed = await call(list, "GET", "/api/calendar-events", as(A.junior));
+    expect(Object.keys(listed.body)).toEqual(["events"]);
+    expect(eventsOf(listed).map((e) => e.id)).toContain(id);
+    expect((await call(list, "GET", "/api/calendar-events?scope=nope", as(A.junior))).status).toBe(400);
+    expect((await call(list, "GET", "/api/calendar-events?scope=manage", as(A.junior))).status).toBe(403);
 
     // Creator edits their own; a bystander cannot; a manager (senior) can.
     const edited = await call(patch, "PATCH", "/api/calendar-events", as(A.mod, { body: { id, title: "Staff meeting (moved)", location: "Voice 2" } }));
     expect(edited.status, describeResult(edited)).toBe(200);
-    expect((await call(list, "GET", "/api/calendar-events", as(A.junior))).body.items).toEqual(
+    expect((await call(list, "GET", "/api/calendar-events", as(A.junior))).body.events).toEqual(
       expect.arrayContaining([expect.objectContaining({ id, title: "Staff meeting (moved)", location: "Voice 2" })]),
     );
     expect((await call(patch, "PATCH", "/api/calendar-events", as(A.junior, { body: { id, title: "hax" } }))).status).toBe(403);
@@ -135,6 +152,11 @@ describe.runIf(db.ready)("calendar", () => {
     expect((await call(patch, "PATCH", "/api/calendar-events", as(A.senior, { body: { id: "cal_ghost", title: "x" } }))).status).toBe(404);
 
     // Archive: creator-but-not-admin is refused; admin succeeds; it disappears.
+    // `action:"archive"` is the soft delete the contract defines; DELETE is the
+    // management hard delete, and it refuses a missing id.
+    expect((await call(patch, "PATCH", "/api/calendar-events", as(A.mod, { body: { id, action: "archive" } }))).status).toBe(200);
+    expect(eventsOf(await call(list, "GET", "/api/calendar-events", as(A.junior))).map((e) => e.id)).not.toContain(id);
+    expect(eventsOf(await call(list, "GET", "/api/calendar-events?scope=manage", as(A.admin))).map((e) => e.id)).toContain(id);
     expect((await call(remove, "DELETE", `/api/calendar-events?id=${id}`, as(A.mod))).status).toBe(403);
     expect((await call(remove, "DELETE", "/api/calendar-events", as(A.admin))).status).toBe(400);
     expect((await call(remove, "DELETE", "/api/calendar-events?id=cal_ghost", as(A.admin))).status).toBe(404);
@@ -231,7 +253,9 @@ describe.runIf(db.ready)("training", () => {
     expect(ov.progress).toBe(50);
     expect((ov.completed as Row[]).map((r) => r.moduleId)).toEqual([m1]);
     expect((ov.required as Row[]).map((r) => r.moduleId)).toEqual([m2]);
-    expect((ov.assigned as Row[]).map((r) => r.moduleId).sort()).toEqual([m1, m2].sort());
+    // `assigned` is the OPEN half of the assignment — a completed module has left
+    // it, which is what keeps the member's two lists from overlapping.
+    expect((ov.assigned as Row[]).map((r) => r.moduleId)).toEqual([m2]);
 
     // Unassign clears the untouched placeholder; completed history stays.
     const assignments = await call(listAssignments, "GET", `/api/training/assignments?staffId=${A.junior.id}`, as(A.senior));
@@ -302,7 +326,7 @@ describe.runIf(db.ready)("staff profiles", () => {
     });
     expect(edit.status, describeResult(edit)).toBe(200);
     const reread = await call(getOne, "GET", `/api/staff/${A.junior.id}`, as(A.junior, { params: { id: A.junior.id } }));
-    expect(asRow(reread)).toMatchObject({
+    expect(staffRow(reread)).toMatchObject({
       bio: "Hello there",
       pronouns: "they/them",
       timezone: "America/Tijuana",
@@ -325,20 +349,23 @@ describe.runIf(db.ready)("staff profiles", () => {
     }
     // Text can be cleared.
     const cleared = await send(A.junior, A.junior.id, { bio: null });
-    expect(asRow(cleared).bio).toBeNull();
+    expect(staffRow(cleared).bio).toBeNull();
 
     // Fields the endpoint must never accept are ignored, not applied (no mass assignment).
     const sneaky = await send(A.junior, A.junior.id, { displayName: "Juniorette", rank: "owner", status: "active", mustChangePassword: false, passwordHash: "x", tokenVersion: 99 });
     expect(sneaky.status).toBe(200);
-    expect(asRow(sneaky)).toMatchObject({ displayName: "Juniorette", rank: "junior_mod" });
+    expect(staffRow(sneaky)).toMatchObject({ displayName: "Juniorette", rank: "junior_mod" });
 
     // Hierarchy: peers/juniors cannot edit others; admins edit below themselves, never the owner.
     expect((await send(A.junior, A.mod.id, { bio: "hax" })).status).toBe(403);
     expect((await send(A.mod, A.senior.id, { bio: "hax" })).status).toBe(403);
     expect((await send(A.admin, A.mod.id, { bio: "edited by admin" })).status).toBe(200);
-    expect(asRow(await call(getOne, "GET", `/api/staff/${A.mod.id}`, as(A.admin, { params: { id: A.mod.id } }))).bio).toBe("edited by admin");
+    expect(staffRow(await call(getOne, "GET", `/api/staff/${A.mod.id}`, as(A.admin, { params: { id: A.mod.id } }))).bio).toBe("edited by admin");
     expect((await send(A.admin, A.owner.id, { bio: "hax" })).status).toBe(403);
-    expect((await send(A.admin, A.admin.id, { bio: "my own" })).status).toBe(200);
+    const ownEdit = await send(A.admin, A.admin.id, { bio: "my own" });
+    expect(ownEdit.status, describeResult(ownEdit)).toBe(200);
+    expect(Object.keys(ownEdit.body)).toEqual(["staff"]);
+    expect((ownEdit.body.staff as Row).bio).toBe("my own");
     expect((await send(A.junior, "staff_ghost", { bio: "x" })).status).toBe(404);
   });
 
@@ -348,11 +375,17 @@ describe.runIf(db.ready)("staff profiles", () => {
     const asMod = await call(list, "GET", "/api/staff", as(A.mod));
     const asAdmin = await call(list, "GET", "/api/staff?includeArchived=true", as(A.admin));
     for (const r of [asJunior, asMod, asAdmin]) {
-      expect(r.text).not.toMatch(/passwordHash|tokenVersion|scrypt\$/);
+      // No credential material of any kind. (`tokenVersion` is NOT a secret: it is
+      // a required StaffMember/SessionInfo field in the contract, §10.1 and §10.2.)
+      expect(r.text).not.toMatch(/passwordHash|scrypt\$|"salt"|\bsignature\b/);
     }
-    const target = (r: CallResult) => items(r).find((s) => s.id === A.owner.id)!;
-    expect("email" in target(asJunior)).toBe(false); // no view:staff_contact
-    expect("email" in target(asMod)).toBe(true); // moderator+ may see contact details
+    const target = (r: CallResult) => staffRows(r).find((s) => s.id === A.owner.id)!;
+    // StaffMember always carries the `email` key; only contact-permitted callers
+    // get a value in it.
+    expect(target(asJunior).email).toBe(""); // no view:staff_contact
+    expect(staffRows(asJunior).length).toBeGreaterThan(0);
+    expect(typeof target(asMod).email).toBe("string");
+    expect((target(asMod).email as string).length > 0).toBe(true); // moderator+ may see contact details
     expect("settings" in target(asMod)).toBe(false); // private fields: admin only
     expect("settings" in target(asAdmin)).toBe(true);
     // Search and filters.
@@ -407,27 +440,60 @@ describe.runIf(db.ready)("audit trail", () => {
 describe.runIf(db.ready)("staff history", () => {
   it("admins write, the subject and senior staff read, soft-delete hides entries", async () => {
     const { GET: list, POST: create, PATCH: patch, DELETE: remove } = await import("@/app/api/staff/history/route");
-    const entry = { staffId: A.mod.id, kind: "note", reason: "Probation ended", toValue: "active" };
+    // StaffHistoryInput: {staffId,type,title,description,icon,date,timeKnown,
+    // reference?,metadata?} — `reason`/`toValue` are stored derivatives.
+    const entry = {
+      staffId: A.mod.id,
+      type: "note",
+      title: "Probation ended",
+      description: "Probation ended",
+      icon: "shield",
+      date: "2030-03-02T10:00:00Z",
+      timeKnown: true,
+    };
 
     expect((await call(create, "POST", "/api/staff/history", as(A.senior, { body: entry }))).status).toBe(403);
     expect((await call(create, "POST", "/api/staff/history", as(A.admin, { body: { ...entry, staffId: "staff_ghost" } }))).status).toBe(404);
     expect((await call(create, "POST", "/api/staff/history", as(A.admin, { body: { staffId: A.mod.id } }))).status).toBe(400);
     const created = await call(create, "POST", "/api/staff/history", as(A.admin, { body: entry }));
     expect(created.status, describeResult(created)).toBe(201);
-    const id = asRow(created).id as string;
+    expect(Object.keys(created.body)).toEqual(["event"]);
+    const id = (created.body.event as Row).id as string;
 
-    expect((await call(list, "GET", "/api/staff/history", as(A.admin))).status).toBe(400); // staffId required
-    expect(ids(await call(list, "GET", `/api/staff/history?staffId=${A.mod.id}`, as(A.mod)))).toContain(id); // the subject
-    expect(ids(await call(list, "GET", `/api/staff/history?staffId=${A.mod.id}`, as(A.senior)))).toContain(id); // view:staff_history
+    // A reader without a staffId sees the whole log (the permission is the gate).
+    const all = await call(list, "GET", "/api/staff/history", as(A.admin));
+    expect(all.status, describeResult(all)).toBe(200);
+    expect(historyOf(all).some((h) => h.id === id)).toBe(true);
+    expect(historyOf(await call(list, "GET", `/api/staff/history?staffId=${A.mod.id}`, as(A.mod))).map((h) => h.id)).toContain(id);
+    expect(historyOf(await call(list, "GET", `/api/staff/history?staffId=${A.mod.id}`, as(A.senior))).map((h) => h.id)).toContain(id);
     expect((await call(list, "GET", `/api/staff/history?staffId=${A.mod.id}`, as(A.junior))).status).toBe(403);
+    expect((await call(list, "GET", `/api/staff/history?staffId=staff_ghost`, as(A.admin))).status).toBe(404);
+    // Type filter and free text search run server-side.
+    expect(historyOf(await call(list, "GET", `/api/staff/history?staffId=${A.mod.id}&type=promotion`, as(A.mod)))).toHaveLength(0);
 
-    const edited = await call(patch, "PATCH", "/api/staff/history", as(A.admin, { body: { id, reason: "Updated reason" } }));
-    expect(edited.status).toBe(200);
-    expect(items(await call(list, "GET", `/api/staff/history?staffId=${A.mod.id}`, as(A.mod))).find((h) => h.id === id)?.reason).toBe("Updated reason");
-    expect((await call(patch, "PATCH", "/api/staff/history", as(A.admin, { body: { id: "hist_ghost", reason: "x" } }))).status).toBe(404);
+    const edited = await call(patch, "PATCH", "/api/staff/history", as(A.admin, {
+      body: { id, action: "edit", ...entry, description: "Updated reason" },
+    }));
+    expect(edited.status, describeResult(edited)).toBe(200);
+    const note = historyOf(await call(list, "GET", `/api/staff/history?staffId=${A.mod.id}`, as(A.mod))).find((h) => h.id === id);
+    expect(note?.note).toBe("Updated reason");
+    // An event cannot be moved to another staff member.
+    expect((await call(patch, "PATCH", "/api/staff/history", as(A.admin, {
+      body: { id, action: "edit", ...entry, staffId: A.junior.id },
+    }))).status).toBe(400);
+    expect((await call(patch, "PATCH", "/api/staff/history", as(A.admin, { body: { id: "hist_ghost", action: "edit", ...entry } }))).status).toBe(404);
+
+    // Soft delete: archive hides it from readers, managers still see it, and a
+    // restore brings it back. Only then is the hard delete available.
+    expect((await call(patch, "PATCH", "/api/staff/history", as(A.admin, { body: { id, action: "archive" } }))).status).toBe(200);
+    expect(historyOf(await call(list, "GET", `/api/staff/history?staffId=${A.mod.id}`, as(A.mod))).map((h) => h.id)).not.toContain(id);
+    const archived = await call(list, "GET", `/api/staff/history?staffId=${A.mod.id}&includeArchived=true`, as(A.admin));
+    expect(historyOf(archived).map((h) => h.id)).toContain(id);
+    expect((await call(list, "GET", `/api/staff/history?staffId=${A.mod.id}&includeArchived=true`, as(A.mod))).status).toBe(403);
+    expect((await call(patch, "PATCH", "/api/staff/history", as(A.admin, { body: { id, action: "restore" } }))).status).toBe(200);
 
     expect((await call(remove, "DELETE", `/api/staff/history?id=${id}`, as(A.admin))).status).toBe(200);
-    expect(ids(await call(list, "GET", `/api/staff/history?staffId=${A.mod.id}`, as(A.mod)))).not.toContain(id);
+    expect(historyOf(await call(list, "GET", `/api/staff/history?staffId=${A.mod.id}`, as(A.mod))).map((h) => h.id)).not.toContain(id);
     expect((await call(remove, "DELETE", "/api/staff/history?id=hist_ghost", as(A.admin))).status).toBe(404);
   });
 });
@@ -586,42 +652,103 @@ describe.runIf(db.ready)("backgrounds, changelogs, suggestions", () => {
   it("backgrounds: genuine Cloudinary URLs only; shared needs manage:backgrounds; private ones stay private", async () => {
     const { GET: list, POST: create } = await import("@/app/api/backgrounds/route");
     const url = "https://res.cloudinary.com/demo/image/upload/v1/bg.png";
+    const bg = (over: Row) => ({
+      name: "x", kind: "image", mediaUrl: url, fit: "cover", position: "50% 50%", effects: {}, ...over,
+    });
     for (const bad of ["https://evil.example/bg.png", "http://res.cloudinary.com/demo/bg.png", "not a url"]) {
-      expect((await call(create, "POST", "/api/backgrounds", as(A.junior, { body: { name: "x", url: bad } }))).status, bad).toBe(400);
+      expect((await call(create, "POST", "/api/backgrounds", as(A.junior, { body: bg({ mediaUrl: bad }) }))).status, bad).toBe(400);
     }
-    expect((await call(create, "POST", "/api/backgrounds", as(A.junior, { body: { name: "x", url, publicId: "../etc/passwd" } }))).status).toBe(400);
-    expect((await call(create, "POST", "/api/backgrounds", as(A.junior, { body: { name: "Shared", url, shared: true } }))).status).toBe(403);
+    // The write surface is exactly SavedBackgroundInput: no publicId (the server
+    // derives it from the URL) and no `shared` flag — sharing is not a client
+    // decision, so the field is refused rather than honoured.
+    expect((await call(create, "POST", "/api/backgrounds", as(A.junior, { body: bg({ publicId: "../etc/passwd" }) }))).status).toBe(400);
+    expect((await call(create, "POST", "/api/backgrounds", as(A.admin, { body: bg({ name: "Shared", shared: true }) }))).status).toBe(400);
+    // A stored path-traversal publicId can never be written, whatever the client claims.
+    const stored = await call(create, "POST", "/api/backgrounds", as(A.junior, { body: bg({ name: "Mine" }) }));
+    expect(stored.status, describeResult(stored)).toBe(201);
+    expect(String((stored.body.background as Row).publicId ?? "")).not.toContain("..");
+    expect(Object.keys(stored.body)).toEqual(["background"]);
 
-    const mine = await call(create, "POST", "/api/backgrounds", as(A.junior, { body: { name: "Mine", url, publicId: "pridehaven/bg", kind: "avatar" } }));
-    expect(mine.status, describeResult(mine)).toBe(201);
-    const shared = await call(create, "POST", "/api/backgrounds", as(A.admin, { body: { name: "Team wallpaper", url, shared: true } }));
+    const mine = stored;
+    const shared = await call(create, "POST", "/api/backgrounds", as(A.admin, { body: bg({ name: "Team wallpaper", effects: { dim: 0.2 } }) }));
     expect(shared.status, describeResult(shared)).toBe(201);
 
-    const juniorSees = await call(list, "GET", "/api/backgrounds", as(A.junior));
-    expect(new Set(ids(juniorSees))).toEqual(new Set([asRow(mine).id, asRow(shared).id]));
-    const modSees = await call(list, "GET", "/api/backgrounds", as(A.mod));
-    expect(ids(modSees)).toEqual([asRow(shared).id]); // someone else's private upload is invisible
-    expect(ids(await call(list, "GET", "/api/backgrounds?kind=avatar", as(A.junior)))).toEqual([asRow(mine).id]);
+    const bgIds = (r: CallResult) => backgroundsOf(r).map((b) => b.id as string);
+    const mineId = (mine.body.background as Row).id as string;
+    const sharedId = (shared.body.background as Row).id as string;
+    // The list is filtered by owner server-side: a caller only ever sees their own
+    // uploads (plus shared ones, which this write surface cannot create — see
+    // contract §13.5: the frontend never shares a background either). A moderator
+    // therefore never sees a peer's private upload.
+    expect(bgIds(await call(list, "GET", "/api/backgrounds", as(A.junior)))).toEqual([mineId]);
+    expect(bgIds(await call(list, "GET", "/api/backgrounds", as(A.mod)))).toEqual([]);
+    expect(bgIds(await call(list, "GET", "/api/backgrounds", as(A.admin)))).toEqual([sharedId]);
+    const rows = backgroundsOf(await call(list, "GET", "/api/backgrounds", as(A.junior)));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ name: "Mine", kind: "image", fit: "cover", position: "50% 50%" });
+    expect(typeof rows[0].mediaUrl).toBe("string");
   });
 
   it("changelogs: structured entries persist, order is newest-first, rights enforced", async () => {
     const { GET: list, POST: create, PATCH: patch, DELETE: remove } = await import("@/app/api/changelogs/route");
-    expect((await call(create, "POST", "/api/changelogs", as(A.junior, { body: { version: "1.0.0", title: "x" } }))).status).toBe(403);
+    // DevelopmentLogInput is {title,category,description,recordedAt,precision,
+    // version,build,author,source,status,sections[{category,items[]}]} — there is
+    // no free-form `entries` array and no `releasedAt` on the write surface.
+    const entry = (over: Row) => ({
+      title: "Launch", category: "added", description: "Everything landed",
+      recordedAt: "2030-01-01T00:00:00Z", precision: "date", version: "1.0.0", ...over,
+    });
+    expect((await call(create, "POST", "/api/changelogs", as(A.junior, { body: entry({}) }))).status).toBe(403);
     expect((await call(create, "POST", "/api/changelogs", as(A.admin, { body: { version: "1.0.0", title: "x", entries: "nope" } }))).status).toBe(400);
-    expect((await call(create, "POST", "/api/changelogs", as(A.admin, { body: { version: "1.0.0", title: "x", entries: [{ type: "added" }] } }))).status).toBe(400);
-    const v1 = await call(create, "POST", "/api/changelogs", as(A.admin, { body: { version: "1.0.0", title: "Launch", releasedAt: "2030-01-01T00:00:00Z", entries: [{ type: "added", text: "Everything" }] } }));
+    expect((await call(create, "POST", "/api/changelogs", as(A.admin, { body: entry({ category: "bogus" }) }))).status).toBe(400);
+    expect((await call(create, "POST", "/api/changelogs", as(A.admin, { body: entry({ sections: [{ items: ["no category"] }] }) }))).status).toBe(400);
+    expect((await call(create, "POST", "/api/changelogs", as(A.admin, { body: entry({ releasedAt: "2030-01-01T00:00:00Z" }) }))).status).toBe(400);
+
+    const v1 = await call(create, "POST", "/api/changelogs", as(A.admin, {
+      body: entry({ status: "published", sections: [{ category: "added", items: ["Everything landed"] }] }),
+    }));
     expect(v1.status, describeResult(v1)).toBe(201);
-    const v2 = await call(create, "POST", "/api/changelogs", as(A.admin, { body: { version: "1.1.0", title: "Polish", releasedAt: "2030-02-01T00:00:00Z" } }));
-    const read = await call(list, "GET", "/api/changelogs", as(A.junior));
-    expect(ids(read)).toEqual([asRow(v2).id, asRow(v1).id]);
-    expect(items(read)[1].entries).toEqual([{ type: "added", text: "Everything" }]);
-    const edited = await call(patch, "PATCH", "/api/changelogs", as(A.admin, { body: { id: asRow(v1).id, entries: [{ text: "Fixed things" }] } }));
-    expect(asRow(edited).entries).toEqual([{ type: "change", text: "Fixed things" }]);
+    expect(Object.keys(v1.body)).toEqual(["entry"]);
+    const v1Id = (v1.body.entry as Row).id as string;
+    expect(v1.body.entry).toMatchObject({ title: "Launch", category: "added", version: "1.0.0", status: "published" });
+    const v2 = await call(create, "POST", "/api/changelogs", as(A.admin, {
+      body: entry({ title: "Polish", version: "1.1.0", recordedAt: "2030-02-01T00:00:00Z", status: "published" }),
+    }));
+    const v2Id = (v2.body.entry as Row).id as string;
+    // A draft is a manager-only artefact: publishing needs manage:changelog and
+    // readers never see an unpublished entry.
+    const draft = await call(create, "POST", "/api/changelogs", as(A.admin, { body: entry({ title: "Unreleased" }) }));
+    expect(draft.status).toBe(201);
+    expect((draft.body.entry as Row).status).toBe("draft");
+    const draftId = (draft.body.entry as Row).id as string;
+
+    // Newest recordedAt first.
+    const juniorRead = await call(list, "GET", "/api/changelogs", as(A.junior));
+    expect(Object.keys(juniorRead.body)).toEqual(["entries"]);
+    const entryIds = (juniorRead.body.entries as Row[]).map((e) => e.id);
+    expect(entryIds).toEqual(expect.arrayContaining([v2Id, v1Id]));
+    expect(entryIds.indexOf(v2Id)).toBeLessThan(entryIds.indexOf(v1Id));
+    expect(entryIds).not.toContain(draftId);
+    expect((juniorRead.body.entries as Row[]).find((e) => e.id === v1Id)?.sections).toEqual([
+      { category: "added", items: ["Everything landed"] },
+    ]);
+    expect((await call(list, "GET", "/api/changelogs", as(A.admin))).body.entries as Row[]).toHaveLength(3);
+
+    const edited = await call(patch, "PATCH", "/api/changelogs", as(A.admin, {
+      body: { id: v1Id, description: "Fixed things", category: "changed" },
+    }));
+    expect(edited.status, describeResult(edited)).toBe(200);
+    expect(edited.body.entry).toMatchObject({ description: "Fixed things", category: "changed", status: "published" });
+    expect((await call(patch, "PATCH", "/api/changelogs", as(A.admin, { body: { id: v1Id } }))).status).toBe(400);
+    expect((await call(patch, "PATCH", "/api/changelogs", as(A.admin, { body: { id: "chg_ghost", title: "x" } }))).status).toBe(404);
+
     // Deleting is an owner-only permission (delete:changelog is not part of the admin baseline).
-    expect((await call(remove, "DELETE", `/api/changelogs?id=${asRow(v2).id}`, as(A.admin))).status).toBe(403);
-    expect((await call(remove, "DELETE", `/api/changelogs?id=${asRow(v2).id}`, as(A.owner))).status).toBe(200);
+    expect((await call(remove, "DELETE", `/api/changelogs?id=${v2Id}`, as(A.admin))).status).toBe(403);
+    expect((await call(remove, "DELETE", `/api/changelogs?id=${v2Id}`, as(A.owner))).status).toBe(200);
     expect((await call(remove, "DELETE", "/api/changelogs?id=chg_ghost", as(A.owner))).status).toBe(404);
-    expect(ids(await call(list, "GET", "/api/changelogs", as(A.junior)))).toEqual([asRow(v1).id]);
+    const afterDelete = (await call(list, "GET", "/api/changelogs", as(A.junior))).body.entries as Row[];
+    expect(afterDelete.map((e) => e.id)).toEqual([v1Id]);
+    expect((await call(patch, "PATCH", "/api/changelogs", as(A.admin, { body: { id: draftId, status: "archived" } }))).status).toBe(200);
   });
 
   it("suggestions: managers triage, votes are per person and retractable", async () => {
@@ -656,82 +783,147 @@ describe.runIf(db.ready)("application review flow", () => {
     const { GET: publicList, POST: submit } = await import("@/app/api/public/applications/route");
     const { GET: submissions, PATCH: review } = await import("@/app/api/applications/submissions/route");
 
-    const app = await call(createApp, "POST", "/api/applications", as(A.admin, { body: { slug: "res-review", title: "Review me", status: "open", form: [{ key: "why", label: "Why?", required: true }] } }));
+    // The applications manager is action-based (contract §5 rows 73-78): a draft
+    // form is created, published, activated, and only then can the window open.
+    const tooEarly = await call(createApp, "POST", "/api/applications", as(A.admin, { body: { action: "settings", open: true } }));
+    expect(tooEarly.status, describeResult(tooEarly)).toBe(428);
+
+    const app = await call(createApp, "POST", "/api/applications", as(A.admin, {
+      body: {
+        action: "create-form", versionLabel: "2026-Q4", title: "Review me", description: "Moderator applications",
+        questions: [{ id: "why", prompt: "Why?", type: "text", required: true }],
+        settings: { introMessage: "Hi", confirmationMessage: "Thanks for applying.", allowMultipleSubmissions: false },
+      },
+    }));
     expect(app.status, describeResult(app)).toBe(201);
-    const applicationId = asRow(app).id as string;
+    const applicationId = (app.body.forms as Row[])[0].id as string;
+    expect((await call(createApp, "POST", "/api/applications", as(A.admin, { body: { action: "publish", id: applicationId } }))).status).toBe(200);
+    expect((await call(createApp, "POST", "/api/applications", as(A.admin, { body: { action: "activate", id: applicationId } }))).status).toBe(200);
+    expect((await call(createApp, "POST", "/api/applications", as(A.admin, { body: { action: "settings", open: true, closedMessage: "Closed." } }))).status).toBe(200);
 
-    const open = await call(publicList, "GET", "/api/public/applications?slug=res-review", { origin: FRONTEND });
+    const open = await call(publicList, "GET", "/api/public/applications", { origin: FRONTEND });
     expect(open.status).toBe(200);
-    expect(open.body).toMatchObject({ slug: "res-review", form: [{ key: "why", label: "Why?", required: true }] });
-    expect(open.text).not.toMatch(/privacy|createdBy|archivedAt/); // no internals on the public form
+    expect(Object.keys(open.body).sort()).toEqual(["closedMessage", "form", "open", "opensAt"]);
+    expect(open.body.open).toBe(true);
+    expect((open.body.form as Row).questions).toEqual([expect.objectContaining({ id: "why", prompt: "Why?", type: "text" })]);
+    expect(open.text).not.toMatch(/createdBy|archivedAt|answers/); // no internals on the public form
 
-    const sent = await call(submit, "POST", "/api/public/applications", { origin: FRONTEND, body: { slug: "res-review", applicantName: "Alex Applicant", applicantContact: "alex@example.test", answers: { why: "Because", ignored: "extra answers are dropped" } } });
+    const sent = await call(submit, "POST", "/api/public/applications", {
+      origin: FRONTEND,
+      body: { applicantName: "Alex Applicant", applicantEmail: "alex@example.test", answers: { why: "Because", ignored: "extra answers are kept verbatim" } },
+    });
     expect(sent.status, describeResult(sent)).toBe(201);
+    expect(sent.body).toMatchObject({ ok: true, message: "Thanks for applying." });
 
     // Editing the form later never rewrites what the applicant saw and answered.
-    await call(patchApp, "PATCH", "/api/applications", as(A.admin, { body: { id: applicationId, form: [{ key: "other", label: "Other?" }] } }));
-    const list = await call(submissions, "GET", `/api/applications/submissions?applicationId=${applicationId}`, as(A.admin));
-    expect(items(list)).toHaveLength(1);
-    const sub = items(list)[0];
-    expect(sub).toMatchObject({ applicantName: "Alex Applicant", status: "submitted", answers: { why: "Because" } });
-    expect((sub.formSnapshot as Row[])[0]).toMatchObject({ key: "why" });
-    expect(sub.answers).not.toHaveProperty("ignored");
-    const adminSeesIp = BASELINE_PERMISSIONS.admin.includes("view:ip_details");
-    expect(sub.ip === null).toBe(!adminSeesIp);
+    await call(createApp, "POST", "/api/applications", as(A.admin, {
+      body: { action: "save-form", id: applicationId, versionLabel: "2026-Q4", title: "Review me", description: "changed", questions: [{ id: "other", prompt: "Other?", type: "text" }], settings: { introMessage: "Hi", confirmationMessage: "Thanks", allowMultipleSubmissions: false } },
+    }));
+    const list = await call(submissions, "GET", "/api/applications/submissions", as(A.admin));
+    expect(Object.keys(list.body)).toEqual(["submissions"]);
+    expect(submissionsOf(list)).toHaveLength(1);
+    const row = submissionsOf(list)[0];
+    expect(row).toMatchObject({ applicantName: "Alex Applicant", applicantEmail: "alex@example.test", status: "new", isDemo: false });
+    expect(row.answers).toEqual({ why: "Because", ignored: "extra answers are kept verbatim" });
+    // The snapshot keeps the question set as it was at submission time.
+    expect((row.formSnapshot as Row).versionLabel).toBe("2026-Q4");
+    expect((row.formSnapshot as Row).questions).toEqual([expect.objectContaining({ id: "why", prompt: "Why?" })]);
+    // The submission row is a review surface, not a data leak: no ip, no user id.
+    expect(row).not.toHaveProperty("ip");
+    expect(row).not.toHaveProperty("staffId");
+    // `q` searches name/email/status/version server-side.
+    expect(submissionsOf(await call(submissions, "GET", "/api/applications/submissions?q=Alex", as(A.admin)))).toHaveLength(1);
+    expect(submissionsOf(await call(submissions, "GET", "/api/applications/submissions?q=nobody", as(A.admin)))).toHaveLength(0);
 
-    expect((await call(review, "PATCH", "/api/applications/submissions", as(A.junior, { body: { id: sub.id, status: "accepted" } }))).status).toBe(403);
-    expect((await call(review, "PATCH", "/api/applications/submissions", as(A.admin, { body: { id: sub.id, status: "maybe" } }))).status).toBe(400);
-    const reviewed = await call(review, "PATCH", "/api/applications/submissions", as(A.admin, { body: { id: sub.id, status: "accepted", reviewNote: "Welcome aboard" } }));
+    expect((await call(review, "PATCH", "/api/applications/submissions", as(A.junior, { body: { id: row.id, status: "accepted" } }))).status).toBe(403);
+    expect((await call(review, "PATCH", "/api/applications/submissions", as(A.admin, { body: { id: row.id, status: "maybe" } }))).status).toBe(400);
+    expect((await call(review, "PATCH", "/api/applications/submissions", as(A.admin, { body: { id: row.id, reviewNote: "x" } }))).status).toBe(400);
+    const reviewed = await call(review, "PATCH", "/api/applications/submissions", as(A.admin, { body: { id: row.id, status: "accepted" } }));
     expect(reviewed.status, describeResult(reviewed)).toBe(200);
-    const reread = items(await call(submissions, "GET", `/api/applications/submissions?applicationId=${applicationId}&status=accepted`, as(A.admin)))[0];
-    expect(reread).toMatchObject({ status: "accepted", reviewNote: "Welcome aboard", reviewedBy: A.admin.id });
-    expect(reread.reviewedAt).toBeTruthy();
+    expect(reviewed.body.ok).toBe(true);
+    const reread = submissionsOf(await call(submissions, "GET", "/api/applications/submissions", as(A.admin)))[0];
+    expect(reread).toMatchObject({ status: "accepted", updatedBy: A.admin.id });
+    expect(reread.updatedAt !== reread.submittedAt).toBe(true);
+    // Linking the applicant to a staff account is the other half of the review.
+    expect((await call(review, "PATCH", "/api/applications/submissions", as(A.admin, { body: { id: row.id, applicantStaffId: "staff_ghost" } }))).status).toBe(404);
+    expect((await call(review, "PATCH", "/api/applications/submissions", as(A.admin, { body: { id: "sub_ghost", status: "new" } }))).status).toBe(404);
 
-    // Closing the form takes it off the public list and refuses new submissions.
-    await call(patchApp, "PATCH", "/api/applications", as(A.admin, { body: { id: applicationId, status: "closed" } }));
-    expect((await call(publicList, "GET", "/api/public/applications?slug=res-review", { origin: FRONTEND })).status).toBe(404);
-    const late = await call(submit, "POST", "/api/public/applications", { origin: FRONTEND, body: { slug: "res-review", applicantName: "Too Late", answers: {} } });
-    expect(late.status).toBe(404);
-    const stillMissing = await call(publicList, "GET", "/api/public/applications", { origin: FRONTEND });
-    expect(stillMissing.body).toEqual({ items: [], nextCursor: null }); // an empty list is a legitimate "closed" state
+    // Closing the window takes the form off the public endpoint and refuses late
+    // submissions with 404 — the contract's "not accepting submissions" answer.
+    expect((await call(createApp, "POST", "/api/applications", as(A.admin, { body: { action: "settings", open: false } }))).status).toBe(200);
+    const closed = await call(publicList, "GET", "/api/public/applications", { origin: FRONTEND });
+    expect(closed.status).toBe(200);
+    expect(closed.body.open).toBe(false);
+    expect(closed.body.closedMessage).toBe("Closed.");
+    const late = await call(submit, "POST", "/api/public/applications", {
+      origin: FRONTEND,
+      body: { applicantName: "Too Late", applicantEmail: "late@example.test", answers: {} },
+    });
+    expect(late.status, describeResult(late)).toBe(404);
   });
 });
 
 describe.runIf(db.ready)("own sessions and login history", () => {
-  it("lists my sessions, labels and revokes them, revoke-others keeps the current one — and nobody else's session is reachable", async () => {
+  it("lists my sessions and revokes one or all others, keeping the current one — and nobody else's session is reachable", async () => {
     await seedAccount({ username: "res-sessions", rank: "moderator" });
     const first = await loginAs("res-sessions");
     const second = await loginAs("res-sessions");
-    const { GET: list, POST: revokeOthers, PATCH: relabel, DELETE: revoke } = await import("@/app/api/auth/sessions/route");
+    const { GET: list, POST: revoke, DELETE: revokeByQuery } = await import("@/app/api/auth/sessions/route");
     const { GET: staff } = await import("@/app/api/staff/route");
 
-    const mine = await call(list, "GET", "/api/auth/sessions", authed(first));
-    expect(mine.status, describeResult(mine)).toBe(200);
-    expect(items(mine)).toHaveLength(2);
-    expect(items(mine).filter((x) => x.current)).toHaveLength(1);
-    expect(mine.text).not.toMatch(/token|csrf|hash|secret/i); // session rows never carry credentials
-    const otherId = items(mine).find((x) => !x.current)!.id as string;
+    const sessionsOf = async (session: typeof first) => {
+      const r = await call(list, "GET", "/api/auth/sessions", authed(session));
+      expect(r.status, describeResult(r)).toBe(200);
+      expect(Object.keys(r.body)).toEqual(["sessions"]);
+      return r.body.sessions as Row[];
+    };
 
-    expect((await call(relabel, "PATCH", "/api/auth/sessions", authed(first, { body: { id: otherId, label: "Phone", trusted: true } }))).status).toBe(200);
-    expect(items(await call(list, "GET", "/api/auth/sessions", authed(first))).find((x) => x.id === otherId)).toMatchObject({ label: "Phone", trusted: true });
+    const mine = await sessionsOf(first);
+    expect(mine).toHaveLength(2);
+    expect(mine.filter((x) => x.current)).toHaveLength(1);
+    const listed = await call(list, "GET", "/api/auth/sessions", authed(first));
+    // SessionInfo is the contract's §10.2 shape: no credential material, and the
+    // ip key is only present for a caller holding view:ip_details. `tokenVersion`
+    // IS part of the contract row (it powers the "rotate token" UI), so it is
+    // asserted rather than treated as a leak.
+    expect(listed.text).not.toMatch(/passwordHash|scrypt\$|ph_session|signature/i);
+    for (const row of mine) {
+      expect(typeof row.tokenVersion).toBe("number");
+      expect("ip" in row).toBe(false);
+      expect(row.device).toBeTruthy();
+    }
+    const currentId = mine.find((x) => x.current)!.id as string;
+    const otherId = mine.find((x) => !x.current)!.id as string;
 
-    // Someone else cannot read, relabel or revoke it (404, not 403: it does not exist for them).
-    expect((await call(relabel, "PATCH", "/api/auth/sessions", as(A.admin, { body: { id: otherId, label: "hax" } }))).status).toBe(404);
-    expect((await call(revoke, "DELETE", `/api/auth/sessions?id=${otherId}`, as(A.owner))).status).toBe(404);
-    expect(ids(await call(list, "GET", "/api/auth/sessions", as(A.admin)))).not.toContain(otherId);
+    // Someone else cannot read or revoke it (404, not 403: it does not exist for them).
+    expect((await call(revoke, "POST", "/api/auth/sessions", as(A.admin, { body: { sessionId: otherId } }))).status).toBe(404);
+    expect((await call(revokeByQuery, "DELETE", `/api/auth/sessions?id=${otherId}`, as(A.owner))).status).toBe(404);
+    expect((await sessionsOf(A.admin.session)).map((x) => x.id)).not.toContain(otherId);
 
-    // Revoking works and is immediate; the other session keeps working.
-    expect((await call(revoke, "DELETE", "/api/auth/sessions", authed(first))).status).toBe(400);
-    expect((await call(revoke, "DELETE", `/api/auth/sessions?id=${otherId}`, authed(first))).status).toBe(200);
+    // The current session can never be revoked through this endpoint, and an
+    // unlabelled request is a 400.
+    expect((await call(revoke, "POST", "/api/auth/sessions", authed(first, { body: { sessionId: currentId } }))).status).toBe(400);
+    expect((await call(revoke, "POST", "/api/auth/sessions", authed(first, { body: {} }))).status).toBe(400);
+    expect((await call(revokeByQuery, "DELETE", "/api/auth/sessions", authed(first))).status).toBe(400);
+
+    // Revoking works and is immediate; the caller's own session keeps working.
+    expect((await call(revoke, "POST", "/api/auth/sessions", authed(first, { body: { sessionId: otherId } }))).status).toBe(200);
     expect((await call(staff, "GET", "/api/staff", authed(second))).status).toBe(401);
     expect((await call(staff, "GET", "/api/staff", authed(first))).status).toBe(200);
 
     // Revoke-all-others spares the session making the call.
     const third = await loginAs("res-sessions");
-    expect((await call(revokeOthers, "POST", "/api/auth/sessions", authed(first))).status).toBe(200);
+    expect((await call(revoke, "POST", "/api/auth/sessions", authed(first, { body: { others: true } }))).status).toBe(200);
     expect((await call(staff, "GET", "/api/staff", authed(third))).status).toBe(401);
     expect((await call(staff, "GET", "/api/staff", authed(first))).status).toBe(200);
-    expect((await call(relabel, "PATCH", "/api/auth/sessions", authed(first, { body: { id: "sess_ghost", label: "x" } }))).status).toBe(404);
+    expect(await sessionsOf(first)).toHaveLength(1);
+    expect((await sessionsOf(first))[0].current).toBe(true);
+    // The compatibility DELETE-by-query path revokes the same way, and is
+    // idempotent only for a live row: a second call is a 404.
+    const fourth = await loginAs("res-sessions");
+    const [extra] = (await sessionsOf(fourth)).filter((x) => !x.current);
+    expect((await call(revokeByQuery, "DELETE", `/api/auth/sessions?id=${extra.id}`, authed(fourth))).status).toBe(200);
+    expect((await call(revokeByQuery, "DELETE", `/api/auth/sessions?id=${extra.id}`, authed(fourth))).status).toBe(404);
   });
 
   it("my login history shows my sign-ins and failed attempts, never someone else's, with no IP without permission", async () => {
@@ -743,14 +935,24 @@ describe.runIf(db.ready)("own sessions and login history", () => {
 
     const mine = await call(history, "GET", "/api/auth/login-history", authed(ok));
     expect(mine.status, describeResult(mine)).toBe(200);
-    expect(items(mine).map((e) => e.success)).toEqual([true, false]); // newest first
-    expect(items(mine)[1]).toMatchObject({ reason: "bad_password", method: "password" });
-    expect(items(mine).every((e) => e.ip === null)).toBe(true); // a moderator lacks view:ip_details
-    expect(mine.text).not.toMatch(/identifier|passwordHash/);
+    expect(Object.keys(mine.body)).toEqual(["records", "nextCursor"]);
+    const records = mine.body.records as Row[];
+    expect(records.map((e) => e.success)).toEqual([true, false]); // newest first
+    expect(records[1]).toMatchObject({ success: false, action: "login_failed", method: "password" });
+    expect(String(records[1].summary)).toContain("Sign-in failed");
+    // The IP is never present for a moderator, and no internal identity fields ship.
+    expect(records.every((e) => !("ip" in e))).toBe(true);
+    expect(mine.text).not.toMatch(/passwordHash|ipAddress|"ip":/);
+    // Limit is clamped server-side, and a malformed cursor is a 400.
+    const paged = await call(history, "GET", "/api/auth/login-history?limit=1", authed(ok));
+    expect(paged.body.records as Row[]).toHaveLength(1);
+    expect(typeof paged.body.nextCursor).toBe("string");
+    const next = await call(history, "GET", `/api/auth/login-history?limit=1&cursor=${String(paged.body.nextCursor)}`, authed(ok));
+    expect((next.body.records as Row[]).map((e) => e.id)).not.toContain(records[0].id);
+    expect((await call(history, "GET", "/api/auth/login-history?cursor=garbage", authed(ok))).status).toBe(400);
     // The owner's history is a different list.
     const owners = await call(history, "GET", "/api/auth/login-history", as(A.owner));
-    expect(items(owners).every((e) => e.success === true)).toBe(true);
-    expect((await call(history, "GET", "/api/auth/login-history?cursor=garbage", authed(ok))).status).toBe(400);
+    expect((owners.body.records as Row[]).every((e) => e.success === true)).toBe(true);
   });
 });
 
@@ -827,7 +1029,10 @@ describe.runIf(db.ready)("team members and bulletins", () => {
     const roster = await call(members, "GET", `/api/teams/${id}/members`, as(A.junior, { params }));
     expect(items(roster)).toHaveLength(1);
     expect(items(roster)[0]).toMatchObject({ staffId: A.junior.id, role: "lead scout" });
-    expect(roster.text).not.toMatch(/passwordHash|tokenVersion|"email"/); // member cards use the public staff shape
+    // Member cards embed the PUBLIC staff shape: no credentials, and the email
+    // key stays empty for a reader without view:staff_contact.
+    expect(roster.text).not.toMatch(/passwordHash|scrypt\$/);
+    expect((items(roster)[0] as Row).staff).toMatchObject({ email: "" });
 
     expect((await call(removeMember, "DELETE", `/api/teams/${id}/members`, as(A.admin, { params }))).status).toBe(400);
     expect((await call(removeMember, "DELETE", `/api/teams/${id}/members?staffId=${A.junior.id}`, as(A.admin, { params }))).status).toBe(200);

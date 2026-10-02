@@ -46,7 +46,8 @@ beforeAll(async () => {
 
 async function profileOf(staffId: string): Promise<Row> {
   const { GET } = await import("@/app/api/staff/[id]/route");
-  const r = await call(GET, "GET", `/api/staff/${staffId}`, authed(A.admin.session));
+  // GET /staff/{id} is a dynamic route: the handler needs its params context.
+  const r = await call(GET, "GET", `/api/staff/${staffId}`, authed(A.admin.session, { params: { id: staffId } }));
   expect(r.status, describeResult(r)).toBe(200);
   return r.body.staff as Row;
 }
@@ -140,15 +141,15 @@ describe.runIf(db.ready)("statistics are measured, never fabricated", () => {
     const { POST: postRequest, PATCH: patchRequest } = await import("@/app/api/requests/route");
 
     const warning = await call(postRecord, "POST", "/api/records", authed(session, {
-      body: { staffId: subject.id, level: "verbal", title: "Late", body: "b" },
+      body: { staffId: subject.id, kind: "warning", severity: "verbal", title: "Late", body: "b" },
     }));
     expect(warning.status, describeResult(warning)).toBe(201);
 
     const request = await call(postRequest, "POST", "/api/requests", authed(session, {
-      body: { type: "time_off", title: "Leave", description: "Family" },
+      body: { type: "leave", title: "Leave", body: "Family" },
     }));
     expect(request.status, describeResult(request)).toBe(201);
-    const requestId = ((request.body.request ?? request.body.item ?? request.body) as Row).id as string;
+    const requestId = (request.body as Row).id as string;
     expect(requestId).toBeTruthy();
 
     const statistics1 = (await profileOf(member.id)).statistics as Row;
@@ -158,7 +159,7 @@ describe.runIf(db.ready)("statistics are measured, never fabricated", () => {
     expect(statistics1.moderations).toBe(1);
 
     const resolved = await call(patchRequest, "PATCH", "/api/requests", authed(A.admin.session, {
-      body: { id: requestId, action: "approve", note: "ok" },
+      body: { id: requestId, status: "approved", resolutionNote: "ok" },
     }));
     expect(resolved.status, describeResult(resolved)).toBeLessThan(300);
 

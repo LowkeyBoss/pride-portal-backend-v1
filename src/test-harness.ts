@@ -45,6 +45,14 @@ export async function startTestDatabase(): Promise<TestDatabase> {
     const uri = env.TEST_MONGODB_URI?.trim();
     if (uri) {
       const prefix = env.TEST_MONGODB_DB?.trim() || "pridehaven-integration-test";
+      // Every test file DROPS its database when it finishes, so the name must
+      // be recognisably disposable: refuse anything that could collide with a
+      // real application database (e.g. the persistent "pridehaven").
+      if (!/test/i.test(prefix)) {
+        throw new Error(
+          `TEST_MONGODB_DB="${prefix}" is not obviously disposable; refusing to run a destructive suite against it. Use a name containing "test".`,
+        );
+      }
       env.MONGODB_URI = uri;
       env.MONGODB_DB = `${prefix}-${randomBytes(4).toString("hex")}`;
       external = true;
@@ -237,10 +245,28 @@ export async function seedAccount(
       await insertDoc("staffAccounts", doc);
       return { ...doc, id: doc._id };
     } catch (err) {
-      if (!isDupKeyError(err) || overrides.staffCode) throw err;
+      if (!isDupKeyError(err)) throw err;
+      const keyPattern = (err as { keyPattern?: Record<string, unknown> }).keyPattern ?? {};
+      if ("username" in keyPattern) throw new Error(`duplicate username ${overrides.username}`);
+      // The database guarantees exactly one ACTIVE owner (`active_owner_uq`).
+      // A test file seeds several scenarios, so a fresh scenario archives the
+      // owner a previous one left behind instead of colliding with it.
+      if ("rank" in keyPattern || "archivedAt" in keyPattern) {
+        if (overrides.rank && overrides.rank !== "owner") throw err;
+        await retireActiveOwner();
+        continue;
+      }
+      if (overrides.staffCode) throw err;
+      continue;
     }
   }
   throw new Error(`could not allocate a staff code for ${overrides.username}`);
+}
+
+/** Archive whichever account currently holds the single active-owner slot. */
+async function retireActiveOwner(): Promise<void> {
+  const { updateOneGet } = await import("@/db/mongo");
+  await updateOneGet<StaffAccountDoc>("staffAccounts", { rank: "owner", archivedAt: null }, { archivedAt: new Date() });
 }
 
 export type Session = {

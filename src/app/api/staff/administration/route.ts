@@ -25,6 +25,10 @@ const PROFILE_STATUSES = ["active", "away", "on_leave", "inactive"] as const;
 export const PATCH = route(async (req: Request) => {
   const actor = await requireActor(req);
   assertMutationAllowed(req, actor);
+  // Authorization is decided before the body is parsed: a caller who cannot
+  // administer staff at all must receive 403 regardless of what they sent
+  // (every other mutation route in this API follows the same ordering).
+  requirePermission(actor, "manage:staff");
   const body = await readJson(req);
   const staffId = str(body, "staffId", { required: true, max: 120 })!;
   const legacyRank = enumValue(body, "rank", ["junior_mod", "moderator", "senior_mod", "admin", "owner"] as const);
@@ -39,7 +43,6 @@ export const PATCH = route(async (req: Request) => {
   const targetRank = isRank(target.rank) ? target.rank : "junior_mod";
   if (target.id === actor.realAccount.id) throw new ApiError("forbidden", "You cannot administer your own account.");
   if (!canActOn(actor.rank, targetRank)) throw new ApiError("forbidden", "Target is at or above your rank.");
-  requirePermission(actor, "manage:staff");
 
   const note = nullableStr(body, "note", 1000) ?? str(body, "reason", { max: 1000 }) ?? null;
   const now = new Date();
@@ -60,7 +63,10 @@ export const PATCH = route(async (req: Request) => {
     historyFrom = targetRank;
     historyTo = role;
     activityMessage = `Rank changed from ${targetRank} to ${role}`;
-    notification = { kind: "rank_change", title: `Your rank changed to ${role.replace("_", " ")}` };
+    notification = {
+      kind: RANK_ORDER[role] > RANK_ORDER[targetRank] ? "promotion" : "system",
+      title: `Your rank changed to ${role.replace("_", " ")}`,
+    };
   } else if (action === "standing") {
     const standing = enumValue(body, "standing", STANDINGS, true)!;
     requirePermission(actor, "manage:staff_standing");
@@ -83,7 +89,7 @@ export const PATCH = route(async (req: Request) => {
     historyFrom = target.standing;
     historyTo = standing;
     activityMessage = `Standing updated to ${standing}`;
-    notification = { kind: "standing_change", title: `Your standing was updated to ${standing.replaceAll("_", " ")}` };
+    notification = { kind: "system", title: `Your standing was updated to ${standing.replaceAll("_", " ")}` };
   } else if (action === "leave") {
     const status = enumValue(body, "status", PROFILE_STATUSES, true)!;
     if (status !== "on_leave") throw new ApiError("bad_request", "The leave action requires status `on_leave`.");

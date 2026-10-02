@@ -103,7 +103,7 @@ export const PATCH = route(async (req: Request) => {
     await notifyStaff({
       staffId: existing.staffId,
       actorId: actor.realAccount.id,
-      kind: "request_updated",
+      kind: "request",
       title: status
         ? `Your request was marked ${status.replace("_", " ")}`
         : "A manager responded to your request",
