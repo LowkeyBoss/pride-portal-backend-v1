@@ -16,6 +16,7 @@ export type CollectionName =
   | "loginEvents"
   | "rateLimitHits"
   | "permissionOverrides"
+  | "permissionRevisions"
   | "auditLogs"
   | "staffActivity"
   | "staffRecords"
@@ -43,6 +44,7 @@ export type CollectionName =
   | "changelogs"
   | "applications"
   | "applicationSubmissions"
+  | "applicationManagerSettings"
   | "profileLinks"
   | "backgrounds";
 
@@ -51,6 +53,19 @@ export type Doc<T> = T & { _id: string };
 /** API shape returned to clients (has `id`, never `_id`). */
 export type Api<T> = T & { id: string };
 
+export interface StaffStatistics {
+  reportsHandled: number;
+  ticketsHandled: number;
+  moderations: number;
+  messages30d: number;
+  voiceHours30d: number;
+  activityScore: number;
+  activityTrend: number[];
+  actionMix: { warnings: number; mutes: number; kicks: number; bans: number };
+  avgResponseMinutes: number;
+  hourly: number[];
+}
+
 export interface StaffAccountFields {
   staffCode: string;
   username: string;
@@ -58,10 +73,22 @@ export interface StaffAccountFields {
   displayName: string;
   passwordHash: string;
   rank: string;
-  status: string; // active | suspended | terminated | disabled
-  standing: string; // good | monitoring | probation | final
+  status: string; // active | suspended | terminated | disabled (login/account state)
+  staffStatus?: string; // active | away | on_leave | inactive (portal profile state)
+  standing: string;
   standingReason: string | null;
+  standingScore?: number | null;
+  standingHistory?: { date: Date | string; score: number }[];
+  standingNotes?: string | null;
+  staffStatusSince?: Date | null;
+  staffStatusReason?: string | null;
+  statusReason?: string | null;
   statusSince: Date;
+  staffSince?: string | null;
+  birthYear?: number | null;
+  birthdayVisible?: boolean;
+  mentorId?: string | null;
+  statistics?: StaffStatistics;
   mustChangePassword: boolean;
   tokenVersion: number;
   discordId: string | null;
@@ -116,6 +143,7 @@ export interface LoginEventFields {
   ip: string | null;
   userAgent: string | null;
   method: string;
+  sessionId?: string | null;
   createdAt: Date;
 }
 export type LoginEventDoc = Doc<LoginEventFields>;
@@ -140,11 +168,21 @@ export interface PermissionOverrideFields {
   subject: string; // rank name or staff id
   permission: string;
   effect: string; // allow | deny
+  note?: string | null;
   createdAt: Date;
   createdBy: string | null;
+  updatedAt?: Date;
+  updatedBy?: string | null;
 }
 export type PermissionOverrideDoc = Doc<PermissionOverrideFields>;
 export type PermissionOverride = Api<PermissionOverrideFields>;
+
+export interface PermissionRevisionFields {
+  revision: string;
+  updatedAt: Date;
+  updatedBy: string | null;
+}
+export type PermissionRevisionDoc = Doc<PermissionRevisionFields>;
 
 export interface AuditLogFields {
   actorId: string | null;
@@ -175,10 +213,24 @@ export type StaffActivity = Api<StaffActivityFields>;
 export interface StaffRecordFields {
   staffId: string;
   type: string;
+  kind?: string;
   visibility: string; // private | staff
   severity: string;
   title: string;
   body: string;
+  description?: string;
+  status?: string; // open | resolved | archived
+  resolution?: string | null;
+  resolutionNote?: string | null;
+  resolvedBy?: string | null;
+  resolvedAt?: Date | null;
+  acknowledgedAt?: Date | null;
+  reviewAt?: Date | null;
+  occurredAt?: Date;
+  followUpAt?: Date | null;
+  internalNotes?: string;
+  sourceWarningId?: string | null;
+  recordId?: string | null;
   linkedRecordId: string | null;
   archivedAt: Date | null;
   createdAt: Date;
@@ -192,12 +244,20 @@ export type StaffRecord = Api<StaffRecordFields>;
 export interface StaffHistoryFields {
   staffId: string;
   kind: string;
+  type?: string;
   fromValue: string | null;
   toValue: string | null;
   reason: string | null;
+  title?: string | null;
+  description?: string | null;
+  icon?: string | null;
+  timeKnown?: boolean;
+  reference?: string | null;
+  metadata?: Record<string, unknown> | null;
   occurredAt: Date;
   archivedAt: Date | null;
   createdAt: Date;
+  updatedAt?: Date;
   createdBy: string | null;
   updatedBy: string | null;
 }
@@ -280,18 +340,45 @@ export interface TrainingAssignmentFields {
 export type TrainingAssignmentDoc = Doc<TrainingAssignmentFields>;
 export type TrainingAssignment = Api<TrainingAssignmentFields>;
 
+export interface DocumentSectionFields {
+  id: string;
+  heading: string;
+  body: string;
+}
+
 export interface DocumentFields {
   slug: string;
   aliases: string[];
   title: string;
   summary: string;
   body: string;
-  category: string;
-  status: string; // draft | published
+  category: string | null;
+  type?: "handbook" | "resource";
+  description?: string;
+  content?: string;
+  sections?: DocumentSectionFields[];
+  publishedContent?: string | null;
+  publishedSections?: DocumentSectionFields[] | null;
+  tags?: string[];
+  status: string;
+  hidden?: boolean;
   version: number;
   orderIndex: number;
+  position?: number;
+  hasDraft?: boolean;
   authorId: string | null;
   publishedAt: Date | null;
+  lastReviewedAt?: Date | null;
+  collaboratorDrafts?: {
+    id: string;
+    staffId: string;
+    payload: Record<string, unknown>;
+    baseDocumentUpdatedAt: Date | string;
+    createdAt: Date;
+    updatedAt: Date;
+    conflicted: boolean;
+  }[];
+  relations?: { id: string; documentId: string; relatedDocumentId: string; kind: string; note: string | null }[];
   archivedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
@@ -308,6 +395,14 @@ export interface DocumentRevisionFields {
   body: string;
   summary: string;
   note: string | null;
+  description?: string;
+  content?: string;
+  sections?: DocumentSectionFields[];
+  changeSummary?: string | null;
+  changedBy?: string | null;
+  changedByName?: string | null;
+  kind?: "published" | "restored";
+  restoredFromVersion?: number | null;
   createdAt: Date;
   createdBy: string | null;
 }
@@ -318,6 +413,8 @@ export interface DocumentCollaboratorFields {
   documentId: string;
   staffId: string;
   role: string; // editor | viewer
+  status?: "pending" | "accepted" | "dismissed";
+  acknowledgedAt?: Date | null;
   createdAt: Date;
   createdBy: string | null;
 }
@@ -455,6 +552,8 @@ export interface CalendarEventFields {
   allDay: boolean;
   location: string | null;
   teamId: string | null;
+  /** Direct staff relation required by the frontend CalendarEvent DTO. */
+  relatedStaffId?: string | null;
   archivedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
@@ -477,11 +576,21 @@ export type NotificationDoc = Doc<NotificationFields>;
 export type Notification = Api<NotificationFields>;
 
 export interface ChangelogFields {
-  version: string;
+  version?: string | null;
   title: string;
-  body: string;
-  entries: { type: string; text: string }[];
-  releasedAt: Date;
+  body?: string;
+  entries?: { type: string; text: string }[];
+  releasedAt?: Date | null;
+  /** Frontend DevelopmentLogEntry fields. Legacy rows continue to use body/releasedAt. */
+  category?: string | null;
+  description?: string;
+  recordedAt?: Date | null;
+  precision?: "time" | "date" | null;
+  build?: string | null;
+  author?: string | null;
+  source?: string | null;
+  status?: string;
+  sections?: { category: string; items: string[] }[];
   archivedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
@@ -498,13 +607,36 @@ export interface ApplicationFieldDef {
   required?: boolean;
 }
 
+export interface ApplicationFormSettingsFields {
+  introMessage: string;
+  confirmationMessage: string;
+  allowMultipleSubmissions: boolean;
+}
+
+export interface ApplicationManagerSettingsFields {
+  open: boolean;
+  closedMessage: string;
+  opensAt: Date | null;
+  activeFormId: string | null;
+  updatedBy: string | null;
+  updatedAt: Date;
+}
+export type ApplicationManagerSettingsDoc = Doc<ApplicationManagerSettingsFields>;
+export type ApplicationManagerSettings = Api<ApplicationManagerSettingsFields>;
+
 export interface ApplicationFields {
   slug: string;
   title: string;
   description: string;
-  status: string; // open | closed
-  form: ApplicationFieldDef[];
-  privacy: Record<string, unknown>;
+  status: string; // legacy open | closed
+  form?: ApplicationFieldDef[];
+  privacy?: Record<string, unknown>;
+  historyKey?: string;
+  versionLabel?: string;
+  questions?: Record<string, unknown>[];
+  formSettings?: ApplicationFormSettingsFields;
+  formStatus?: "draft" | "published" | "archived";
+  archivedFromStatus?: "draft" | "published";
   archivedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
@@ -514,18 +646,39 @@ export interface ApplicationFields {
 export type ApplicationDoc = Doc<ApplicationFields>;
 export type Application = Api<ApplicationFields>;
 
+export interface ApplicationFormSnapshotFields {
+  id: string;
+  historyKey: string;
+  versionLabel: string;
+  title: string;
+  description: string;
+  questions: Record<string, unknown>[];
+  settings: ApplicationFormSettingsFields;
+  source: string;
+  sourceMetadata: Record<string, unknown>;
+}
+
 export interface ApplicationSubmissionFields {
   applicationId: string;
   staffId: string | null;
   applicantName: string;
   applicantContact: string | null;
-  answers: Record<string, string>;
-  formSnapshot: ApplicationFieldDef[];
-  status: string; // submitted | reviewing | accepted | denied
+  answers: Record<string, unknown>;
+  formSnapshot: ApplicationFieldDef[] | ApplicationFormSnapshotFields;
+  status: string;
   reviewNote: string | null;
   reviewedBy: string | null;
   reviewedAt: Date | null;
   ip: string | null;
+  formId?: string;
+  formVersion?: string | null;
+  source?: string;
+  sourceMetadata?: Record<string, unknown>;
+  applicantStaffId?: string | null;
+  applicantEmail?: string;
+  isDemo?: boolean;
+  submittedAt?: Date;
+  updatedBy?: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -550,6 +703,9 @@ export interface BackgroundFields {
   kind: string; // background | avatar | banner | media
   ownerId: string | null;
   shared: boolean;
+  fit?: "cover" | "contain";
+  position?: string;
+  effects?: Record<string, unknown>;
   archivedAt: Date | null;
   createdAt: Date;
   updatedAt: Date;

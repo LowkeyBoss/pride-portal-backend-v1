@@ -49,8 +49,18 @@ export function errorResponse(req: Request, err: unknown) {
         ?.retryAfterSeconds;
       if (retry) headers["Retry-After"] = String(retry);
     }
+    const details = typeof err.details === "object" && err.details !== null
+      ? err.details as Record<string, unknown>
+      : undefined;
     return Response.json(
-      { error: err.message, code: err.code, ...(err.details ? { details: err.details } : {}) },
+      {
+        error: err.message,
+        code: err.code,
+        ...(err.details ? { details: err.details } : {}),
+        ...(err.code === "account_disabled" || err.code === "account_terminated"
+          ? { reason: typeof details?.reason === "string" ? details.reason : null, since: typeof details?.since === "string" ? details.since : null }
+          : {}),
+      },
       { status: err.status, headers },
     );
   }

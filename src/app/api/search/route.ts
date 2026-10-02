@@ -78,8 +78,10 @@ export const GET = route(async (req: Request) => {
     const rows = await findMany<ChangelogDoc>(
       "changelogs",
       {
-        archivedAt: null,
-        $or: [{ title: rx }, { body: rx }, { version: rx }],
+        $and: [
+          { $or: [{ status: "published" }, { status: { $exists: false }, archivedAt: null }] },
+          { $or: [{ title: rx }, { description: rx }, { body: rx }, { version: rx }] },
+        ],
       },
       { limit: 20 },
     );
@@ -87,8 +89,8 @@ export const GET = route(async (req: Request) => {
       ...rows.map((r) => ({
         type: "changelog",
         id: r.id,
-        title: `${r.version} — ${r.title}`,
-        snippet: r.body.slice(0, 200),
+        title: `${r.version ? `${r.version} — ` : ""}${r.title}`,
+        snippet: (r.description ?? r.body ?? "").slice(0, 200),
         href: `/changelog#${r.id}`,
       })),
     );

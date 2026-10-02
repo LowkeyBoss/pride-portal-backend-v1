@@ -1,5 +1,5 @@
-import { scrypt, randomBytes, timingSafeEqual, createHmac } from "crypto";
-import { promisify } from "util";
+import { randomBytes, timingSafeEqual, createHmac } from "crypto";
+import { hashPassword, verifyPassword } from "./password-hasher.js";
 import {
   findById,
   findMany,
@@ -22,7 +22,7 @@ import {
   type Rank,
 } from "@/lib/permissions";
 
-const scryptAsync = promisify(scrypt);
+export { hashPassword, verifyPassword };
 
 export const SESSION_COOKIE = "ph_session";
 export const CSRF_COOKIE = "ph_csrf";
@@ -33,12 +33,6 @@ export const IDLE_TIMEOUT_MS = 45 * 60 * 1000; // 45 minutes
 export const CLIENT_WARNING_MS = 5 * 60 * 1000; // 5 minutes
 
 /* ------------------------------ passwords ---------------------------- */
-
-export async function hashPassword(password: string): Promise<string> {
-  const salt = randomBytes(16).toString("hex");
-  const derived = (await scryptAsync(password, salt, 64)) as Buffer;
-  return `scrypt$${salt}$${derived.toString("hex")}`;
-}
 
 /**
  * Precomputed scrypt hash of a random, discarded password. Verifying against
@@ -54,21 +48,6 @@ const DUMMY_PASSWORD_HASH =
 /** Burn one scrypt verification to keep unknown-user logins timing-uniform. */
 export async function equalizeLoginTiming(password: string): Promise<void> {
   await verifyPassword(password, DUMMY_PASSWORD_HASH);
-}
-
-export async function verifyPassword(password: string, stored: string): Promise<boolean> {
-  const parts = stored.split("$");
-  if (parts.length !== 3 || parts[0] !== "scrypt") return false;
-  const [, salt, hash] = parts;
-  const derived = (await scryptAsync(password, salt, 64)) as Buffer;
-  let expected: Buffer;
-  try {
-    expected = Buffer.from(hash, "hex");
-  } catch {
-    return false;
-  }
-  if (expected.length !== derived.length) return false;
-  return timingSafeEqual(derived, expected);
 }
 
 /* -------------------------------- tokens ----------------------------- */
@@ -215,6 +194,7 @@ export function newCsrfToken(): string {
 export type Actor = {
   sessionId: string;
   credential: "cookie" | "bearer";
+  tokenExpiresAt?: Date;
   account: StaffAccount;
   /** The real authenticated actor (never the impersonated user). */
   realAccount: StaffAccount;
@@ -222,6 +202,8 @@ export type Actor = {
   permissions: Set<string>;
   impersonating: boolean;
   impersonationMode: "read_only" | "master" | null;
+  /** Session still references a target that is no longer safe/eligible. */
+  invalidImpersonation: boolean;
   session: StaffSession;
 };
 
@@ -254,30 +236,52 @@ export async function getActor(req: Request): Promise<Actor | null> {
 
   const account = await findById<StaffAccountDoc>("staffAccounts", session.staffId);
   if (!account || account.archivedAt) return null;
-  if (account.tokenVersion !== session.tokenVersion) return null;
-  if (account.tokenVersion !== parsed.tv) return null;
-  if (account.status !== "active") return null;
+  if (account.status !== "active") {
+    if (account.status === "terminated") {
+      throw new ApiError("account_terminated", "This account is terminated.", {
+        reason: (account as StaffAccount & { statusReason?: string | null }).statusReason ?? null,
+        since: account.statusSince ? safeIso(account.statusSince) : null,
+      });
+    }
+    throw new ApiError("account_disabled", "This account is disabled.", {
+      reason: (account as StaffAccount & { statusReason?: string | null }).statusReason ?? null,
+      since: account.statusSince ? safeIso(account.statusSince) : null,
+    });
+  }
+  if (account.tokenVersion !== session.tokenVersion || account.tokenVersion !== parsed.tv) {
+    throw new ApiError("token_version", "This session is no longer valid.");
+  }
 
   let effectiveAccount = account;
   let impersonating = false;
+  let invalidImpersonation = false;
   const mode = (session.impersonationMode as "read_only" | "master" | null) ?? null;
 
   if (session.impersonatingId) {
     const target = await findById<StaffAccountDoc>("staffAccounts", session.impersonatingId);
-    // A target that was archived or suspended AFTER impersonation began is no
-    // longer impersonatable: fall back to the real (lower-trust) identity.
+    // Do not silently restore the real actor's full permissions when a target
+    // becomes ineligible: expose invalidImpersonation and fail closed.
     if (target && !target.archivedAt && target.status === "active") {
       effectiveAccount = target;
       impersonating = true;
+    } else {
+      invalidImpersonation = true;
     }
   }
 
   const rank = isRank(effectiveAccount.rank) ? effectiveAccount.rank : "junior_mod";
   const overrides = await loadOverrides(rank, effectiveAccount.id);
-  const permissions = computeEffectivePermissions(rank, overrides);
+  let permissions = invalidImpersonation ? new Set<string>() : computeEffectivePermissions(rank, overrides);
 
   if (impersonating && mode === "read_only") {
+    const realRank = isRank(account.rank) ? account.rank : "junior_mod";
+    const realOverrides = await loadOverrides(realRank, account.id);
+    const realPermissions = computeEffectivePermissions(realRank, realOverrides);
+    permissions = new Set([...permissions].filter((permission) =>
+      permission.startsWith("view:") && realPermissions.has(permission),
+    ));
     for (const p of READ_ONLY_IMPERSONATION_STRIPPED) permissions.delete(p);
+    if (realRank !== "owner") permissions.delete("view:sensitive_info");
   }
   if (impersonating) {
     for (const p of OWNER_ONLY) permissions.delete(p);
@@ -285,8 +289,11 @@ export async function getActor(req: Request): Promise<Actor | null> {
 
   // Touch the idle timer. A failure must not log anyone out, but it is never
   // silent: the session would otherwise expire early for no visible reason.
+  let effectiveSession = session;
   try {
-    await updateById("staffSessions", session.id, { lastSeenAt: new Date() });
+    const lastSeenAt = new Date();
+    await updateById("staffSessions", session.id, { lastSeenAt });
+    effectiveSession = { ...session, lastSeenAt };
   } catch (err) {
     console.warn(
       JSON.stringify({
@@ -301,13 +308,15 @@ export async function getActor(req: Request): Promise<Actor | null> {
   return {
     sessionId: session.id,
     credential: credential.via,
+    tokenExpiresAt: new Date(parsed.exp),
     account: effectiveAccount,
     realAccount: account,
     rank,
     permissions,
     impersonating,
     impersonationMode: mode,
-    session,
+    invalidImpersonation,
+    session: effectiveSession,
   };
 }
 
@@ -332,7 +341,7 @@ export async function requireActor(
 }
 
 export function requirePermission(actor: Actor, permission: string): void {
-  if (actor.rank === "owner" && !actor.impersonating) return;
+  if (actor.rank === "owner" && !actor.impersonating && !actor.invalidImpersonation) return;
   if (!actor.permissions.has(permission)) {
     throw new ApiError("forbidden", `Missing required permission: ${permission}.`);
   }
@@ -364,21 +373,29 @@ export function assertMutationAllowed(
   assertOriginAllowed(req);
 
   // Cookie-authenticated browsers must present the double-submit CSRF token.
-  // Bearer-authenticated (non-browser) clients have no ambient credentials, so
-  // there is nothing for a cross-site request to ride on — no CSRF token needed.
-  // Login skips CSRF: it establishes the session, and stale cookies must never
-  // lock a user out of re-authenticating.
+  // The audited frontend currently cannot read a host-only cookie on the API
+  // origin, so it omits X-CSRF-Token cross-site. In that case, require BOTH an
+  // allow-listed Origin and the frontend's non-simple X-Requested-With header;
+  // browsers must preflight that header and a hostile origin cannot pass CORS.
+  // If a token header is present, it must always match (no fallback on mismatch).
+  // Login skips CSRF because stale cookies must not lock a user out.
   const viaCookie = readCookie(req, SESSION_COOKIE) != null || actor?.credential === "cookie";
   if (!opts.skipCsrf && (viaCookie || readCsrfCookie(req))) {
     const cookieToken = readCsrfCookie(req);
     const headerToken = req.headers.get("x-csrf-token");
-    if (!cookieToken || !headerToken || headerToken !== cookieToken) {
+    const validDoubleSubmit = Boolean(cookieToken && headerToken && headerToken === cookieToken);
+    const origin = req.headers.get("origin");
+    const validPreflightedClient =
+      !headerToken &&
+      req.headers.get("x-requested-with") === "XMLHttpRequest" &&
+      Boolean(origin && isAllowedOrigin(origin));
+    if (!validDoubleSubmit && !validPreflightedClient) {
       throw new ApiError("forbidden", "Invalid or missing CSRF token.");
     }
   }
 
   if (actor?.impersonating && actor.impersonationMode !== "master") {
-    throw new ApiError("forbidden", "Mutations are blocked during read-only impersonation.");
+    throw new ApiError("impersonation_read_only", "Mutations are blocked during read-only impersonation.");
   }
 }
 
@@ -440,41 +457,179 @@ export function sessionTimings(session: StaffSession) {
   };
 }
 
-/** Public shape of a staff account; strips secrets and (optionally) private fields. */
+/**
+ * Contract-complete, password-free staff profile. The FE DTO requires keys to
+ * exist even when a value is not known; private contact fields are represented
+ * by an empty string/null unless the viewer is allowed to see them.
+ */
 export function publicStaff(
   account: StaffAccount,
   opts: { includePrivate?: boolean; includeContact?: boolean } = {},
 ) {
-  const base = {
+  if (!isRank(account.rank)) throw new ApiError("internal_error", "Staff account has an invalid rank.");
+  const role = account.rank;
+  const standing = normalizeStanding(account.standing);
+  const profileStatus = normalizeStaffStatus(account);
+  const accountStatus = normalizeAccountStatus(account.status);
+  const raw = account as StaffAccount & {
+    birthYear?: number | null;
+    birthdayVisible?: boolean;
+    staffSince?: string | null;
+    standingScore?: number | null;
+    standingHistory?: { date: Date | string; score: number }[];
+    statusReason?: string | null;
+    statistics?: import("@/db/collections").StaffStatistics;
+    trainingProgress?: number;
+    mentorId?: string | null;
+  };
+  const statistics = normalizeStatistics(raw.statistics);
+  const joinedAt = new Date(account.joinedAt);
+  const staffSince = raw.staffSince ?? (Number.isNaN(joinedAt.getTime()) ? "" : formatStaffSince(joinedAt));
+  const standingHistory = Array.isArray(raw.standingHistory)
+    ? raw.standingHistory.flatMap((entry) => {
+        const date = new Date(entry.date);
+        return Number.isFinite(entry.score) && !Number.isNaN(date.getTime())
+          ? [{ date: date.toISOString(), score: entry.score }]
+          : [];
+      })
+    : [];
+  const createdAt = safeIso(account.createdAt);
+  const updatedAt = safeIso(account.updatedAt);
+  const birthday = account.birthday ?? "";
+  const email = opts.includeContact ? account.email ?? "" : "";
+  const discordId = opts.includePrivate ? account.discordId : null;
+  const discordUsername = opts.includeContact ? account.discordUsername : null;
+
+  return {
     id: account.id,
-    staffCode: account.staffCode,
+    modId: account.staffCode,
+    discordId,
+    discordUsername,
     username: account.username,
     displayName: account.displayName,
-    rank: account.rank,
-    status: account.status,
-    standing: account.standing,
+    email,
+    avatar: account.avatarUrl,
+    banner: account.bannerUrl,
+    pronouns: account.pronouns ?? "",
+    role,
+    status: profileStatus,
+    staffSince,
+    birthday,
+    birthYear: raw.birthYear ?? null,
+    birthdayVisible: raw.birthdayVisible ?? false,
+    timezone: account.timezone ?? "UTC",
+    bio: account.bio ?? "",
+    standing,
+    standingScore: Number.isFinite(raw.standingScore) ? raw.standingScore! : null,
+    standingHistory,
+    statistics,
+    trainingProgress: typeof raw.trainingProgress === "number" && Number.isFinite(raw.trainingProgress) ? raw.trainingProgress : 0,
+    trainingProgressDataUnavailable: !(typeof raw.trainingProgress === "number" && Number.isFinite(raw.trainingProgress)),
+    account: {
+      status: accountStatus,
+      statusReason: opts.includePrivate ? raw.statusReason ?? null : null,
+      statusSince: account.statusSince ? safeIso(account.statusSince) : null,
+      tokenVersion: account.tokenVersion,
+      mustChangePassword: account.mustChangePassword,
+    },
+    createdAt,
+    updatedAt,
+    // Compatibility metadata consumed by existing clients and internal tools.
+    staffCode: account.staffCode,
+    rank: role,
+    accountStatus,
     avatarUrl: account.avatarUrl,
     bannerUrl: account.bannerUrl,
-    pronouns: account.pronouns,
-    bio: account.bio,
-    timezone: account.timezone,
-    birthday: account.birthday,
-    joinedAt: account.joinedAt,
-    lastActiveAt: account.lastActiveAt,
-    archivedAt: account.archivedAt,
+    joinedAt: safeIso(account.joinedAt),
+    lastActiveAt: account.lastActiveAt ? safeIso(account.lastActiveAt) : null,
+    archivedAt: account.archivedAt ? safeIso(account.archivedAt) : null,
+    standingReason: opts.includePrivate ? account.standingReason : null,
+    mustChangePassword: account.mustChangePassword,
+    statusSince: account.statusSince ? safeIso(account.statusSince) : null,
+    settings: opts.includePrivate ? account.settings : undefined,
+    mentorId: raw.mentorId ?? null,
   };
+}
+
+function normalizeAccountStatus(status: string): "active" | "disabled" | "terminated" {
+  if (status === "terminated") return "terminated";
+  if (status === "active") return "active";
+  return "disabled";
+}
+
+function normalizeStaffStatus(account: StaffAccount & { staffStatus?: string }): "active" | "away" | "on_leave" | "inactive" {
+  const value = account.staffStatus;
+  if (value === "away" || value === "on_leave" || value === "inactive") return value;
+  return account.status === "active" ? "active" : "inactive";
+}
+
+function normalizeStanding(value: string): "outstanding" | "good" | "satisfactory" | "needs_improvement" | "probation" | "unsatisfactory" | null {
+  if (value === "outstanding" || value === "good" || value === "satisfactory" || value === "needs_improvement" || value === "probation" || value === "unsatisfactory") return value;
+  if (value === "monitoring") return "needs_improvement";
+  if (value === "final") return "unsatisfactory";
+  return null;
+}
+
+function normalizeStatistics(
+  value: unknown,
+): import("@/db/collections").StaffStatistics & { dataUnavailable: string[] } {
+  const defaults = {
+    reportsHandled: 0,
+    ticketsHandled: 0,
+    moderations: 0,
+    messages30d: 0,
+    voiceHours30d: 0,
+    activityScore: 0,
+    activityTrend: Array<number>(8).fill(0),
+    actionMix: { warnings: 0, mutes: 0, kicks: 0, bans: 0 },
+    avgResponseMinutes: 0,
+    hourly: Array<number>(24).fill(0),
+  };
+  const input = typeof value === "object" && value !== null && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : {};
+  const finite = (v: unknown, fallback = 0) => (typeof v === "number" && Number.isFinite(v) ? v : fallback);
+  const numbers = (v: unknown, length: number) => Array.isArray(v)
+    ? Array.from({ length }, (_, i) => finite(v[i]))
+    : Array<number>(length).fill(0);
+  const mix = typeof input.actionMix === "object" && input.actionMix !== null && !Array.isArray(input.actionMix)
+    ? input.actionMix as Record<string, unknown>
+    : {};
+  const dataUnavailable = [
+    ...(["reportsHandled", "ticketsHandled", "moderations", "messages30d", "voiceHours30d", "activityScore", "avgResponseMinutes"] as const)
+      .filter((key) => typeof input[key] !== "number" || !Number.isFinite(input[key])),
+    ...(!Array.isArray(input.activityTrend) ? ["activityTrend"] : []),
+    ...(!Array.isArray(input.hourly) ? ["hourly"] : []),
+    ...(["warnings", "mutes", "kicks", "bans"] as const).filter(
+      (key) => typeof mix[key] !== "number" || !Number.isFinite(mix[key]),
+    ).map((key) => `actionMix.${key}`),
+  ];
   return {
-    ...base,
-    ...(opts.includeContact ? { email: account.email, discordUsername: account.discordUsername } : {}),
-    ...(opts.includePrivate
-      ? {
-          discordId: account.discordId,
-          standingReason: account.standingReason,
-          mustChangePassword: account.mustChangePassword,
-          statusSince: account.statusSince,
-          settings: account.settings,
-        }
-      : {}),
+    reportsHandled: finite(input.reportsHandled),
+    ticketsHandled: finite(input.ticketsHandled),
+    moderations: finite(input.moderations),
+    messages30d: finite(input.messages30d),
+    voiceHours30d: finite(input.voiceHours30d),
+    activityScore: finite(input.activityScore),
+    activityTrend: numbers(input.activityTrend, 8),
+    actionMix: {
+      warnings: finite(mix.warnings),
+      mutes: finite(mix.mutes),
+      kicks: finite(mix.kicks),
+      bans: finite(mix.bans),
+    },
+    avgResponseMinutes: finite(input.avgResponseMinutes),
+    hourly: numbers(input.hourly, 24),
+    dataUnavailable,
   };
+}
+
+function safeIso(value: Date | string): string {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? new Date(0).toISOString() : date.toISOString();
+}
+
+function formatStaffSince(date: Date): string {
+  return `${String(date.getUTCMonth() + 1).padStart(2, "0")}-${String(date.getUTCDate()).padStart(2, "0")}-${date.getUTCFullYear()}`;
 }
 

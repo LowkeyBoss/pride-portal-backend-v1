@@ -6,11 +6,13 @@ import {
   createSession,
   csrfCookie,
   sessionCookie,
-  publicStaff,
   equalizeLoginTiming,
   verifyPassword,
+  ACCESS_TOKEN_TTL_MS,
+  sessionTimings,
 } from "@/lib/auth";
 import { audit, enforceRateLimit, staffByUsername } from "@/lib/services";
+import { staffProfile } from "@/lib/staff-dto";
 
 export { OPTIONS } from "@/lib/route";
 export const runtime = "nodejs";
@@ -21,6 +23,7 @@ async function logAttempt(params: {
   identifier: string;
   success: boolean;
   reason?: string;
+  sessionId?: string | null;
   req: Request;
 }) {
   await insertDoc<LoginEventDoc>("loginEvents", {
@@ -31,8 +34,9 @@ async function logAttempt(params: {
     reason: params.reason ?? null,
     ip: clientIp(params.req),
     userAgent: params.req.headers.get("user-agent"),
-    method: "password",
-    createdAt: new Date(),
+  method: "password",
+  sessionId: params.sessionId ?? null,
+  createdAt: new Date(),
   });
 }
 
@@ -56,28 +60,57 @@ export const POST = route(async (req: Request) => {
     // this, response timing reveals which usernames exist (user enumeration).
     await equalizeLoginTiming(password);
     await logAttempt({ identifier, success: false, reason: "unknown_account", req });
-    throw new ApiError("unauthorized", "Invalid username or password.");
+    throw new ApiError("invalid_credentials", "Invalid username or password.");
   }
   const ok = await verifyPassword(password, account.passwordHash);
   if (!ok) {
     await logAttempt({ staffId: account.id, identifier, success: false, reason: "bad_password", req });
     await audit({ req, actorId: account.id, action: "auth.login_failed", severity: "moderate" });
-    throw new ApiError("unauthorized", "Invalid username or password.");
+    throw new ApiError("invalid_credentials", "Invalid username or password.");
   }
   if (account.status !== "active") {
+    const code = account.status === "terminated" ? "account_terminated" : "account_disabled";
     await logAttempt({ staffId: account.id, identifier, success: false, reason: account.status, req });
-    throw new ApiError("locked", "This account is not active.");
+    throw new ApiError(code, "This account is not active.", {
+      reason: (account as typeof account & { statusReason?: string | null }).statusReason ?? null,
+      since: account.statusSince ? new Date(account.statusSince).toISOString() : null,
+    });
   }
 
   const session = await createSession(req, account, undefined, { persistent: remember !== false });
-  await logAttempt({ staffId: account.id, identifier, success: true, req });
+  await logAttempt({ staffId: account.id, identifier, success: true, sessionId: session.sessionId, req });
   await audit({ req, actorId: account.id, action: "auth.login", severity: "moderate", entityType: "staff", entityId: account.id });
   await updateById("staffAccounts", account.id, { lastActiveAt: new Date() });
 
+  const timing = sessionTimings({
+    id: session.sessionId,
+    staffId: account.id,
+    tokenVersion: account.tokenVersion,
+    createdAt: new Date(),
+    lastSeenAt: new Date(),
+    absoluteExpiresAt: session.absoluteExpiresAt,
+    revokedAt: null,
+    userAgent: req.headers.get("user-agent"),
+    ip: clientIp(req),
+    label: null,
+    trusted: false,
+    impersonatingId: null,
+    impersonationMode: null,
+    impersonationStartedAt: null,
+    persistent: session.persistent,
+  });
+  const tokenExpiresAt = new Date(Math.min(Date.now() + ACCESS_TOKEN_TTL_MS, session.absoluteExpiresAt.getTime())).toISOString();
+  const sessionExpiresAt = new Date(Math.min(new Date(timing.idleExpiresAt).getTime(), session.absoluteExpiresAt.getTime())).toISOString();
+  const expiresAt = sessionExpiresAt < tokenExpiresAt ? sessionExpiresAt : tokenExpiresAt;
+  const user = await staffProfile(account, { includePrivate: true, includeContact: true });
   const res = json(req, {
-    user: publicStaff(account, { includePrivate: true, includeContact: true }),
+    user,
     mustChangePassword: account.mustChangePassword,
     csrfToken: session.csrf,
+    expiresAt,
+    sessionExpiresAt,
+    tokenExpiresAt,
+    tokenVersion: account.tokenVersion,
     absoluteExpiresAt: session.absoluteExpiresAt.toISOString(),
     // Bearer credential for non-browser clients (browsers should use the HttpOnly cookie).
     accessToken: session.token,

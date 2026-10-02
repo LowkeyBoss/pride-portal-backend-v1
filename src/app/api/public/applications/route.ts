@@ -1,23 +1,18 @@
-import {
-  findMany,
-  findOne,
-  insertDoc,
-  type ApplicationDoc,
-  type ApplicationSubmissionDoc,
-} from "@/db";
+import { findOne, insertDoc, type ApplicationSubmissionDoc } from "@/db";
 import {
   ApiError,
-  clientIp,
-  json,
   newId,
   publicCorsHeaders,
+  publicPreflight,
   readJson,
-  str,
+  safeJsonObject,
 } from "@/lib/http";
 import { isAllowedOrigin, isPublicOpen } from "@/lib/cors";
 import { route } from "@/lib/route";
-import { publicPreflight } from "@/lib/http";
 import { audit, enforceRateLimit } from "@/lib/services";
+import { getActiveApplicationForm, getApplicationManagerSettings } from "@/lib/application-store";
+import { applicationManagerSettingsDto } from "@/lib/applications-dto";
+import { privateClientIpKey, privateValueKey } from "@/lib/privacy";
 
 export async function OPTIONS(req: Request) {
   return publicPreflight(req);
@@ -27,94 +22,127 @@ export const dynamic = "force-dynamic";
 
 function assertOrigin(req: Request) {
   const origin = req.headers.get("origin");
-  if (!origin) return; // server-to-server / non-browser clients
+  if (!origin) return;
   if (!isAllowedOrigin(origin) && !isPublicOpen()) {
     throw new ApiError("forbidden", "Origin is not allowed.");
   }
 }
 
-/** Public: list open applications (no authentication). */
 export const GET = route(async (req: Request) => {
   assertOrigin(req);
-  const slug = new URL(req.url).searchParams.get("slug");
-  const rows = slug
-    ? await findMany<ApplicationDoc>("applications", { archivedAt: null, status: "open", slug })
-    : await findMany<ApplicationDoc>("applications", { archivedAt: null, status: "open" });
-  const items = rows.map((r) => ({
-    id: r.id,
-    slug: r.slug,
-    title: r.title,
-    description: r.description,
-    form: r.form,
-  }));
-  if (slug) {
-    if (!items.length) throw new ApiError("not_found", "Application not found.");
-    return Response.json(items[0], {
+  const settings = applicationManagerSettingsDto(await getApplicationManagerSettings() as unknown as Record<string, unknown>);
+  const form = await getActiveApplicationForm(settings.activeFormId);
+  const scheduledOpen = settings.opensAt === null || new Date(settings.opensAt).getTime() <= Date.now();
+  return Response.json({
+    open: settings.open && scheduledOpen && form !== null,
+    closedMessage: settings.closedMessage,
+    opensAt: settings.opensAt,
+    form,
+  }, {
+    headers: { ...publicCorsHeaders(req), "Cache-Control": "no-store", Vary: "Origin" },
+  });
+});
+
+export const POST = route(async (req: Request) => {
+  assertOrigin(req);
+  const body = await readJson<Record<string, unknown>>(req);
+  const unknown = Object.keys(body).find((key) => !["applicantName", "applicantEmail", "answers", "companyWebsite"].includes(key));
+  if (unknown) throw new ApiError("bad_request", `Unsupported application submission field: ${unknown}.`);
+
+  await enforceRateLimit(`public_app:ip:${privateClientIpKey(req)}`, 5, 60 * 60 * 1000);
+  const manager = applicationManagerSettingsDto(await getApplicationManagerSettings() as unknown as Record<string, unknown>);
+  const form = await getActiveApplicationForm(manager.activeFormId);
+  const scheduledOpen = manager.opensAt === null || new Date(manager.opensAt).getTime() <= Date.now();
+  if (!manager.open || !scheduledOpen || !form) {
+    throw new ApiError("not_found", "Applications are not currently accepting submissions.");
+  }
+  await enforceRateLimit(`public_app:form:${privateValueKey(form.id)}`, 120, 60 * 60 * 1000);
+
+  const companyWebsite = body.companyWebsite;
+  if (companyWebsite !== undefined && typeof companyWebsite !== "string") {
+    throw new ApiError("bad_request", "`companyWebsite` must be a string.");
+  }
+  const answers = safeJsonObject(body.answers, "answers", { maxBytes: 40_000, maxDepth: 6, maxKeys: 300 });
+  const email = requiredText(body.applicantEmail, "applicantEmail", 320);
+  const applicantName = requiredText(body.applicantName, "applicantName", 120);
+  const confirmation = form.settings.confirmationMessage;
+
+  // Honeypot submissions receive the same success envelope but are not stored.
+  if (typeof companyWebsite === "string" && companyWebsite.trim()) {
+    return Response.json({ ok: true, message: confirmation }, {
+      status: 201,
       headers: { ...publicCorsHeaders(req), "Cache-Control": "no-store", Vary: "Origin" },
     });
   }
-  // `items: []` is a legitimate state (no application is currently open) and
-  // is NOT an error: clients must render an "applications closed" state.
-  return Response.json(
-    { items, nextCursor: null },
-    { headers: { ...publicCorsHeaders(req), "Cache-Control": "no-store", Vary: "Origin" } },
-  );
-});
 
-/** Public: submit an application. Rate limited via MongoDB-backed buckets. */
-export const POST = route(async (req: Request) => {
-  assertOrigin(req);
-  const body = await readJson(req);
-  const slug = str(body, "slug", { required: true, max: 80 })!.toLowerCase();
-
-  await enforceRateLimit(`public_app:ip:${clientIp(req) ?? "unknown"}`, 5, 60 * 60 * 1000);
-  await enforceRateLimit(`public_app:slug:${slug}`, 120, 60 * 60 * 1000);
-
-  const application = await findOne<ApplicationDoc>("applications", { slug });
-  if (!application || application.archivedAt || application.status !== "open") {
-    throw new ApiError("not_found", "That application is not currently open.");
-  }
-
-  const answersRaw = (body.answers ?? {}) as Record<string, unknown>;
-  const answers: Record<string, string> = {};
-  for (const field of application.form) {
-    const value = answersRaw[field.key];
-    if (field.required && (value === undefined || value === null || String(value).trim() === "")) {
-      throw new ApiError("bad_request", `\`${field.label}\` is required.`);
-    }
-    if (value !== undefined && value !== null) {
-      const text = String(value);
-      if (text.length > 5000) throw new ApiError("bad_request", `\`${field.label}\` is too long.`);
-      answers[field.key] = text;
-    }
+  if (!form.settings.allowMultipleSubmissions) {
+    const duplicate = await findOne<ApplicationSubmissionDoc>("applicationSubmissions", {
+      formId: form.id,
+      applicantEmail: email,
+    });
+    if (duplicate) throw new ApiError("conflict", "An application has already been submitted for this form and email.");
   }
 
   const now = new Date();
-  const row = await insertDoc<ApplicationSubmissionDoc>("applicationSubmissions", {
-    _id: newId("sub"),
-    applicationId: application.id,
+  const submissionId = form.settings.allowMultipleSubmissions
+    ? newId("sub")
+    : `sub_${privateValueKey(`${form.id}\0${email}`)}`;
+  const formSnapshot = {
+    id: form.id,
+    historyKey: form.historyKey,
+    versionLabel: form.versionLabel,
+    title: form.title,
+    description: form.description,
+    questions: form.questions,
+    settings: form.settings,
+    source: "public",
+    sourceMetadata: {},
+  };
+  await insertDoc<ApplicationSubmissionDoc>("applicationSubmissions", {
+    _id: submissionId,
+    applicationId: form.id,
+    formId: form.id,
+    formVersion: form.versionLabel,
     staffId: null,
-    applicantName: str(body, "applicantName", { required: true, max: 120 })!,
-    applicantContact: str(body, "applicantContact", { max: 200 }) ?? null,
+    applicantStaffId: null,
+    applicantName,
+    applicantContact: email,
+    applicantEmail: email,
     answers,
-    // Snapshot is immutable: submissions always render from this copy.
-    formSnapshot: application.form,
-    status: "submitted",
+    formSnapshot,
+    source: "public",
+    sourceMetadata: {},
+    status: "new",
+    isDemo: false,
     reviewNote: null,
     reviewedBy: null,
     reviewedAt: null,
-    ip: clientIp(req),
+    updatedBy: null,
+    submittedAt: now,
+    ip: null,
     createdAt: now,
     updatedAt: now,
   });
 
+  // Do not pass the public Request to audit(): the submission does not need a
+  // raw IP address stored in the audit log.
   await audit({
-    req,
+    actorId: null,
     action: "applications.public_submission",
     severity: "low",
     entityType: "application_submission",
-    entityId: row.id,
-    metadata: { applicationId: application.id },
+    entityId: submissionId,
+    metadata: { applicationId: form.id },
   });
-  return json(req, { ok: true, id: row.id }, 201);
+  return Response.json({ ok: true, message: confirmation }, {
+    status: 201,
+    headers: { ...publicCorsHeaders(req), "Cache-Control": "no-store", Vary: "Origin" },
+  });
 });
+
+function requiredText(value: unknown, field: string, max: number): string {
+  if (typeof value !== "string" || !value.trim() || value.length > max) {
+    throw new ApiError("bad_request", `\`${field}\` must be a non-empty string of at most ${max} characters.`);
+  }
+  return value.trim();
+}

@@ -110,6 +110,15 @@ const INDEXES: IndexDef[] = [
     },
   },
   { collection: "staffAccounts", spec: { rank: 1 }, options: { name: "rank_idx" } },
+  {
+    collection: "staffAccounts",
+    spec: { rank: 1, archivedAt: 1 },
+    options: {
+      unique: true,
+      name: "active_owner_uq",
+      partialFilterExpression: { rank: "owner", archivedAt: null },
+    },
+  },
   { collection: "staffAccounts", spec: { status: 1 }, options: { name: "status_idx" } },
   { collection: "staffSessions", spec: { staffId: 1 }, options: { name: "staff_idx" } },
   { collection: "staffSessions", spec: { revokedAt: 1 }, options: { name: "active_idx" } },
@@ -197,6 +206,7 @@ export async function ensureIndexes(db: ReturnType<MongoClient["db"]>): Promise<
         list.push(def);
         byCollection.set(def.collection, list);
       }
+      const failedCollections: string[] = [];
       await Promise.all(
         [...byCollection.entries()].map(async ([name, defs]) => {
           try {
@@ -204,20 +214,29 @@ export async function ensureIndexes(db: ReturnType<MongoClient["db"]>): Promise<
               .collection(name)
               .createIndexes(defs.map((d) => ({ key: d.spec, ...d.options })));
           } catch (err) {
-            // Index builds must never break request handling (e.g. during a
-            // rolling deploy against an older data shape). Log and continue.
+            // Index errors can indicate missing uniqueness/TTL guarantees. Do
+            // not serve requests against a partially initialized schema, and
+            // never log raw driver errors (they may contain database values).
+            const code = typeof err === "object" && err !== null && "code" in err
+              && typeof (err as { code?: unknown }).code === "number"
+              ? (err as { code: number }).code
+              : undefined;
             console.error(
               JSON.stringify({
-                level: "warn",
+                level: "error",
                 category: "index_build_failed",
                 collection: name,
+                ...(code === undefined ? {} : { code }),
                 timestamp: new Date().toISOString(),
-                message: err instanceof Error ? err.message : String(err),
               }),
             );
+            failedCollections.push(name);
           }
         }),
       );
+      if (failedCollections.length) {
+        throw new ApiError("service_unavailable", "Database indexes are not ready.");
+      }
     })().catch((err) => {
       globalForMongo.__prideMongoIndexesPromise = undefined;
       throw err;
@@ -241,6 +260,7 @@ export function apiList<T extends { _id: string }>(docs: T[]): Api<Omit<T, "_id"
 
 export type ListOptions = {
   sort?: Sort;
+  skip?: number;
   limit?: number;
   projection?: FindOptions["projection"];
 };
@@ -248,9 +268,13 @@ export type ListOptions = {
 export async function findById<T extends { _id: string }>(
   name: CollectionName,
   id: string,
+  session?: ClientSession,
 ): Promise<Api<Omit<T, "_id">> | null> {
   const col = await collection(name);
-  const doc = await col.findOne({ _id: id } as unknown as Filter<Document>);
+  const doc = await col.findOne(
+    { _id: id } as unknown as Filter<Document>,
+    session ? { session } : {},
+  );
   return doc ? api(doc as unknown as T) : null;
 }
 
@@ -271,6 +295,7 @@ export async function findMany<T extends { _id: string }>(
   const col = await collection(name);
   const cursor = col.find(filter as Filter<Document>, { projection: opts.projection });
   if (opts.sort) cursor.sort(opts.sort);
+  if (opts.skip !== undefined) cursor.skip(Math.max(0, Math.trunc(opts.skip)));
   if (opts.limit !== undefined) cursor.limit(opts.limit);
   return apiList((await cursor.toArray()) as unknown as T[]);
 }

@@ -446,7 +446,7 @@ describe.runIf(mongoReady)("public applications", () => {
 });
 
 describe.runIf(mongoReady)("documents workflow", () => {
-  it("creates, edits with versioning, and restores revisions", async () => {
+  it("creates, saves with timestamp concurrency, publishes revisions, and restores by revision id", async () => {
     const { POST: login } = await import("@/app/api/auth/login/route");
     const { POST: createDoc, PATCH: editDoc } = await import("@/app/api/documents/route");
     const { GET: listRevs, POST: restore } = await import("@/app/api/documents/revisions/route");
@@ -460,41 +460,53 @@ describe.runIf(mongoReady)("documents workflow", () => {
     const created = await call(createDoc, "POST", "/api/documents", {
       cookies,
       csrf,
-      body: { slug: "handbook", title: "Handbook", body: "v1" },
+      body: { type: "handbook", slug: "workflow-handbook", title: "Handbook", content: "v1" },
     });
     expect(created.status).toBe(201);
-    const id = created.body.id as string;
+    expect(Object.keys(created.body)).toEqual(["document"]);
+    const initial = created.body.document as Record<string, unknown>;
+    const id = initial.id as string;
+
+    const firstPublish = await call(editDoc, "PATCH", "/api/documents", {
+      cookies, csrf, body: { id, action: "publish", changeSummary: "Initial publication" },
+    });
+    expect(firstPublish.status).toBe(200);
+    const firstPublished = firstPublish.body.document as Record<string, unknown>;
 
     const edited = await call(editDoc, "PATCH", "/api/documents", {
-      cookies,
-      csrf,
-      body: { id, body: "v2", expectedVersion: 1, status: "published" },
+      cookies, csrf,
+      body: { id, action: "save", content: "v2", baseDocumentUpdatedAt: firstPublished.updatedAt },
     });
     expect(edited.status).toBe(200);
-    expect(edited.body.version).toBe(2);
+    const editedDocument = edited.body.document as Record<string, unknown>;
+    expect(editedDocument).toMatchObject({ content: "v2", hasDraft: true });
 
     const stale = await call(editDoc, "PATCH", "/api/documents", {
-      cookies,
-      csrf,
-      body: { id, body: "stale", expectedVersion: 1 },
+      cookies, csrf,
+      body: { id, action: "save", content: "stale", baseDocumentUpdatedAt: firstPublished.updatedAt },
     });
     expect(stale.status).toBe(409);
 
-    const revs = await call(listRevs, "GET", `/api/documents/revisions?documentId=${id}`, { cookies });
-    expect(revs.status).toBe(200);
-    expect((revs.body.items as unknown[]).length).toBe(2);
+    const secondPublish = await call(editDoc, "PATCH", "/api/documents", {
+      cookies, csrf, body: { id, action: "publish", changeSummary: "Updated publication" },
+    });
+    expect(secondPublish.status).toBe(200);
+    const revisions = await call(listRevs, "GET", `/api/documents/revisions?documentId=${id}`, { cookies });
+    expect(revisions.status).toBe(200);
+    expect((revisions.body.revisions as Record<string, unknown>[]).map((revision) => revision.content)).toEqual(["v2", "v1"]);
+    const revisionId = ((revisions.body.revisions as Record<string, unknown>[])[1]).id as string;
 
     const restored = await call(restore, "POST", "/api/documents/revisions", {
-      cookies,
-      csrf,
-      body: { documentId: id, version: 1 },
+      cookies, csrf, body: { documentId: id, revisionId },
     });
-    expect(restored.status).toBe(201);
-    expect(restored.body.version).toBe(3);
-    expect(restored.body.body).toBe("v1");
+    expect(restored.status).toBe(200);
+    expect(Object.keys(restored.body)).toEqual(["document"]);
+    expect((restored.body.document as Record<string, unknown>)).toMatchObject({ content: "v1", status: "published", hasDraft: false, version: 5 });
+    const afterRestore = await call(listRevs, "GET", `/api/documents/revisions?documentId=${id}`, { cookies });
+    expect((afterRestore.body.revisions as Record<string, unknown>[])[0]).toMatchObject({ kind: "restored", restoredFromVersion: 2 });
   });
 
-  it("lets exactly one of two concurrent edits win", async () => {
+  it("lets exactly one of two concurrent timestamp-guarded saves win", async () => {
     const { POST: login } = await import("@/app/api/auth/login/route");
     const { POST: createDoc, PATCH: editDoc } = await import("@/app/api/documents/route");
 
@@ -505,36 +517,30 @@ describe.runIf(mongoReady)("documents workflow", () => {
     const csrf = admin.body.csrfToken as string;
 
     const created = await call(createDoc, "POST", "/api/documents", {
-      cookies,
-      csrf,
-      body: { slug: "concurrency-handbook", title: "Race me", body: "v1" },
+      cookies, csrf,
+      body: { type: "handbook", slug: "concurrency-handbook", title: "Race me", content: "v1" },
     });
     expect(created.status).toBe(201);
-    const id = created.body.id as string;
+    const initial = created.body.document as Record<string, unknown>;
+    const id = initial.id as string;
+    const baseDocumentUpdatedAt = initial.updatedAt as string;
 
-    // Both writers read version 1; the version-guarded update must let only
-    // one of them advance it (the other gets 409 — never a lost update).
     const [a, b] = await Promise.all([
       call(editDoc, "PATCH", "/api/documents", {
-        cookies,
-        csrf,
-        body: { id, body: "edit-a", expectedVersion: 1 },
+        cookies, csrf,
+        body: { id, action: "save", content: "edit-a", baseDocumentUpdatedAt },
       }),
       call(editDoc, "PATCH", "/api/documents", {
-        cookies,
-        csrf,
-        body: { id, body: "edit-b", expectedVersion: 1 },
+        cookies, csrf,
+        body: { id, action: "save", content: "edit-b", baseDocumentUpdatedAt },
       }),
     ]);
     expect([a.status, b.status].sort()).toEqual([200, 409]);
 
-    const winnerBody = (a.status === 200 ? a.body : b.body).body as string;
+    const winnerBody = ((a.status === 200 ? a.body.document : b.body.document) as Record<string, unknown>).content;
     const { GET: getDoc } = await import("@/app/api/documents/route");
-    const final = await call(getDoc, "GET", "/api/documents?slug=concurrency-handbook", {
-      cookies,
-    });
+    const final = await call(getDoc, "GET", "/api/documents?type=handbook&scope=manage&slug=concurrency-handbook", { cookies });
     expect(final.status).toBe(200);
-    expect(final.body.version).toBe(2);
-    expect(final.body.body).toBe(winnerBody);
+    expect((final.body.document as Record<string, unknown>)).toMatchObject({ version: 2, content: winnerBody });
   });
 });

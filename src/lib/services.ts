@@ -13,6 +13,7 @@ import {
 import { ApiError, clientIp, newId } from "@/lib/http";
 import type { Actor } from "@/lib/auth";
 import { canActOn, isRank } from "@/lib/permissions";
+import type { ClientSession } from "mongodb";
 
 /* -------------------------------- audit ------------------------------ */
 
@@ -240,10 +241,10 @@ export async function assertCanActOnStaff(actor: Actor, staffId: string): Promis
   return target;
 }
 
-export async function nextStaffCode(): Promise<string> {
+export async function nextStaffCode(session?: ClientSession): Promise<string> {
   const col = await collection<StaffAccountDoc>("staffAccounts");
   const docs = await col
-    .find({}, { projection: { staffCode: 1 } })
+    .find({}, { projection: { staffCode: 1 }, ...(session ? { session } : {}) })
     .sort({ staffCode: -1 })
     .limit(1)
     .toArray();

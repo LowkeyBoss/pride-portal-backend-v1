@@ -229,7 +229,7 @@ export function requireCloudinary(): { cloudName: string; apiKey: string; apiSec
   const apiKey = cloudinaryApiKey();
   const apiSecret = cloudinaryApiSecret();
   if (!cloudName || !apiKey || !apiSecret) {
-    throw new ApiError("service_unavailable", "Media uploads are not configured.");
+    throw new ApiError("media_storage_unavailable", "Media uploads are not configured.");
   }
   return { cloudName, apiKey, apiSecret };
 }

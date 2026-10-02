@@ -1,18 +1,10 @@
-import { findMany, updateById, type ApplicationSubmissionDoc } from "@/db";
+import { findById, findMany, updateById, type ApplicationSubmissionDoc } from "@/db";
 import type { Filter } from "mongodb";
-import {
-  ApiError,
-  clampLimit,
-  decodeCursor,
-  encodeCursor,
-  enumValue,
-  json,
-  readJson,
-  str,
-} from "@/lib/http";
+import { ApiError, escapeRegex, json, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, requireActor, requirePermission } from "@/lib/auth";
-import { audit } from "@/lib/services";
+import { audit, getStaffOrThrow } from "@/lib/services";
+import { applicationSubmissionDto, APPLICATION_SUBMISSION_STATUSES } from "@/lib/application-submission-dto";
 
 export { OPTIONS } from "@/lib/route";
 export const runtime = "nodejs";
@@ -21,55 +13,66 @@ export const dynamic = "force-dynamic";
 export const GET = route(async (req: Request) => {
   const actor = await requireActor(req);
   requirePermission(actor, "view:application_submissions");
-  const url = new URL(req.url);
-  const limit = clampLimit(url.searchParams.get("limit"));
-  const cursor = decodeCursor(url.searchParams.get("cursor"));
-  const applicationId = url.searchParams.get("applicationId");
-  const status = url.searchParams.get("status");
-  const showIp = actor.permissions.has("view:ip_details");
-
+  const q = new URL(req.url).searchParams.get("q")?.trim();
   const filter: Filter<ApplicationSubmissionDoc> = {};
-  if (applicationId) filter.applicationId = applicationId;
-  if (status) filter.status = status;
-  if (cursor) {
+  if (q) {
+    if (q.length > 200) throw new ApiError("bad_request", "`q` must be at most 200 characters.");
+    const rx = new RegExp(escapeRegex(q), "i");
     filter.$or = [
-      { createdAt: { $lt: cursor.createdAt } },
-      { createdAt: cursor.createdAt, _id: { $lt: cursor.id } },
+      { applicantName: rx },
+      { applicantEmail: rx },
+      { applicantContact: rx },
+      { status: rx },
+      { formVersion: rx },
+      { "formSnapshot.title": rx },
     ];
   }
-
-  const rows = await findMany<ApplicationSubmissionDoc>("applicationSubmissions", filter, {
-    sort: { createdAt: -1, _id: -1 },
-    limit: limit + 1,
-  });
-
-  const page = rows.slice(0, limit);
-  return json(req, {
-    items: page.map((r) => ({ ...r, ip: showIp ? r.ip : null })),
-    nextCursor:
-      rows.length > limit && page.length
-        ? encodeCursor(new Date(page[page.length - 1].createdAt), page[page.length - 1].id)
-        : null,
-  });
+  return json(req, { submissions: await loadSubmissions(filter) });
 });
 
 export const PATCH = route(async (req: Request) => {
   const actor = await requireActor(req);
   assertMutationAllowed(req, actor);
   requirePermission(actor, "manage:application_submissions");
-  const body = await readJson(req);
-  const id = str(body, "id", { required: true })!;
-  const status = enumValue(body, "status", ["submitted", "reviewing", "accepted", "denied"] as const);
-  const note = str(body, "reviewNote", { max: 5000 });
+  const body = await readJson<Record<string, unknown>>(req);
+  const unknown = Object.keys(body).find((key) => !["id", "status", "applicantStaffId"].includes(key));
+  if (unknown) throw new ApiError("bad_request", `Unsupported submission field: ${unknown}.`);
+  const id = str(body, "id", { required: true, max: 160 })!;
+  const patch: Record<string, unknown> = { updatedAt: new Date(), updatedBy: actor.realAccount.id };
+  if (body.status !== undefined) {
+    if (typeof body.status !== "string" || !(APPLICATION_SUBMISSION_STATUSES as readonly string[]).includes(body.status)) {
+      throw new ApiError("bad_request", "`status` must be a supported application submission status.");
+    }
+    patch.status = body.status;
+    patch.reviewedBy = actor.realAccount.id;
+    patch.reviewedAt = new Date();
+  }
+  if (body.applicantStaffId !== undefined) {
+    if (body.applicantStaffId !== null && typeof body.applicantStaffId !== "string") {
+      throw new ApiError("bad_request", "`applicantStaffId` must be a string or null.");
+    }
+    if (typeof body.applicantStaffId === "string") await getStaffOrThrow(body.applicantStaffId);
+    patch.applicantStaffId = body.applicantStaffId;
+    patch.staffId = body.applicantStaffId;
+  }
+  if (Object.keys(patch).length === 2) throw new ApiError("bad_request", "Provide status or applicantStaffId to update.");
 
-  const row = await updateById("applicationSubmissions", id, {
-    ...(status ? { status } : {}),
-    ...(note !== undefined ? { reviewNote: note } : {}),
-    reviewedBy: actor.realAccount.id,
-    reviewedAt: new Date(),
-    updatedAt: new Date(),
-  });
-  if (!row) throw new ApiError("not_found", "Submission not found.");
-  await audit({ req, actor, action: "applications.submission_reviewed", severity: "moderate", entityId: id, metadata: { status } });
-  return json(req, row);
+  const existing = await findById<ApplicationSubmissionDoc>("applicationSubmissions", id);
+  if (!existing) throw new ApiError("not_found", "Application submission not found.");
+  const row = await updateById("applicationSubmissions", id, patch);
+  if (!row) throw new ApiError("not_found", "Application submission not found.");
+  await audit({ req, actor, action: "applications.submission_updated", severity: "moderate", entityId: id });
+  return json(req, { ok: true, submissions: await loadSubmissions({}) });
 });
+
+async function loadSubmissions(filter: Filter<ApplicationSubmissionDoc>) {
+  const rows = await findMany<ApplicationSubmissionDoc>("applicationSubmissions", filter, {
+    sort: { submittedAt: -1, createdAt: -1, _id: -1 },
+  });
+  try {
+    return rows.map((row) => applicationSubmissionDto(row as unknown as Record<string, unknown>));
+  } catch (error) {
+    if (error instanceof ApiError && error.code === "bad_gateway") throw error;
+    throw new ApiError("bad_gateway", "The applications service returned an invalid submission list.");
+  }
+}
