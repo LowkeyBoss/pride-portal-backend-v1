@@ -15,10 +15,8 @@
  * username is taken.
  */
 import { MongoClient } from "mongodb";
-import { scrypt, randomBytes } from "crypto";
-import { promisify } from "util";
-
-const scryptAsync = promisify(scrypt);
+import { randomBytes } from "crypto";
+import { hashPassword } from "../src/lib/password-hasher.js";
 
 const uri = process.env.MONGODB_URI;
 if (!uri) {
@@ -48,16 +46,21 @@ if (password.length < 12) {
   process.exit(1);
 }
 
-async function hashPassword(pw) {
-  const salt = randomBytes(16).toString("hex");
-  const derived = await scryptAsync(pw, salt, 64);
-  return `scrypt$${salt}$${derived.toString("hex")}`;
-}
-
 const client = new MongoClient(uri);
 try {
   await client.connect();
   const col = client.db(dbName()).collection("staffAccounts");
+  // This unique partial index closes the race between two first-run seed jobs
+  // with different usernames. Re-running createIndex with the same definition
+  // is idempotent and matches the runtime index catalog.
+  await col.createIndex(
+    { rank: 1, archivedAt: 1 },
+    {
+      unique: true,
+      name: "active_owner_uq",
+      partialFilterExpression: { rank: "owner", archivedAt: null },
+    },
+  );
 
   const existingOwner = await col.findOne({ rank: "owner", archivedAt: null });
   if (existingOwner) {

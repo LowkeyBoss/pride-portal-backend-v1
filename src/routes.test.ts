@@ -6,7 +6,7 @@
  * Adding, removing or re-exposing a route changes the inventory below, so the
  * change shows up in review — nothing becomes reachable by accident.
  */
-import { readdirSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -114,6 +114,20 @@ describe("route inventory", () => {
   it("matches the reviewed route table exactly (no route appears or disappears silently)", () => {
     expect(routeFiles.map(urlOf).sort()).toEqual(ROUTES.map(([u]) => u).sort());
     expect(ROUTES).toHaveLength(63);
+  });
+
+  it("implements every method+path pair in the authoritative frontend contract", () => {
+    const contract = readFileSync(path.resolve(process.cwd(), "frontendcontract"), "utf8");
+    const inventory = contract.split("## 4. Complete API Endpoint Inventory", 2)[1]?.split("---\n## 5.", 1)[0] ?? "";
+    const required = inventory.split("\n").flatMap((line) => {
+      const match = /^\|\s*\d+\s*\|\s*(GET|POST|PATCH|PUT|DELETE)\s*\|\s*`([^`]+)`/.exec(line);
+      if (!match) return [];
+      const endpoint = match[2].split("?")[0].replace(/^\//, "").replace(/\{[^}]+\}/g, "[id]");
+      return [`${match[1]} /api/${endpoint}`];
+    }).sort();
+    const implemented = ROUTES.flatMap(([url, methods]) => methods.split(",").map((method) => `${method} ${url}`)).sort();
+    expect(required).toHaveLength(83);
+    expect(implemented).toEqual(expect.arrayContaining(required));
   });
 
   it("exposes exactly the documented HTTP methods on every route", async () => {

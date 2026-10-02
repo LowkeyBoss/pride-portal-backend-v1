@@ -6,9 +6,10 @@
  *   BASE_URL=http://127.0.0.1:3000 node scripts/live-verify.mjs
  *   LIVE_USERNAME=... LIVE_PASSWORD=... node scripts/live-verify.mjs   # + authenticated sequence
  *
- * It behaves like the browser frontend: it sends the frontend's Origin header,
- * keeps a cookie jar, echoes the CSRF token, and inspects the raw response
- * headers — exactly what the browser's CORS machinery inspects.
+ * It models the frontend's API transport: it sends the frontend Origin and
+ * X-Requested-With headers, keeps a cookie jar, optionally echoes the CSRF
+ * token, and inspects raw response headers. This is an HTTP client, not a real
+ * browser; use scripts/browser-e2e.mjs for browser-engine coverage.
  *
  * Environment
  *   BASE_URL           backend under test        (default: production backend)
@@ -84,6 +85,8 @@ async function rawHttp(method, path, opts = {}) {
     if (cookie) headers.Cookie = cookie;
   }
   if (opts.csrf) headers["X-CSRF-Token"] = opts.csrf;
+  if (opts.requestedWith === false) delete headers["X-Requested-With"];
+  else headers["X-Requested-With"] = "XMLHttpRequest";
   if (opts.bearer) headers.Authorization = `Bearer ${opts.bearer}`;
   if (opts.localIp !== false && !IS_HTTPS) headers["X-Forwarded-For"] = fakeIp();
   let body;
@@ -367,19 +370,28 @@ async function validation() {
       `HTTP ${r.status} ${r.text.slice(0, 120)}`, id === "E2" || id === "E3" ? "hardening" : "critical");
   }
   const pub = await http("POST", "/api/public/applications", { json: {} });
-  check("E8", "public application POST without slug -> 400", pub.status === 400, `HTTP ${pub.status}`);
+  check("E8", "public application POST without its required applicant fields -> 400", pub.status === 400, `HTTP ${pub.status}`);
 }
 
 async function publicApplications() {
   begin("F. Public applications contract");
   const list = await http("GET", "/api/public/applications");
-  check("F1", "GET /api/public/applications -> 200 { items: [] }", list.status === 200 && Array.isArray(list.json?.items), `HTTP ${list.status} ${list.text.slice(0, 120)}`);
+  const dto = list.json;
+  const objectDto = typeof dto === "object" && dto !== null && !Array.isArray(dto);
+  const opensAtValid = dto?.opensAt === null || typeof dto?.opensAt === "string";
+  const formValid = dto?.form === null || (dto?.form && typeof dto.form === "object" && !Array.isArray(dto.form)
+    && typeof dto.form.id === "string" && typeof dto.form.historyKey === "string"
+    && typeof dto.form.versionLabel === "string" && typeof dto.form.title === "string"
+    && typeof dto.form.description === "string" && Array.isArray(dto.form.questions)
+    && dto.form.settings && typeof dto.form.settings === "object" && !Array.isArray(dto.form.settings));
+  check("F1", "GET /api/public/applications matches { open, closedMessage, opensAt, form }",
+    list.status === 200 && objectDto && typeof dto.open === "boolean" && typeof dto.closedMessage === "string"
+      && opensAtValid && Object.hasOwn(dto, "form") && formValid,
+    `HTTP ${list.status}; received keys=${Object.keys(dto ?? {}).join(",") || "none"}`);
   check("F2", "CORS headers present for the frontend origin", credentialedOk(list), `ACAO=${list.h("access-control-allow-origin")}`);
-  const items = list.json?.items ?? [];
-  record("F3", "open applications currently published", "INFO", `${items.length} (an empty list is a legitimate state: nothing is open)`, "info");
-  check("F4", "every item has id, slug, title, form[]", items.every((i) => i.id && i.slug && i.title && Array.isArray(i.form)), "malformed item");
-  const missing = await http("GET", "/api/public/applications?slug=does-not-exist-live-verify");
-  check("F5", "unknown slug -> 404 JSON", missing.status === 404 && missing.json?.code === "not_found", `HTTP ${missing.status}`);
+  record("F3", "public application state", "INFO", `open=${dto?.open} form=${dto?.form?.id ?? "none"}`, "info");
+  check("F4", "the published form uses the complete frontend question/settings DTO",
+    dto?.form === null || formValid, "form is missing required contract fields");
 }
 
 async function discord() {
@@ -455,8 +467,8 @@ async function authenticated() {
       return;
     }
     const newPw = process.env.LIVE_NEW_PASSWORD;
-    const change = await http("POST", "/api/auth/password", { jar, csrf, json: { currentPassword: password, newPassword: newPw } });
-    check("I10", "POST /api/auth/password rotates the temporary password", change.status === 200 && change.json?.reauthenticationRequired === true, `HTTP ${change.status} ${change.text.slice(0, 100)}`);
+    const change = await http("POST", "/api/auth/password", { jar, csrf, json: { current: password, next: newPw } });
+    check("I10", "POST /api/auth/password accepts the contract body and confirms success", change.status === 200 && change.json?.ok === true, `HTTP ${change.status} ${change.text.slice(0, 100)}`);
     const stale = await http("GET", "/api/auth/session", { jar });
     check("I11", "the pre-rotation session no longer authenticates", stale.json?.authenticated === false, JSON.stringify(stale.json).slice(0, 80));
     password = newPw;
@@ -485,7 +497,7 @@ async function authenticated() {
   }
   const perms = me.json?.permissions ?? [];
   record("I14", "identity", "INFO", `rank=${me.json?.rank} permissions=${perms.length} idleExpiresAt=${me.json?.session?.idleExpiresAt}`, "info");
-  check("I15", "session/user payload never leaks secrets", !/passwordHash|tokenVersion|"password"/.test(me.text), "secret field in payload");
+  check("I15", "session/user payload never leaks password material or bearer tokens", !/passwordHash|"password"|accessToken/i.test(me.text), "secret field in payload");
 
   // ---- authorised reads ----
   const readFailures = [];
@@ -500,11 +512,18 @@ async function authenticated() {
   record("I17", "read statuses", "INFO", readNotes.join(" "), "info");
 
   // ---- CSRF ----
-  const noCsrf = await http("PUT", "/api/settings", { jar, json: {} });
-  check("I18", "cookie-authenticated mutation without X-CSRF-Token -> 403", noCsrf.status === 403, `HTTP ${noCsrf.status} ${noCsrf.text.slice(0, 100)}`);
-  const wrongCsrf = await http("PUT", "/api/settings", { jar, csrf: "wrong-token", json: {} });
-  check("I19", "mutation with a wrong X-CSRF-Token -> 403", wrongCsrf.status === 403, `HTTP ${wrongCsrf.status}`);
-  const evilMutation = await http("PUT", "/api/settings", { jar, csrf, origin: EVIL, json: {} });
+  const noCsrf = await http("POST", "/api/auth/session/renew", { jar, requestedWith: false });
+  check("I18", "cookie-authenticated mutation without CSRF token or X-Requested-With -> 403",
+    noCsrf.status === 403, `HTTP ${noCsrf.status} ${noCsrf.text.slice(0, 100)}`);
+  const headerOnly = await http("POST", "/api/auth/session/renew", { jar });
+  if (check("I18b", "frontend-compatible X-Requested-With fallback works when a cross-site CSRF cookie is unreadable",
+    headerOnly.status === 200 && typeof headerOnly.json?.csrfToken === "string", `HTTP ${headerOnly.status}`)) {
+    absorb(jar, headerOnly.setCookies);
+    csrf = headerOnly.json.csrfToken;
+  }
+  const wrongCsrf = await http("POST", "/api/auth/session/renew", { jar, csrf: "wrong-token" });
+  check("I19", "a supplied but incorrect X-CSRF-Token -> 403", wrongCsrf.status === 403, `HTTP ${wrongCsrf.status}`);
+  const evilMutation = await http("POST", "/api/auth/session/renew", { jar, csrf, origin: EVIL });
   check("I20", "mutation from a disallowed Origin (valid cookie + CSRF) -> 403", evilMutation.status === 403, `HTTP ${evilMutation.status}`);
 
   // ---- authorization: not a permission this account has ----

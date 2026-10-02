@@ -422,38 +422,63 @@ describe.runIf(db.ready)("evaluation schedules", () => {
 });
 
 describe.runIf(db.ready)("document collaborators", () => {
-  it("viewers cannot edit, editors can, removal revokes — with versions and revisions", async () => {
+  it("uses contract DTOs, stages collaborator saves, accepts/dismisses drafts, and removes by DELETE body", async () => {
     const { POST: createDoc, PATCH: patchDoc } = await import("@/app/api/documents/route");
-    const { POST: addCollab, PATCH: setRole, DELETE: removeCollab } = await import("@/app/api/documents/collaborators/route");
+    const { POST: addCollab, PATCH: resolve, DELETE: removeCollab } = await import("@/app/api/documents/collaborators/route");
     const { GET: revisions } = await import("@/app/api/documents/revisions/route");
 
-    const doc = await call(createDoc, "POST", "/api/documents", as(A.senior, { body: { slug: "res-collab-doc", title: "Original", body: "v1" } }));
-    expect(doc.status, describeResult(doc)).toBe(201);
-    const id = asRow(doc).id as string;
-    const edit = (actor: Actor, version: number, title: string) =>
-      call(patchDoc, "PATCH", "/api/documents", as(actor, { body: { id, title, expectedVersion: version } }));
+    const created = await call(createDoc, "POST", "/api/documents", as(A.senior, {
+      body: { type: "handbook", slug: "res-collab-doc", title: "Original", content: "v1" },
+    }));
+    expect(created.status, describeResult(created)).toBe(201);
+    expect(Object.keys(created.body)).toEqual(["document"]);
+    const document = created.body.document as Row;
+    const id = document.id as string;
+    const edit = (actor: Actor, title: string, baseDocumentUpdatedAt = document.updatedAt) =>
+      call(patchDoc, "PATCH", "/api/documents", as(actor, {
+        body: { id, action: "save", title, baseDocumentUpdatedAt },
+      }));
 
-    expect((await edit(A.junior, 1, "hax")).status).toBe(403); // not a collaborator
+    expect((await edit(A.junior, "hax")).status).toBe(403); // not a collaborator
     expect((await call(addCollab, "POST", "/api/documents/collaborators", as(A.senior, { body: { documentId: id, staffId: A.junior.id } }))).status).toBe(403); // manage:document_collaborators is admin
     expect((await call(addCollab, "POST", "/api/documents/collaborators", as(A.admin, { body: { documentId: "doc_ghost", staffId: A.junior.id } }))).status).toBe(404);
     expect((await call(addCollab, "POST", "/api/documents/collaborators", as(A.admin, { body: { documentId: id, staffId: "staff_ghost" } }))).status).toBe(404);
-    const viewer = await call(addCollab, "POST", "/api/documents/collaborators", as(A.admin, { body: { documentId: id, staffId: A.junior.id, role: "viewer" } }));
-    expect(viewer.status, describeResult(viewer)).toBe(201);
-    expect((await edit(A.junior, 1, "still no")).status).toBe(403); // a viewer is not an editor
+    const added = await call(addCollab, "POST", "/api/documents/collaborators", as(A.admin, { body: { documentId: id, staffId: A.junior.id } }));
+    expect(added.status, describeResult(added)).toBe(200);
+    expect(Object.keys(added.body)).toEqual(["document"]);
+    expect((added.body.document as Row).collaborators).toEqual(expect.arrayContaining([
+      expect.objectContaining({ staffId: A.junior.id, role: "editor", addedBy: A.admin.id }),
+    ]));
 
-    expect((await call(setRole, "PATCH", "/api/documents/collaborators", as(A.admin, { body: { documentId: id, staffId: A.junior.id, role: "editor" } }))).status).toBe(200);
-    const ok = await edit(A.junior, 1, "Edited by collaborator");
-    expect(ok.status, describeResult(ok)).toBe(200);
-    expect(asRow(ok)).toMatchObject({ title: "Edited by collaborator", version: 2 });
-    expect((await edit(A.junior, 1, "stale")).status).toBe(409); // optimistic concurrency
+    const saved = await edit(A.junior, "Edited by collaborator");
+    expect(saved.status, describeResult(saved)).toBe(200);
+    const savedDocument = saved.body.document as Row;
+    expect(savedDocument.title).toBe("Original"); // staged edits are not published to the working document
+    expect(savedDocument.collaboratorDrafts).toEqual(expect.arrayContaining([
+      expect.objectContaining({ staffId: A.junior.id, payload: { title: "Edited by collaborator" }, conflicted: false }),
+    ]));
+    expect((await edit(A.junior, "stale", "2020-01-01T00:00:00.000Z")).status).toBe(409);
 
+    const accepted = await call(resolve, "PATCH", "/api/documents/collaborators", as(A.senior, {
+      body: { action: "accept", documentId: id, staffId: A.junior.id },
+    }));
+    expect(accepted.status, describeResult(accepted)).toBe(200);
+    expect((accepted.body.document as Row)).toMatchObject({ title: "Edited by collaborator", collaboratorDrafts: [] });
+    expect((await edit(A.junior, "stale after acceptance")).status).toBe(409);
+
+    const published = await call(patchDoc, "PATCH", "/api/documents", as(A.admin, { body: { id, action: "publish" } }));
+    expect(published.status, describeResult(published)).toBe(200);
+    expect(Object.keys(published.body)).toEqual(["document"]);
     const revs = await call(revisions, "GET", `/api/documents/revisions?documentId=${id}`, as(A.senior));
-    expect(items(revs).map((r) => r.version)).toEqual([2, 1]);
-    expect((await call(revisions, "GET", `/api/documents/revisions?documentId=${id}`, as(A.junior))).status).toBe(403); // view:document_revisions is senior+
+    expect((revs.body.revisions as Row[]).map((r) => r.kind)).toEqual(["published"]);
+    expect((await call(revisions, "GET", `/api/documents/revisions?documentId=${id}`, as(A.junior))).status).toBe(403);
 
-    expect((await call(removeCollab, "DELETE", `/api/documents/collaborators?documentId=${id}&staffId=${A.junior.id}`, as(A.admin))).status).toBe(200);
-    expect((await edit(A.junior, 2, "after removal")).status).toBe(403);
-    expect((await call(setRole, "PATCH", "/api/documents/collaborators", as(A.admin, { body: { documentId: id, staffId: A.junior.id, role: "editor" } }))).status).toBe(404);
+    expect((await call(removeCollab, "DELETE", "/api/documents/collaborators", as(A.admin, { body: { documentId: id, staffId: A.junior.id } }))).status).toBe(200);
+    expect((await edit(A.junior, "after removal")).status).toBe(403);
+    expect((await call(resolve, "PATCH", "/api/documents/collaborators", as(A.admin, {
+      body: { action: "accept", documentId: id, staffId: A.junior.id },
+    }))).status).toBe(404);
+    expect((await call(removeCollab, "DELETE", `/api/documents/collaborators?documentId=${id}&staffId=${A.junior.id}`, as(A.admin))).status).toBe(400);
   });
 });
 
@@ -461,9 +486,9 @@ describe.runIf(db.ready)("search", () => {
   it("respects document visibility, treats the query literally, and validates its input", async () => {
     const { POST: createDoc, PATCH: patchDoc } = await import("@/app/api/documents/route");
     const { GET: search } = await import("@/app/api/search/route");
-    const pub = await call(createDoc, "POST", "/api/documents", as(A.senior, { body: { slug: "res-search-public", title: "Zebra handbook", summary: "stripes" } }));
-    await call(patchDoc, "PATCH", "/api/documents", as(A.admin, { body: { id: asRow(pub).id, status: "published" } }));
-    await call(createDoc, "POST", "/api/documents", as(A.senior, { body: { slug: "res-search-draft", title: "Zebra secret draft" } }));
+    const pub = await call(createDoc, "POST", "/api/documents", as(A.senior, { body: { type: "handbook", slug: "res-search-public", title: "Zebra handbook", description: "stripes" } }));
+    await call(patchDoc, "PATCH", "/api/documents", as(A.admin, { body: { id: (asRow(pub).document as Row).id, action: "publish" } }));
+    await call(createDoc, "POST", "/api/documents", as(A.senior, { body: { type: "handbook", slug: "res-search-draft", title: "Zebra secret draft" } }));
 
     const titles = (r: CallResult) => items(r).filter((i) => i.type === "documents").map((i) => i.title);
     const junior = await call(search, "GET", "/api/search?q=zebra&types=documents", as(A.junior));
@@ -688,18 +713,20 @@ describe.runIf(db.ready)("document order", () => {
     const { GET: list, POST: create } = await import("@/app/api/documents/route");
     const { PATCH: reorder } = await import("@/app/api/documents/order/route");
     for (const slug of ["res-order-a", "res-order-b", "res-order-c"]) {
-      expect((await call(create, "POST", "/api/documents", as(A.senior, { body: { slug, title: slug } }))).status).toBe(201);
+      expect((await call(create, "POST", "/api/documents", as(A.senior, { body: { type: "handbook", slug, title: slug } }))).status).toBe(201);
     }
-    const current = ids(await call(list, "GET", "/api/documents", as(A.admin))) as string[];
+    const listHandbooks = async () => (await call(list, "GET", "/api/documents?type=handbook&scope=manage", as(A.admin))).body.documents as Row[];
+    const current = (await listHandbooks()).map((doc) => doc.id as string);
     expect(current.length).toBeGreaterThanOrEqual(3);
     const reversed = [...current].reverse();
 
-    expect((await call(reorder, "PATCH", "/api/documents/order", as(A.senior, { body: { order: reversed } }))).status).toBe(403); // manage:document_order is admin
-    expect((await call(reorder, "PATCH", "/api/documents/order", as(A.admin, { body: { order: "nope" } }))).status).toBe(400);
-    expect((await call(reorder, "PATCH", "/api/documents/order", as(A.admin, { body: { order: Array.from({ length: 501 }, (_, i) => `doc_${i}`) } }))).status).toBe(400);
-    const ok = await call(reorder, "PATCH", "/api/documents/order", as(A.admin, { body: { order: reversed } }));
+    expect((await call(reorder, "PATCH", "/api/documents/order", as(A.senior, { body: { type: "handbook", order: reversed } }))).status).toBe(403); // manage:document_order is admin
+    expect((await call(reorder, "PATCH", "/api/documents/order", as(A.admin, { body: { type: "handbook", order: "nope" } }))).status).toBe(400);
+    expect((await call(reorder, "PATCH", "/api/documents/order", as(A.admin, { body: { type: "handbook", order: Array.from({ length: 501 }, (_, i) => `doc_${i}`) } }))).status).toBe(400);
+    const ok = await call(reorder, "PATCH", "/api/documents/order", as(A.admin, { body: { type: "handbook", order: reversed } }));
     expect(ok.status, describeResult(ok)).toBe(200);
-    expect(ids(await call(list, "GET", "/api/documents", as(A.admin)))).toEqual(reversed);
+    expect(Object.keys(ok.body)).toEqual(["documents"]);
+    expect(((await listHandbooks()).map((doc) => doc.id))).toEqual(reversed);
   });
 });
 

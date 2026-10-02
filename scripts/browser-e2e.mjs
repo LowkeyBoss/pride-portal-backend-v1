@@ -2,7 +2,7 @@
 /**
  * REAL-BROWSER verification (Chrome via Playwright) of the cross-site flow the
  * production frontend depends on: CORS + preflight, credentialed cookies
- * (SameSite=None; Secure), the double-submit CSRF header, page-reload recovery,
+ * (SameSite=None; Secure), the cross-origin CSRF transport, page-reload recovery,
  * "remember me", and what a hostile origin can and cannot do.
  *
  * Why this exists: Node's fetch (scripts/live-verify.mjs) does not enforce CORS,
@@ -73,13 +73,14 @@ function servePage(port) {
 /* ------------------------------ browser helpers -------------------------- */
 
 /** fetch() executed INSIDE the page, so the browser enforces CORS exactly as it would for the real frontend. */
-function apiFetch(page, method, path, { json, csrf, headers } = {}) {
+function apiFetch(page, method, path, { json, csrf, headers, requestedWith = true } = {}) {
   return page.evaluate(
-    async ({ API, method, path, json, csrf, headers }) => {
+    async ({ API, method, path, json, csrf, headers, requestedWith }) => {
       try {
         const h = { ...(headers || {}) };
         if (json !== undefined) h["Content-Type"] = "application/json";
         if (csrf) h["X-CSRF-Token"] = csrf;
+        if (requestedWith) h["X-Requested-With"] = "XMLHttpRequest";
         const res = await fetch(API + path, {
           method,
           credentials: "include",
@@ -98,7 +99,7 @@ function apiFetch(page, method, path, { json, csrf, headers } = {}) {
         return { ok: false, error: String(err) };
       }
     },
-    { API, method, path, json, csrf, headers },
+    { API, method, path, json, csrf, headers, requestedWith },
   );
 }
 
@@ -148,7 +149,7 @@ try {
 
   const wrong = await apiFetch(page, "POST", "/api/auth/login", { json: { username: USERNAME, password: "definitely-wrong-password" } });
   check("K2", "login preflight succeeds and the 401 body is readable by the page (not an opaque CORS failure)",
-    wrong.ok && wrong.status === 401 && wrong.body?.code === "unauthorized", JSON.stringify(wrong));
+    wrong.ok && wrong.status === 401 && ["invalid_credentials", "unauthorized"].includes(wrong.body?.code), JSON.stringify(wrong));
 
   const nope = await apiFetch(page, "GET", "/api/definitely-not-a-route");
   check("K3", "an unknown API route is a readable JSON 404 (it used to surface as a CORS error)",
@@ -179,10 +180,13 @@ try {
   check("L4", "a temporary password gates the portal (403 password_change_required), readable by the page",
     gated.ok && gated.status === 403 && gated.body?.code === "password_change_required", JSON.stringify(gated));
 
-  const noCsrf = await apiFetch(page, "POST", "/api/auth/password", { json: { currentPassword: PASSWORD, newPassword: NEW_PASSWORD } });
-  check("L5", "password change without the X-CSRF-Token header is refused (403)", noCsrf.ok && noCsrf.status === 403, JSON.stringify(noCsrf));
+  const noCsrf = await apiFetch(page, "POST", "/api/auth/password", {
+    json: { current: PASSWORD, next: NEW_PASSWORD },
+    requestedWith: false,
+  });
+  check("L5", "password change without CSRF token or X-Requested-With is refused (403)", noCsrf.ok && noCsrf.status === 403, JSON.stringify(noCsrf));
   const changed = await apiFetch(page, "POST", "/api/auth/password", {
-    json: { currentPassword: PASSWORD, newPassword: NEW_PASSWORD },
+    json: { current: PASSWORD, next: NEW_PASSWORD },
     csrf: first.body.csrfToken,
   });
   check("L6", "password change with the CSRF token succeeds", changed.ok && changed.status === 200, JSON.stringify(changed));
@@ -202,11 +206,12 @@ try {
     me.ok && me.body?.authenticated === true && me.body?.user?.username === USERNAME.toLowerCase() && me.body?.csrfToken === jsCsrf, JSON.stringify(me).slice(0, 200));
 
   const bad = await apiFetch(page, "PUT", "/api/settings", { json: { language: "fr" }, csrf: "not-the-token" });
-  check("M4", "mutation with a wrong CSRF token is refused (403)", bad.ok && bad.status === 403, JSON.stringify(bad));
-  const none = await apiFetch(page, "PUT", "/api/settings", { json: { language: "fr" } });
-  check("M5", "mutation without a CSRF token is refused (403)", none.ok && none.status === 403, JSON.stringify(none));
+  check("M4", "a supplied but incorrect CSRF token is refused (403)", bad.ok && bad.status === 403, JSON.stringify(bad));
+  const headerOnly = await apiFetch(page, "PUT", "/api/settings", { json: { language: "fr" } });
+  check("M5", "the frontend's allowlisted X-Requested-With transport works when its cross-site CSRF cookie is unreadable",
+    headerOnly.ok && headerOnly.status === 200 && headerOnly.body?.ok === true, JSON.stringify(headerOnly));
   const good = await apiFetch(page, "PUT", "/api/settings", { json: { language: "fr" }, csrf: jsCsrf });
-  check("M6", "mutation with the CSRF token succeeds", good.ok && good.status === 200, JSON.stringify(good));
+  check("M6", "a matching double-submit CSRF token also succeeds", good.ok && good.status === 200, JSON.stringify(good));
   const reread = await apiFetch(page, "GET", "/api/settings");
   check("M7", "the change persisted (re-read)", reread.ok && reread.body?.language === "fr", JSON.stringify(reread).slice(0, 160));
 

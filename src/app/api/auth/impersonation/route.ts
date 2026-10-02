@@ -1,7 +1,7 @@
 import { updateById } from "@/db";
 import { ApiError, enumValue, json, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
-import { assertMutationAllowed, publicStaff, requireActor, requirePermission } from "@/lib/auth";
+import { assertMutationAllowed, requireActor, requirePermission } from "@/lib/auth";
 import { canActOn, isRank } from "@/lib/permissions";
 import { audit, getStaffOrThrow } from "@/lib/services";
 
@@ -51,14 +51,14 @@ export const POST = route(async (req: Request) => {
     metadata: { mode },
   });
 
-  return json(req, { ok: true, mode, user: publicStaff(target) });
+  return json(req, { ok: true, impersonating: { id: target.id }, impersonationMode: mode });
 });
 
 export const DELETE = route(async (req: Request) => {
   const actor = await requireActor(req);
   // Ending impersonation is always allowed, even in read-only mode.
   assertMutationAllowed(req, null);
-  if (!actor.impersonating) throw new ApiError("conflict", "Not currently impersonating.");
+  if (!actor.impersonating && !actor.invalidImpersonation) throw new ApiError("conflict", "Not currently impersonating.");
 
   await updateById("staffSessions", actor.sessionId, {
     impersonatingId: null,

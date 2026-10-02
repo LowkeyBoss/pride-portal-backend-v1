@@ -1,8 +1,9 @@
+import { createHash } from "node:crypto";
 import { json } from "@/lib/http";
 import { route } from "@/lib/route";
-import { loadOverrides, requireActor, requirePermission } from "@/lib/auth";
-import { computeEffectivePermissions, isRank } from "@/lib/permissions";
-import { getStaffOrThrow } from "@/lib/services";
+import { ACCESS_TOKEN_TTL_MS, IDLE_TIMEOUT_MS, requireActor } from "@/lib/auth";
+import { frontendPermissionCatalog } from "@/lib/permissions";
+import { readPermissionRevision } from "@/lib/permission-revision";
 
 export { OPTIONS } from "@/lib/route";
 export const runtime = "nodejs";
@@ -10,24 +11,45 @@ export const dynamic = "force-dynamic";
 
 export const GET = route(async (req: Request) => {
   const actor = await requireActor(req);
-  const staffId = new URL(req.url).searchParams.get("staffId");
-  if (!staffId || staffId === actor.account.id) {
-    return json(req, {
-      staffId: actor.account.id,
-      rank: actor.rank,
-      permissions: [...actor.permissions].sort(),
-      impersonating: actor.impersonating,
-      impersonationMode: actor.impersonationMode,
-    });
-  }
-  requirePermission(actor, "view:permissions");
-  const target = await getStaffOrThrow(staffId);
-  const rank = isRank(target.rank) ? target.rank : "junior_mod";
-  const overrides = await loadOverrides(rank, target.id);
+  const now = Date.now();
+  const absolute = new Date(actor.session.absoluteExpiresAt).getTime();
+  const tokenExpiresAt = new Date(
+    Math.min(actor.tokenExpiresAt?.getTime() ?? now + ACCESS_TOKEN_TTL_MS, absolute),
+  ).toISOString();
+  const sessionExpiresAt = new Date(
+    Math.min(new Date(actor.session.lastSeenAt).getTime() + IDLE_TIMEOUT_MS, absolute),
+  ).toISOString();
+  const permissions = [...actor.permissions].sort();
+  const dataRevision = await readPermissionRevision();
+  const revision = createHash("sha256")
+    .update([
+      dataRevision,
+      actor.account.id,
+      actor.rank,
+      actor.account.status,
+      actor.realAccount.tokenVersion,
+      actor.invalidImpersonation ? "invalid" : "valid",
+      ...permissions,
+    ].join("\0"))
+    .digest("hex");
+  const impersonating = actor.impersonating || actor.invalidImpersonation;
+  const impersonationId = impersonating ? actor.session.impersonatingId : null;
+
   return json(req, {
-    staffId: target.id,
-    rank,
-    permissions: [...computeEffectivePermissions(rank, overrides)].sort(),
-    overrides,
+    user: {
+      id: actor.account.id,
+      rank: actor.rank,
+      accountStatus: actor.account.status,
+      tokenVersion: actor.realAccount.tokenVersion,
+      tokenExpiresAt,
+      sessionExpiresAt,
+    },
+    impersonating: impersonating && impersonationId ? { id: impersonationId } : null,
+    impersonationMode: impersonating ? actor.impersonationMode : null,
+    impersonationId,
+    invalidImpersonation: actor.invalidImpersonation,
+    permissions,
+    revision,
+    catalog: frontendPermissionCatalog(),
   });
 });

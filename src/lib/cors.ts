@@ -17,7 +17,7 @@ import { corsInvalidEntryCount, corsOrigins, corsPublicOpen } from "@/lib/env";
 
 export const CORS_METHODS = "GET,POST,PATCH,PUT,DELETE,OPTIONS";
 /** Baseline request headers. Preflights may negotiate benign extras on top. */
-export const CORS_HEADERS = "Content-Type, X-CSRF-Token, X-Requested-With, Authorization";
+export const CORS_HEADERS = "Content-Type, Accept, X-Requested-With, X-CSRF-Token, If-Match, Authorization";
 /** Response headers cross-origin JavaScript is allowed to read. */
 export const CORS_EXPOSE_HEADERS = "X-Request-Id, Retry-After";
 export const CORS_MAX_AGE = "600";

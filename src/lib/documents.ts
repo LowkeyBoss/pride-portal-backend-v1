@@ -9,11 +9,12 @@ export async function canEditDocument(actor: Actor, doc: PortalDocument): Promis
     staffId: actor.account.id,
     role: "editor",
   });
-  return Boolean(collab);
+  return Boolean(collab && collab.status !== "pending" && collab.status !== "dismissed");
 }
 
 export async function canViewDocument(actor: Actor, doc: PortalDocument): Promise<boolean> {
   if (doc.archivedAt) return false;
+  if (doc.hidden && !actor.permissions.has("manage:documents")) return canEditDocument(actor, doc);
   if (doc.status === "published") return actor.permissions.has("view:documents");
   if (actor.permissions.has("view:documents_drafts")) return true;
   return canEditDocument(actor, doc);

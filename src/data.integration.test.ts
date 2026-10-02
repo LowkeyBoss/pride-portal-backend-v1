@@ -250,27 +250,28 @@ describe.runIf(db.ready)("referential integrity", () => {
     const bogus = await call(toggle, "POST", "/api/documents/bookmarks", authed(A.junior.session, { body: { documentId: "doc_ghost" } }));
     expect(bogus.status).toBe(404);
 
-    const doc = await call(createDoc, "POST", "/api/documents", authed(A.senior.session, { body: { slug: "bmk-handbook", title: "Handbook" } }));
+    const doc = await call(createDoc, "POST", "/api/documents", authed(A.senior.session, { body: { type: "handbook", slug: "bmk-handbook", title: "Handbook" } }));
     expect(doc.status, describeResult(doc)).toBe(201);
-    const documentId = doc.body.id as string;
+    const documentId = (doc.body.document as Row).id as string;
     // A draft is invisible to a junior: indistinguishable from "does not exist".
     const draft = await call(toggle, "POST", "/api/documents/bookmarks", authed(A.junior.session, { body: { documentId } }));
     expect(draft.status).toBe(404);
 
-    const published = await call(patchDoc, "PATCH", "/api/documents", authed(A.admin.session, { body: { id: documentId, status: "published" } }));
+    const published = await call(patchDoc, "PATCH", "/api/documents", authed(A.admin.session, { body: { id: documentId, action: "publish" } }));
     expect(published.status, describeResult(published)).toBe(200);
+    expect(Object.keys(published.body)).toEqual(["document"]);
 
     const on = await call(toggle, "POST", "/api/documents/bookmarks", authed(A.junior.session, { body: { documentId } }));
     expect(on.status, describeResult(on)).toBe(200);
-    expect(on.body).toEqual({ documentId, bookmarked: true });
+    expect(on.body).toEqual({ bookmarks: [documentId] });
     const listed = await call(listMarks, "GET", "/api/documents/bookmarks", authed(A.junior.session));
-    expect((listed.body.items as Row[]).map((b) => b.documentId)).toEqual([documentId]);
+    expect(listed.body).toEqual({ bookmarks: [documentId] });
     // Bookmarks are per user.
     const otherList = await call(listMarks, "GET", "/api/documents/bookmarks", authed(A.mod.session));
-    expect(otherList.body.items).toEqual([]);
+    expect(otherList.body).toEqual({ bookmarks: [] });
 
     const off = await call(toggle, "POST", "/api/documents/bookmarks", authed(A.junior.session, { body: { documentId } }));
-    expect(off.body).toEqual({ documentId, bookmarked: false });
+    expect(off.body).toEqual({ bookmarks: [] });
   });
 
   it("a team lead must be a real staff member and can be cleared; duplicate slugs are 409", async () => {
@@ -416,7 +417,7 @@ describe.runIf(db.ready)("error contract: the real status, the standard body, CO
       "conflict",
     );
 
-    const doc = { slug: "err409-doc", title: "Doc" };
+    const doc = { type: "handbook", slug: "err409-doc", title: "Doc" };
     expect((await call(createDoc, "POST", "/api/documents", authed(A.senior.session, { body: doc }))).status).toBe(201);
     expectContract(await call(createDoc, "POST", "/api/documents", authed(A.senior.session, { origin: FRONTEND, body: doc })), 409, "conflict");
 

@@ -34,9 +34,11 @@ describe("computeEffectivePermissions", () => {
     expect(perms.size).toBe(PERMISSION_CATALOG.length);
   });
 
-  it("starts from the rank baseline", () => {
-    const perms = computeEffectivePermissions("junior_mod", []);
-    expect([...perms].sort()).toEqual([...BASELINE_PERMISSIONS.junior_mod].sort());
+  it("starts from the exported rank baseline, including every frontend alias", () => {
+    for (const rank of ["junior_mod", "moderator", "senior_mod", "admin", "owner"] as const) {
+      const perms = computeEffectivePermissions(rank, []);
+      expect([...perms].sort(), rank).toEqual([...BASELINE_PERMISSIONS[rank]].sort());
+    }
   });
 
   it("deny wins over baseline and user allows", () => {
