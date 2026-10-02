@@ -523,8 +523,9 @@ export function publicStaff(
     standingScore: Number.isFinite(raw.standingScore) ? raw.standingScore! : null,
     standingHistory,
     statistics,
+    // Derived live by staffProfiles() from persisted progress rows; the
+    // fallback for callers that bypass it is a neutral 0-100 number.
     trainingProgress: typeof raw.trainingProgress === "number" && Number.isFinite(raw.trainingProgress) ? raw.trainingProgress : 0,
-    trainingProgressDataUnavailable: !(typeof raw.trainingProgress === "number" && Number.isFinite(raw.trainingProgress)),
     account: {
       status: accountStatus,
       statusReason: opts.includePrivate ? raw.statusReason ?? null : null,
@@ -572,19 +573,7 @@ function normalizeStanding(value: string): "outstanding" | "good" | "satisfactor
 
 function normalizeStatistics(
   value: unknown,
-): import("@/db/collections").StaffStatistics & { dataUnavailable: string[] } {
-  const defaults = {
-    reportsHandled: 0,
-    ticketsHandled: 0,
-    moderations: 0,
-    messages30d: 0,
-    voiceHours30d: 0,
-    activityScore: 0,
-    activityTrend: Array<number>(8).fill(0),
-    actionMix: { warnings: 0, mutes: 0, kicks: 0, bans: 0 },
-    avgResponseMinutes: 0,
-    hourly: Array<number>(24).fill(0),
-  };
+): import("@/db/collections").StaffStatistics {
   const input = typeof value === "object" && value !== null && !Array.isArray(value)
     ? value as Record<string, unknown>
     : {};
@@ -595,15 +584,6 @@ function normalizeStatistics(
   const mix = typeof input.actionMix === "object" && input.actionMix !== null && !Array.isArray(input.actionMix)
     ? input.actionMix as Record<string, unknown>
     : {};
-  const dataUnavailable = [
-    ...(["reportsHandled", "ticketsHandled", "moderations", "messages30d", "voiceHours30d", "activityScore", "avgResponseMinutes"] as const)
-      .filter((key) => typeof input[key] !== "number" || !Number.isFinite(input[key])),
-    ...(!Array.isArray(input.activityTrend) ? ["activityTrend"] : []),
-    ...(!Array.isArray(input.hourly) ? ["hourly"] : []),
-    ...(["warnings", "mutes", "kicks", "bans"] as const).filter(
-      (key) => typeof mix[key] !== "number" || !Number.isFinite(mix[key]),
-    ).map((key) => `actionMix.${key}`),
-  ];
   return {
     reportsHandled: finite(input.reportsHandled),
     ticketsHandled: finite(input.ticketsHandled),
@@ -620,7 +600,6 @@ function normalizeStatistics(
     },
     avgResponseMinutes: finite(input.avgResponseMinutes),
     hourly: numbers(input.hourly, 24),
-    dataUnavailable,
   };
 }
 

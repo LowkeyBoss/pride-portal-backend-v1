@@ -5,8 +5,9 @@ import {
   type CalendarEventDoc,
   type StaffAccountDoc,
   type StaffActivityDoc,
-  type TrainingAssignmentDoc,
   type TrainingModuleDoc,
+  type TrainingProgressDoc,
+  type TrainingTrackDoc,
 } from "@/db";
 import { json } from "@/lib/http";
 import { route } from "@/lib/route";
@@ -34,7 +35,7 @@ async function panel<T>(name: string, fn: () => Promise<T>) {
   }
 }
 
-function upcomingBirthdays(rows: { birthday: string | null }[]) {
+function upcomingBirthdays<T extends { birthday: string | null; id: string }>(rows: T[]) {
   const today = new Date();
   const mmdd = (d: Date) => `${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
   const start = mmdd(today);
@@ -64,9 +65,7 @@ export const GET = route(async (req: Request) => {
           active: rows.filter((r) => r.status === "active").length,
           byRank,
           byStanding,
-          upcomingBirthdays: upcomingBirthdays(rows)
-            .slice(0, 10)
-            .map((r) => publicStaff(r as (typeof rows)[number])),
+          upcomingBirthdays: upcomingBirthdays(rows).slice(0, 10).map((r) => publicStaff(r)),
         };
       }),
       panel("evaluations", async () => {
@@ -79,26 +78,34 @@ export const GET = route(async (req: Request) => {
                 _id: null,
                 total: { $sum: 1 },
                 completed: { $sum: { $cond: [{ $eq: ["$status", "completed"] }, 1, 0] } },
-                draft: { $sum: { $cond: [{ $eq: ["$status", "draft"] }, 1, 0] } },
+                scheduled: { $sum: { $cond: [{ $eq: ["$status", "scheduled"] }, 1, 0] } },
               },
             },
           ])
-          .toArray()) as { total: number; completed: number; draft: number }[];
-        return rows[0] ?? { total: 0, completed: 0, draft: 0 };
+          .toArray()) as { total: number; completed: number; scheduled: number }[];
+        return rows[0] ?? { total: 0, completed: 0, scheduled: 0 };
       }),
       panel("training", async () => {
-        const [assignments, modules] = await Promise.all([
-          findMany<TrainingAssignmentDoc>("trainingAssignments", {}),
-          findMany<TrainingModuleDoc>("trainingModules", {}),
+        const [progressRows, tracks, modules] = await Promise.all([
+          findMany<TrainingProgressDoc>("trainingProgress", {}),
+          findMany<TrainingTrackDoc>("trainingTracks", { archivedAt: null }),
+          findMany<TrainingModuleDoc>("trainingModules", { archivedAt: null }),
         ]);
-        const requiredById = new Map(modules.filter((m) => m.required).map((m) => [m.id, true]));
-        const required = assignments.filter((a) => requiredById.has(a.moduleId));
-        const completed = required.filter((r) => r.status === "completed").length;
+        const publishedTrackIds = new Set(
+          tracks.filter((t) => t.status === "published").map((t) => t.id),
+        );
+        const requiredIds = new Set(
+          modules
+            .filter((m) => m.status === "published" && m.trackId && publishedTrackIds.has(m.trackId))
+            .map((m) => m.id),
+        );
+        const required = progressRows.filter((row) => requiredIds.has(row.moduleId));
+        const completed = required.filter((row) => row.status === "completed").length;
         return {
-          assignments: assignments.length,
-          requiredAssigned: required.length,
+          progressRecords: progressRows.length,
+          required: required.length,
           requiredCompleted: completed,
-          percent: required.length ? Math.round((completed / required.length) * 100) : 0,
+          percent: required.length ? Math.round((completed / required.length) * 100) : 100,
         };
       }),
       panel("calendar", async () =>

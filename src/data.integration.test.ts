@@ -192,15 +192,32 @@ describe.runIf(db.ready)("notifications", () => {
 
     await ok(call(commend, "POST", "/api/commendations", authed(A.senior.session, { body: { staffId: S.id, message: "Great shift" } })));
     await ok(call(warn, "POST", "/api/records", authed(A.senior.session, { body: { staffId: S.id, level: "verbal", title: "Late" } })));
-    // A DRAFT evaluation is private work in progress: no notification yet.
-    await ok(call(evaluate, "POST", "/api/evaluations", authed(A.senior.session, { body: { staffId: S.id, status: "draft" } })));
-    expect((await notificationsOf(S)).items.map((n) => n.kind)).not.toContain("evaluation");
-    await ok(call(evaluate, "POST", "/api/evaluations", authed(A.senior.session, { body: { staffId: S.id, status: "completed" } })));
+    // Assigning an evaluation notifies the subject at once; completing it notifies again.
+    const evaluation = await call(evaluate, "POST", "/api/evaluations", authed(A.senior.session, {
+      body: { action: "assign", staffId: S.id, evaluatorId: A.senior.id, period: "Q1 2027" },
+    }));
+    expect(evaluation.status, describeResult(evaluation)).toBe(201);
+    expect(((await notificationsOf(S)).items.map((n) => n.kind)).filter((k) => k === "evaluation")).toHaveLength(1);
+    await ok(call(evaluate, "POST", "/api/evaluations", authed(A.senior.session, {
+      body: {
+        action: "complete", evaluationId: (evaluation.body.evaluation as { id: string }).id,
+        scores: { moderation: 7, communication: 8, teamwork: 8, activity: 7, judgment: 8 },
+        strengths: ["reliable"], improvements: [], feedback: "Solid quarter",
+      },
+    })));
 
-    const mod = await call(createModule, "POST", "/api/training/catalog", authed(A.admin.session, { body: { slug: "nprod-intro", title: "Intro" } }));
+    const track = await call(createModule, "POST", "/api/training/catalog", authed(A.admin.session, {
+      body: { entity: "track", title: "Onboarding", requirement: { kind: "everyone" } },
+    }));
+    expect(track.status, describeResult(track)).toBe(201);
+    const trackId = (track.body.track as { id: string }).id;
+    const mod = await call(createModule, "POST", "/api/training/catalog", authed(A.admin.session, {
+      body: { entity: "module", trackId, title: "Intro", durationMinutes: 20 },
+    }));
     expect(mod.status, describeResult(mod)).toBe(201);
+    const moduleId = (mod.body.module as { id: string }).id;
     await ok(call(assign, "POST", "/api/training/assignments", authed(A.senior.session, {
-      body: { staffId: S.id, moduleId: mod.body.id, dueAt: "2030-01-15T00:00:00Z" },
+      body: { action: "assign", staffId: S.id, trackId, moduleIds: [moduleId], dueDate: "2030-01-15T00:00:00Z" },
     })));
 
     await ok(call(administer, "PATCH", "/api/staff/administration", authed(A.admin.session, {

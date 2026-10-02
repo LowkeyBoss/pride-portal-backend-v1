@@ -1,88 +1,142 @@
 import {
   findMany,
+  findOne,
+  insertDoc,
   updateOneGet,
-  type TrainingAssignmentDoc,
   type TrainingModuleDoc,
+  type TrainingProgressDoc,
 } from "@/db";
-import { ApiError, enumValue, json, readJson, str } from "@/lib/http";
+import type { Filter } from "mongodb";
+import { ApiError, intValue, json, newId, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, requireActor, requirePermission } from "@/lib/auth";
 import { audit, recordActivity } from "@/lib/services";
+import { progressDto } from "@/lib/training-dto";
 
 export { OPTIONS } from "@/lib/route";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-/** Training overview for a staff member, including progress. */
+/**
+ * `GET /training` → `{progress: [TrainingProgressRecord]}` (frontendcontract
+ * §5). Only rows that were actually created by an assignment, start, or
+ * completion exist — progress is never manufactured.
+ */
 export const GET = route(async (req: Request) => {
   const actor = await requireActor(req);
   requirePermission(actor, "view:training");
   const requested = new URL(req.url).searchParams.get("staffId") ?? actor.account.id;
   if (requested !== actor.account.id) requirePermission(actor, "view:training_all");
 
-  const assignments = await findMany<TrainingAssignmentDoc>("trainingAssignments", {
-    staffId: requested,
+  const filter: Filter<TrainingProgressDoc> = { staffId: requested };
+  const rows = await findMany<TrainingProgressDoc>("trainingProgress", filter, {
+    sort: { updatedAt: -1 },
   });
-  const moduleIds = [...new Set(assignments.map((a) => a.moduleId))];
-  const modules = moduleIds.length
-    ? await findMany<TrainingModuleDoc>("trainingModules", {
-        _id: { $in: moduleIds },
-        archivedAt: null,
-      })
-    : [];
-  const moduleById = new Map(modules.map((m) => [m.id, m]));
-  const rows = assignments
-    .filter((a) => moduleById.has(a.moduleId))
-    .map((a) => ({ ...a, module: moduleById.get(a.moduleId)! }));
-
-  const requiredRows = rows.filter((r) => r.module.required);
-  const completedRequired = requiredRows.filter((r) => r.status === "completed").length;
-
-  return json(req, {
-    staffId: requested,
-    items: rows,
-    progress: {
-      requiredAssigned: requiredRows.length,
-      requiredCompleted: completedRequired,
-      percent: requiredRows.length ? Math.round((completedRequired / requiredRows.length) * 100) : 0,
-    },
-    nextCursor: null,
-  });
+  return json(req, { progress: rows.map(progressDto) });
 });
 
-/** Update the current user's (or a managed user's) progress on a module. */
+/**
+ * `POST /training` — the two contract actions, operating on the SESSION user
+ * (the acting staff id is never sent by the frontend):
+ *   {action:"start", moduleId}            → `{progress: TrainingProgressRecord}`
+ *   {action:"complete", moduleId, score}  → `{progress: TrainingProgressRecord}`
+ */
 export const POST = route(async (req: Request) => {
   const actor = await requireActor(req);
   assertMutationAllowed(req, actor);
+  requirePermission(actor, "complete:training");
   const body = await readJson(req);
-  const moduleId = str(body, "moduleId", { required: true })!;
-  const staffId = str(body, "staffId") ?? actor.account.id;
-  const status = enumValue(body, "status", ["assigned", "in_progress", "completed"] as const, true)!;
-
-  if (staffId === actor.account.id) requirePermission(actor, "complete:training");
-  else requirePermission(actor, "manage:training");
-
-  const row = await updateOneGet<TrainingAssignmentDoc>(
-    "trainingAssignments",
-    { staffId, moduleId },
-    {
-      status,
-      completedAt: status === "completed" ? new Date() : null,
-      updatedAt: new Date(),
-      updatedBy: actor.realAccount.id,
-    },
-  );
-  if (!row) throw new ApiError("not_found", "Training assignment not found.");
-
-  if (status === "completed") {
-    await recordActivity({
-      staffId,
-      kind: "training",
-      message: "Completed a training module",
-      href: `/training/${moduleId}`,
-      actorId: actor.realAccount.id,
-    });
+  const action = str(body, "action", { required: true })!;
+  if (action !== "start" && action !== "complete") {
+    throw new ApiError("bad_request", "`action` must be \"start\" or \"complete\".");
   }
-  await audit({ req, actor, action: "training.progress", severity: "low", entityId: row.id, metadata: { status } });
-  return json(req, row);
+  const moduleId = str(body, "moduleId", { required: true })!;
+
+  const moduleDoc = await findOne<TrainingModuleDoc>("trainingModules", {
+    _id: moduleId,
+    archivedAt: null,
+  });
+  if (!moduleDoc || moduleDoc.status !== "published") {
+    throw new ApiError("not_found", "Training module not found.");
+  }
+
+  const staffId = actor.account.id;
+  const existing = await findOne<TrainingProgressDoc>("trainingProgress", { staffId, moduleId });
+  const now = new Date();
+
+  if (action === "start") {
+    if (existing?.status === "completed") {
+      throw new ApiError("conflict", "This module is already completed.");
+    }
+    const row = existing
+      ? await updateOneGet<TrainingProgressDoc>(
+          "trainingProgress",
+          { staffId, moduleId },
+          {
+            status: "in_progress",
+            ...(existing.startedAt ? {} : { startedAt: now }),
+            updatedAt: now,
+          },
+        )
+      : await insertDoc<TrainingProgressDoc>("trainingProgress", {
+          _id: newId("tprg"),
+          staffId,
+          moduleId,
+          status: "in_progress",
+          score: null,
+          startedAt: now,
+          completedAt: null,
+          assignedBy: null,
+          dueDate: null,
+          createdAt: now,
+          updatedAt: now,
+        });
+    if (!row) throw new ApiError("not_found", "Training progress not found.");
+    await audit({ req, actor, action: "training.started", severity: "low", entityId: row.id, metadata: { moduleId } });
+    return json(req, { progress: progressDto(row) });
+  }
+
+  // action === "complete"
+  if (existing?.status === "completed") {
+    throw new ApiError("conflict", "This module is already completed.");
+  }
+  const rawScore = body.score;
+  let score: number | null = null;
+  if (rawScore !== undefined && rawScore !== null) {
+    const parsed = intValue(body, "score");
+    if (parsed === undefined || parsed < 0 || parsed > 100) {
+      throw new ApiError("bad_request", "`score` must be a number between 0 and 100, or null.");
+    }
+    score = parsed;
+  }
+  const row = existing
+    ? await updateOneGet<TrainingProgressDoc>(
+        "trainingProgress",
+        { staffId, moduleId },
+        { status: "completed", completedAt: now, score, updatedAt: now },
+      )
+    : await insertDoc<TrainingProgressDoc>("trainingProgress", {
+        _id: newId("tprg"),
+        staffId,
+        moduleId,
+        status: "completed",
+        score,
+        startedAt: null,
+        completedAt: now,
+        assignedBy: null,
+        dueDate: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+  if (!row) throw new ApiError("not_found", "Training progress not found.");
+
+  await recordActivity({
+    staffId,
+    kind: "training",
+    message: "Completed a training module",
+    href: `/training/${moduleId}`,
+    actorId: actor.realAccount.id,
+  });
+  await audit({ req, actor, action: "training.completed", severity: "low", entityId: row.id, metadata: { moduleId, score } });
+  return json(req, { progress: progressDto(row) });
 });
