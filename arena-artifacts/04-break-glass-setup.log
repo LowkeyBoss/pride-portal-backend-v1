@@ -1,0 +1,4 @@
+[reset-synthetic-password] owner: password reset (sessions revoked)
+[reset-synthetic-password] arena.test.duplicate: password reset (sessions revoked)
+[reset-synthetic-password] arena.test.gatethtvd: password reset (sessions revoked)
+[reset-synthetic-password] 3 synthetic account(s) updated; no other document was touched.

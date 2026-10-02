@@ -1,0 +1,1352 @@
+{
+  "generatedAt": "2026-10-02T14:31:55.621Z",
+  "stage": "pre",
+  "backend": "http://127.0.0.1:3000",
+  "origin": "https://staff-portal-dev-v1.vercel.app",
+  "durationMs": 73138,
+  "counts": {
+    "PASS": 152,
+    "FAIL": 9,
+    "BLOCKED": 0,
+    "INFO": 6
+  },
+  "results": [
+    {
+      "id": "A0",
+      "section": "authentication",
+      "title": "every synthetic account can sign in (cookie + CSRF issued)",
+      "status": "PASS",
+      "detail": "owner,admin,senior,mod,junior",
+      "severity": "critical"
+    },
+    {
+      "id": "O1",
+      "section": "owner-bootstrap",
+      "title": "the seeded Owner has a live session",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "O2",
+      "section": "owner-bootstrap",
+      "title": "the Owner's rank is `owner`",
+      "status": "PASS",
+      "detail": "owner",
+      "severity": "critical"
+    },
+    {
+      "id": "O3",
+      "section": "owner-bootstrap",
+      "title": "the Owner is active",
+      "status": "PASS",
+      "detail": "active",
+      "severity": "critical"
+    },
+    {
+      "id": "O4",
+      "section": "owner-bootstrap",
+      "title": "the Owner's password is not returned by any endpoint",
+      "status": "PASS",
+      "detail": "password absent from the profile response",
+      "severity": "critical"
+    },
+    {
+      "id": "O5",
+      "section": "owner-bootstrap",
+      "title": "exactly one active Owner exists in the roster",
+      "status": "PASS",
+      "detail": "1 active owner(s)",
+      "severity": "critical"
+    },
+    {
+      "id": "O6",
+      "section": "owner-bootstrap",
+      "title": "the Owner holds the full permission set",
+      "status": "PASS",
+      "detail": "183",
+      "severity": "critical"
+    },
+    {
+      "id": "O7",
+      "section": "owner-bootstrap",
+      "title": "Owner-only operations are available (permission manager)",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "A1",
+      "section": "auth-flow",
+      "title": "GET /auth/session identifies the Owner",
+      "status": "PASS",
+      "detail": "rank=owner id=staff_baf59105920d0dbc388385a9",
+      "severity": "critical"
+    },
+    {
+      "id": "A2",
+      "section": "auth-flow",
+      "title": "session payload carries the complete staff member (id/modId/rank/status)",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "A3",
+      "section": "auth-flow",
+      "title": "GET /permissions/effective returns the full contract envelope",
+      "status": "PASS",
+      "detail": "impersonating,impersonationMode,impersonationId",
+      "severity": "critical"
+    },
+    {
+      "id": "A4",
+      "section": "auth-flow",
+      "title": "owner effective permissions are the complete catalog",
+      "status": "PASS",
+      "detail": "183 permissions",
+      "severity": "critical"
+    },
+    {
+      "id": "A5",
+      "section": "auth-flow",
+      "title": "permission catalog groups are populated (manager UI source)",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "A6",
+      "section": "auth-flow",
+      "title": "protected endpoint GET /staff works with the session cookie",
+      "status": "PASS",
+      "detail": "9 staff",
+      "severity": "critical"
+    },
+    {
+      "id": "A7",
+      "section": "auth-flow",
+      "title": "CSRF-protected mutation (POST /changelogs) succeeds",
+      "status": "PASS",
+      "detail": "HTTP 201 {\"entry\":{\"id\":\"chg_1e429cc2cd71aa5344c72b8a\",\"title\":\"Arena Test CSRF marker 2026-10-02\",\"category\":\"changed\",\"descript",
+      "severity": "critical"
+    },
+    {
+      "id": "A8",
+      "section": "auth-flow",
+      "title": "invalid credentials are rejected with 401 invalid_credentials",
+      "status": "PASS",
+      "detail": "HTTP 401 invalid_credentials",
+      "severity": "critical"
+    },
+    {
+      "id": "A9",
+      "section": "auth-flow",
+      "title": "a login without a password is a 400 bad_request, not a 500",
+      "status": "PASS",
+      "detail": "HTTP 400",
+      "severity": "critical"
+    },
+    {
+      "id": "A10",
+      "section": "auth-flow",
+      "title": "session renewal is confirmed with ok:true + new expiry + tokenVersion",
+      "status": "PASS",
+      "detail": "HTTP 200",
+      "severity": "critical"
+    },
+    {
+      "id": "A10b",
+      "section": "auth-flow",
+      "title": "renewal rotated the access token (cookie refreshed)",
+      "status": "INFO",
+      "detail": "yes",
+      "severity": "info"
+    },
+    {
+      "id": "A11",
+      "section": "auth-flow",
+      "title": "token rotation (Owner-only) returns a numeric tokenVersion",
+      "status": "FAIL",
+      "detail": "HTTP 403",
+      "severity": "critical"
+    },
+    {
+      "id": "A12",
+      "section": "auth-flow",
+      "title": "rotating tokenVersion invalidates the previous session credential",
+      "status": "FAIL",
+      "detail": "HTTP 200 authenticated=true",
+      "severity": "critical"
+    },
+    {
+      "id": "A13",
+      "section": "auth-flow",
+      "title": "the re-issued session works against the protected snapshot endpoint",
+      "status": "PASS",
+      "detail": "HTTP 200",
+      "severity": "critical"
+    },
+    {
+      "id": "A14",
+      "section": "auth-flow",
+      "title": "a terminated account cannot sign in",
+      "status": "PASS",
+      "detail": "HTTP 401 ",
+      "severity": "critical"
+    },
+    {
+      "id": "A15",
+      "section": "auth-flow",
+      "title": "an account can be disabled (Owner)",
+      "status": "PASS",
+      "detail": "HTTP 200 {\"ok\":true}",
+      "severity": "critical"
+    },
+    {
+      "id": "A16",
+      "section": "auth-flow",
+      "title": "a disabled account cannot sign in",
+      "status": "PASS",
+      "detail": "HTTP 401",
+      "severity": "critical"
+    },
+    {
+      "id": "A17",
+      "section": "auth-flow",
+      "title": "an existing session of a disabled account is rejected immediately",
+      "status": "PASS",
+      "detail": "HTTP 401",
+      "severity": "critical"
+    },
+    {
+      "id": "A18",
+      "section": "auth-flow",
+      "title": "the disabled account is restored (no leftover state)",
+      "status": "PASS",
+      "detail": "HTTP 200",
+      "severity": "critical"
+    },
+    {
+      "id": "A19",
+      "section": "auth-flow",
+      "title": "the restored account signs in again",
+      "status": "PASS",
+      "detail": "HTTP undefined",
+      "severity": "critical"
+    },
+    {
+      "id": "A20",
+      "section": "auth-flow",
+      "title": "Owner can create a staff account (POST /staff returns staff/modId/tempPassword)",
+      "status": "PASS",
+      "detail": "HTTP 201 {\"staff\":\"staff_c2789ff0ee09e17d4c47c84f\",\"modId\":\"PH-0010\",\"tempPassword\":\"Gate1-98cgx\"}",
+      "severity": "critical"
+    },
+    {
+      "id": "A21",
+      "section": "auth-flow",
+      "title": "the new account's first login reports mustChangePassword=true",
+      "status": "PASS",
+      "detail": "HTTP undefined",
+      "severity": "critical"
+    },
+    {
+      "id": "A22",
+      "section": "auth-flow",
+      "title": "mutations are refused while a password change is required",
+      "status": "PASS",
+      "detail": "HTTP 403 password_change_required",
+      "severity": "critical"
+    },
+    {
+      "id": "A23",
+      "section": "auth-flow",
+      "title": "reads are refused too while the password gate is set",
+      "status": "PASS",
+      "detail": "HTTP 403 password_change_required",
+      "severity": "critical"
+    },
+    {
+      "id": "A24",
+      "section": "auth-flow",
+      "title": "the password change clears the gate",
+      "status": "PASS",
+      "detail": "HTTP 200 {\"ok\":true,\"csrfToken\":\"LDP22JGGYi1j2iMfh8ag8Ph4xAHasds8\",\"tokenVersion\":2,\"tokenExpiresAt\":\"2026-10-02T15:30:59.702Z\",\"",
+      "severity": "critical"
+    },
+    {
+      "id": "A25",
+      "section": "auth-flow",
+      "title": "after the rotation the same account can mutate its own profile",
+      "status": "PASS",
+      "detail": "HTTP 200 {\"staff\":{\"id\":\"staff_c2789ff0ee09e17d4c47c84f\",\"modId\":\"PH-0010\",\"discordId\":\"717909514568960\",\"discordUsername\":\"arena",
+      "severity": "critical"
+    },
+    {
+      "id": "A25b",
+      "section": "auth-flow",
+      "title": "the gate did not silently grant a permission the rank lacks",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "A26",
+      "section": "auth-flow",
+      "title": "logout is confirmed and clears the cookies",
+      "status": "PASS",
+      "detail": "HTTP 200 setCookies=2",
+      "severity": "critical"
+    },
+    {
+      "id": "A27",
+      "section": "auth-flow",
+      "title": "the cleared cookies are expired (Max-Age=0)",
+      "status": "PASS",
+      "detail": "ph_session,ph_csrf",
+      "severity": "critical"
+    },
+    {
+      "id": "A28",
+      "section": "auth-flow",
+      "title": "after logout the session is authenticated:false (server-side revocation)",
+      "status": "PASS",
+      "detail": "HTTP 200 {\"authenticated\":false,\"user\":null}",
+      "severity": "critical"
+    },
+    {
+      "id": "A29",
+      "section": "auth-flow",
+      "title": "a protected endpoint rejects the revoked credential",
+      "status": "PASS",
+      "detail": "HTTP 401",
+      "severity": "critical"
+    },
+    {
+      "id": "A30",
+      "section": "auth-flow",
+      "title": "GET /auth/sessions lists the caller's sessions with current/tokenVersion",
+      "status": "PASS",
+      "detail": "5 sessions",
+      "severity": "critical"
+    },
+    {
+      "id": "A31",
+      "section": "auth-flow",
+      "title": "a specific other session can be revoked",
+      "status": "PASS",
+      "detail": "HTTP 200",
+      "severity": "critical"
+    },
+    {
+      "id": "A32",
+      "section": "auth-flow",
+      "title": "the revoked session disappears from the list",
+      "status": "PASS",
+      "detail": "5 -> 4",
+      "severity": "critical"
+    },
+    {
+      "id": "A33",
+      "section": "auth-flow",
+      "title": "login history records real sign-in events with success flags",
+      "status": "PASS",
+      "detail": "21 rows",
+      "severity": "critical"
+    },
+    {
+      "id": "A34",
+      "section": "auth-flow",
+      "title": "the Bearer credential also authorizes protected reads",
+      "status": "PASS",
+      "detail": "HTTP 200",
+      "severity": "critical"
+    },
+    {
+      "id": "Z-/api/audit",
+      "section": "authorization",
+      "title": "Owner reads the audit log",
+      "status": "PASS",
+      "detail": "HTTP 200 ",
+      "severity": "critical"
+    },
+    {
+      "id": "Z-/api/audit",
+      "section": "authorization",
+      "title": "Admin reads the audit log",
+      "status": "FAIL",
+      "detail": "HTTP 403 forbidden",
+      "severity": "critical"
+    },
+    {
+      "id": "Z-/api/audit",
+      "section": "authorization",
+      "title": "Senior Mod may not read the audit log",
+      "status": "PASS",
+      "detail": "HTTP 403 forbidden",
+      "severity": "critical"
+    },
+    {
+      "id": "Zc-/api/audit",
+      "section": "authorization",
+      "title": "Senior Mod may not read the audit log — denial carries code",
+      "status": "PASS",
+      "detail": "forbidden",
+      "severity": "critical"
+    },
+    {
+      "id": "Z-/api/audit",
+      "section": "authorization",
+      "title": "Junior Mod may not read the audit log",
+      "status": "PASS",
+      "detail": "HTTP 403 forbidden",
+      "severity": "critical"
+    },
+    {
+      "id": "Zc-/api/audit",
+      "section": "authorization",
+      "title": "Junior Mod may not read the audit log — denial carries code",
+      "status": "PASS",
+      "detail": "forbidden",
+      "severity": "critical"
+    },
+    {
+      "id": "Z-/api/permissions",
+      "section": "authorization",
+      "title": "Owner opens the permission manager",
+      "status": "PASS",
+      "detail": "HTTP 200 ",
+      "severity": "critical"
+    },
+    {
+      "id": "Z-/api/permissions",
+      "section": "authorization",
+      "title": "Admin may view permissions",
+      "status": "PASS",
+      "detail": "HTTP 200 ",
+      "severity": "critical"
+    },
+    {
+      "id": "Z-/api/permissions",
+      "section": "authorization",
+      "title": "Admin may NOT change permissions (Owner-only)",
+      "status": "PASS",
+      "detail": "HTTP 403 forbidden",
+      "severity": "critical"
+    },
+    {
+      "id": "Zc-/api/permissions",
+      "section": "authorization",
+      "title": "Admin may NOT change permissions (Owner-only) — denial carries code",
+      "status": "PASS",
+      "detail": "forbidden",
+      "severity": "critical"
+    },
+    {
+      "id": "Z-/api/staff-records",
+      "section": "authorization",
+      "title": "Junior may not read internal records",
+      "status": "PASS",
+      "detail": "HTTP 403 forbidden",
+      "severity": "critical"
+    },
+    {
+      "id": "Zc-/api/staff-records",
+      "section": "authorization",
+      "title": "Junior may not read internal records — denial carries code",
+      "status": "PASS",
+      "detail": "forbidden",
+      "severity": "critical"
+    },
+    {
+      "id": "Z-/api/records",
+      "section": "authorization",
+      "title": "Junior may not file records (create:records is senior+)",
+      "status": "PASS",
+      "detail": "HTTP 403 forbidden",
+      "severity": "critical"
+    },
+    {
+      "id": "Zc-/api/records",
+      "section": "authorization",
+      "title": "Junior may not file records (create:records is senior+) — denial carries code",
+      "status": "PASS",
+      "detail": "forbidden",
+      "severity": "critical"
+    },
+    {
+      "id": "Z-/api/records",
+      "section": "authorization",
+      "title": "Senior may file a record about a junior",
+      "status": "PASS",
+      "detail": "HTTP 201",
+      "severity": "critical"
+    },
+    {
+      "id": "Z-/api/records",
+      "section": "authorization",
+      "title": "Nobody files records about themselves",
+      "status": "PASS",
+      "detail": "HTTP 403 forbidden",
+      "severity": "critical"
+    },
+    {
+      "id": "Zc-/api/records",
+      "section": "authorization",
+      "title": "Nobody files records about themselves — denial carries code",
+      "status": "PASS",
+      "detail": "forbidden",
+      "severity": "critical"
+    },
+    {
+      "id": "Z-/api/records",
+      "section": "authorization",
+      "title": "Senior cannot file records about an Admin (rank ceiling)",
+      "status": "PASS",
+      "detail": "HTTP 403 forbidden",
+      "severity": "critical"
+    },
+    {
+      "id": "Zc-/api/records",
+      "section": "authorization",
+      "title": "Senior cannot file records about an Admin (rank ceiling) — denial carries code",
+      "status": "PASS",
+      "detail": "forbidden",
+      "severity": "critical"
+    },
+    {
+      "id": "Z-/api/analytics",
+      "section": "authorization",
+      "title": "Junior may not read analytics (view:analytics is moderator+)",
+      "status": "PASS",
+      "detail": "HTTP 403 forbidden",
+      "severity": "critical"
+    },
+    {
+      "id": "Zc-/api/analytics",
+      "section": "authorization",
+      "title": "Junior may not read analytics (view:analytics is moderator+) — denial carries code",
+      "status": "PASS",
+      "detail": "forbidden",
+      "severity": "critical"
+    },
+    {
+      "id": "Z-/api/analytics",
+      "section": "authorization",
+      "title": "Moderator may read analytics",
+      "status": "PASS",
+      "detail": "HTTP 200 ",
+      "severity": "critical"
+    },
+    {
+      "id": "Z-/api/admin/sessions",
+      "section": "authorization",
+      "title": "Junior may not list admin sessions",
+      "status": "PASS",
+      "detail": "HTTP 403 forbidden",
+      "severity": "critical"
+    },
+    {
+      "id": "Zc-/api/admin/sessions",
+      "section": "authorization",
+      "title": "Junior may not list admin sessions — denial carries code",
+      "status": "PASS",
+      "detail": "forbidden",
+      "severity": "critical"
+    },
+    {
+      "id": "Z-/api/admin/sessions",
+      "section": "authorization",
+      "title": "Admin may list admin sessions",
+      "status": "PASS",
+      "detail": "HTTP 200 ",
+      "severity": "critical"
+    },
+    {
+      "id": "Z-/api/staff",
+      "section": "authorization",
+      "title": "Junior may not create staff (hidden action, server-side)",
+      "status": "PASS",
+      "detail": "HTTP 403 forbidden",
+      "severity": "critical"
+    },
+    {
+      "id": "Zc-/api/staff",
+      "section": "authorization",
+      "title": "Junior may not create staff (hidden action, server-side) — denial carries code",
+      "status": "PASS",
+      "detail": "forbidden",
+      "severity": "critical"
+    },
+    {
+      "id": "Z-/api/staff",
+      "section": "authorization",
+      "title": "Moderator may not create staff",
+      "status": "PASS",
+      "detail": "HTTP 403 forbidden",
+      "severity": "critical"
+    },
+    {
+      "id": "Zc-/api/staff",
+      "section": "authorization",
+      "title": "Moderator may not create staff — denial carries code",
+      "status": "PASS",
+      "detail": "forbidden",
+      "severity": "critical"
+    },
+    {
+      "id": "Z-/api/staff",
+      "section": "authorization",
+      "title": "Senior Mod may not create staff",
+      "status": "PASS",
+      "detail": "HTTP 403 forbidden",
+      "severity": "critical"
+    },
+    {
+      "id": "Zc-/api/staff",
+      "section": "authorization",
+      "title": "Senior Mod may not create staff — denial carries code",
+      "status": "PASS",
+      "detail": "forbidden",
+      "severity": "critical"
+    },
+    {
+      "id": "Z-/api/staff",
+      "section": "authorization",
+      "title": "Admin may not create an Owner (assignable-rank ceiling)",
+      "status": "PASS",
+      "detail": "HTTP 403 forbidden",
+      "severity": "critical"
+    },
+    {
+      "id": "Zc-/api/staff",
+      "section": "authorization",
+      "title": "Admin may not create an Owner (assignable-rank ceiling) — denial carries code",
+      "status": "PASS",
+      "detail": "forbidden",
+      "severity": "critical"
+    },
+    {
+      "id": "Z-/api/evaluations",
+      "section": "authorization",
+      "title": "Junior reads their own evaluations",
+      "status": "PASS",
+      "detail": "HTTP 200 ",
+      "severity": "critical"
+    },
+    {
+      "id": "Z-/api/evaluations",
+      "section": "authorization",
+      "title": "Moderator reads their own evaluations",
+      "status": "PASS",
+      "detail": "HTTP 200 ",
+      "severity": "critical"
+    },
+    {
+      "id": "Z-/api/staff/administration",
+      "section": "authorization",
+      "title": "Junior may not change standings",
+      "status": "PASS",
+      "detail": "HTTP 403 forbidden",
+      "severity": "critical"
+    },
+    {
+      "id": "Zc-/api/staff/administration",
+      "section": "authorization",
+      "title": "Junior may not change standings — denial carries code",
+      "status": "PASS",
+      "detail": "forbidden",
+      "severity": "critical"
+    },
+    {
+      "id": "Z-/api/staff/administration",
+      "section": "authorization",
+      "title": "Moderator may not change standings",
+      "status": "PASS",
+      "detail": "HTTP 403 forbidden",
+      "severity": "critical"
+    },
+    {
+      "id": "Zc-/api/staff/administration",
+      "section": "authorization",
+      "title": "Moderator may not change standings — denial carries code",
+      "status": "PASS",
+      "detail": "forbidden",
+      "severity": "critical"
+    },
+    {
+      "id": "Z-/api/staff/administration",
+      "section": "authorization",
+      "title": "Senior may not change standings (manage:staff_standing is admin+)",
+      "status": "PASS",
+      "detail": "HTTP 403 forbidden",
+      "severity": "critical"
+    },
+    {
+      "id": "Zc-/api/staff/administration",
+      "section": "authorization",
+      "title": "Senior may not change standings (manage:staff_standing is admin+) — denial carries code",
+      "status": "PASS",
+      "detail": "forbidden",
+      "severity": "critical"
+    },
+    {
+      "id": "Z-ceiling",
+      "section": "authorization",
+      "title": "Admin cannot administer the Owner (rank ceiling, server-side)",
+      "status": "PASS",
+      "detail": "HTTP 403",
+      "severity": "critical"
+    },
+    {
+      "id": "Z-self",
+      "section": "authorization",
+      "title": "the Owner cannot administer their own account",
+      "status": "PASS",
+      "detail": "HTTP 403",
+      "severity": "critical"
+    },
+    {
+      "id": "Z-5xx",
+      "section": "authorization",
+      "title": "no denied read produces a 5xx",
+      "status": "PASS",
+      "detail": "0 server errors",
+      "severity": "critical"
+    },
+    {
+      "id": "Z-ovr-set",
+      "section": "authorization",
+      "title": "Owner can grant a user-scoped override with If-Match",
+      "status": "PASS",
+      "detail": "HTTP 200 {\"overrides\":[{\"id\":\"perm_ff565e5499a23915ae8bc909\",\"scope\":\"rank\",\"target\":\"moderator\",\"permission\":\"view:records_priva",
+      "severity": "critical"
+    },
+    {
+      "id": "Z-ovr-effect",
+      "section": "authorization",
+      "title": "the granted permission appears in the target's effective set",
+      "status": "PASS",
+      "detail": "before=false after=true",
+      "severity": "critical"
+    },
+    {
+      "id": "Z-ovr-del",
+      "section": "authorization",
+      "title": "the override can be removed again (no leftover grant)",
+      "status": "FAIL",
+      "detail": "HTTP 409",
+      "severity": "critical"
+    },
+    {
+      "id": "Z-ovr-revert",
+      "section": "authorization",
+      "title": "effective permissions revert after deletion",
+      "status": "FAIL",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "Z-owner-only",
+      "section": "authorization",
+      "title": "Owner-only permissions are refused even when granted by the Owner",
+      "status": "PASS",
+      "detail": "HTTP 403 forbidden",
+      "severity": "critical"
+    },
+    {
+      "id": "I1",
+      "section": "impersonation",
+      "title": "Owner can start read-only impersonation",
+      "status": "PASS",
+      "detail": "HTTP 200 {\"ok\":true,\"impersonating\":{\"id\":\"staff_732e2b87d2207b76e7d470a1\"},\"impersonationMode\":\"read_only\"}",
+      "severity": "critical"
+    },
+    {
+      "id": "I2",
+      "section": "impersonation",
+      "title": "effective permissions reflect the impersonated identity",
+      "status": "PASS",
+      "detail": "{\"impersonating\":\"yes\",\"mode\":\"read_only\",\"invalid\":false}",
+      "severity": "critical"
+    },
+    {
+      "id": "I3",
+      "section": "impersonation",
+      "title": "read-only impersonation strips management permissions (rank ceiling + read-only)",
+      "status": "PASS",
+      "detail": "34 permissions",
+      "severity": "critical"
+    },
+    {
+      "id": "I4",
+      "section": "impersonation",
+      "title": "writes are refused while impersonating read-only",
+      "status": "PASS",
+      "detail": "HTTP 403 impersonation_read_only",
+      "severity": "critical"
+    },
+    {
+      "id": "I5",
+      "section": "impersonation",
+      "title": "the audit trail records the actor AND the impersonated identity",
+      "status": "FAIL",
+      "detail": "no impersonation audit row",
+      "severity": "critical"
+    },
+    {
+      "id": "I6",
+      "section": "impersonation",
+      "title": "impersonation can be stopped",
+      "status": "PASS",
+      "detail": "HTTP 200",
+      "severity": "critical"
+    },
+    {
+      "id": "I7",
+      "section": "impersonation",
+      "title": "the Owner's own permissions are restored afterwards",
+      "status": "PASS",
+      "detail": "183 vs 183",
+      "severity": "critical"
+    },
+    {
+      "id": "I8",
+      "section": "impersonation",
+      "title": "Owner may start master impersonation (sensitive permission)",
+      "status": "PASS",
+      "detail": "HTTP 200 ",
+      "severity": "critical"
+    },
+    {
+      "id": "I9",
+      "section": "impersonation",
+      "title": "master mode exposes the target's own permission set (not the Owner's)",
+      "status": "PASS",
+      "detail": "44 vs 183",
+      "severity": "critical"
+    },
+    {
+      "id": "I10",
+      "section": "impersonation",
+      "title": "master impersonation is gated by its own permission for non-Owners",
+      "status": "PASS",
+      "detail": "forbidden",
+      "severity": "critical"
+    },
+    {
+      "id": "I11",
+      "section": "impersonation",
+      "title": "a rank without use:impersonation cannot impersonate (no bypass)",
+      "status": "PASS",
+      "detail": "HTTP 403",
+      "severity": "critical"
+    },
+    {
+      "id": "I12",
+      "section": "impersonation",
+      "title": "impersonation of a higher rank is refused",
+      "status": "PASS",
+      "detail": "HTTP 403",
+      "severity": "critical"
+    },
+    {
+      "id": "C1",
+      "section": "cors",
+      "title": "preflight for the allowed origin succeeds",
+      "status": "PASS",
+      "detail": "HTTP 204",
+      "severity": "critical"
+    },
+    {
+      "id": "C2",
+      "section": "cors",
+      "title": "preflight echoes the exact origin (not *)",
+      "status": "PASS",
+      "detail": "https://staff-portal-dev-v1.vercel.app",
+      "severity": "critical"
+    },
+    {
+      "id": "C3",
+      "section": "cors",
+      "title": "preflight allows credentials",
+      "status": "PASS",
+      "detail": "true",
+      "severity": "critical"
+    },
+    {
+      "id": "C4",
+      "section": "cors",
+      "title": "X-Requested-With, X-CSRF-Token and If-Match are allowed request headers",
+      "status": "PASS",
+      "detail": "Content-Type, Accept, X-Requested-With, X-CSRF-Token, If-Match, Authorization",
+      "severity": "critical"
+    },
+    {
+      "id": "C5-GET",
+      "section": "cors",
+      "title": "preflight for GET is accepted with the right method set",
+      "status": "PASS",
+      "detail": "GET,POST,PATCH,PUT,DELETE,OPTIONS",
+      "severity": "critical"
+    },
+    {
+      "id": "C5-POST",
+      "section": "cors",
+      "title": "preflight for POST is accepted with the right method set",
+      "status": "PASS",
+      "detail": "GET,POST,PATCH,PUT,DELETE,OPTIONS",
+      "severity": "critical"
+    },
+    {
+      "id": "C5-PUT",
+      "section": "cors",
+      "title": "preflight for PUT is accepted with the right method set",
+      "status": "PASS",
+      "detail": "GET,POST,PATCH,PUT,DELETE,OPTIONS",
+      "severity": "critical"
+    },
+    {
+      "id": "C5-PATCH",
+      "section": "cors",
+      "title": "preflight for PATCH is accepted with the right method set",
+      "status": "PASS",
+      "detail": "GET,POST,PATCH,PUT,DELETE,OPTIONS",
+      "severity": "critical"
+    },
+    {
+      "id": "C5-DELETE",
+      "section": "cors",
+      "title": "preflight for DELETE is accepted with the right method set",
+      "status": "PASS",
+      "detail": "GET,POST,PATCH,PUT,DELETE,OPTIONS",
+      "severity": "critical"
+    },
+    {
+      "id": "C6",
+      "section": "cors",
+      "title": "a hostile origin receives no allow-origin header",
+      "status": "PASS",
+      "detail": "(absent)",
+      "severity": "critical"
+    },
+    {
+      "id": "C7",
+      "section": "cors",
+      "title": "a credentialed cross-origin read from a hostile origin is refused",
+      "status": "FAIL",
+      "detail": "HTTP 200",
+      "severity": "critical"
+    },
+    {
+      "id": "C8",
+      "section": "cors",
+      "title": "a hostile-origin write is refused before any mutation",
+      "status": "PASS",
+      "detail": "HTTP 403",
+      "severity": "critical"
+    },
+    {
+      "id": "C9",
+      "section": "cors",
+      "title": "same-origin/CLI requests (no Origin header) are still served",
+      "status": "PASS",
+      "detail": "HTTP 200",
+      "severity": "critical"
+    },
+    {
+      "id": "C10",
+      "section": "cors",
+      "title": "error responses carry CORS headers so the browser can read the status",
+      "status": "PASS",
+      "detail": "HTTP 403 acao=https://staff-portal-dev-v1.vercel.app",
+      "severity": "critical"
+    },
+    {
+      "id": "C11",
+      "section": "cors",
+      "title": "Vary: Origin is present on origin-sensitive responses",
+      "status": "PASS",
+      "detail": "rsc, next-router-state-tree, next-router-prefetch, next-router-segment-prefetch, Cookie, Origin",
+      "severity": "critical"
+    },
+    {
+      "id": "C12",
+      "section": "cors",
+      "title": "Vary includes Cookie on responses that depend on the session",
+      "status": "PASS",
+      "detail": "rsc, next-router-state-tree, next-router-prefetch, next-router-segment-prefetch, Cookie, Origin",
+      "severity": "critical"
+    },
+    {
+      "id": "C13",
+      "section": "cors",
+      "title": "unauthenticated JSON requests are not redirected with credentials",
+      "status": "PASS",
+      "detail": "HTTP 200 location=none",
+      "severity": "critical"
+    },
+    {
+      "id": "C14",
+      "section": "cors",
+      "title": "public endpoint behaviour for an unlisted origin",
+      "status": "INFO",
+      "detail": "HTTP 403 (no ACAO)",
+      "severity": "info"
+    },
+    {
+      "id": "C15",
+      "section": "cors",
+      "title": "Origin: null is never honoured for credentialed requests",
+      "status": "PASS",
+      "detail": "(absent)",
+      "severity": "critical"
+    },
+    {
+      "id": "C16",
+      "section": "cors",
+      "title": "GET /api/health reports the effective configuration without secrets",
+      "status": "PASS",
+      "detail": "auth,cookies,cors,database,deployment,discord,media,ok,service,time,warnings",
+      "severity": "critical"
+    },
+    {
+      "id": "C16b",
+      "section": "cors",
+      "title": "health snapshot",
+      "status": "INFO",
+      "detail": "{\"db\":\"connected\",\"cors\":{\"credentials\":true,\"configuredOrigins\":2,\"invalidEntries\":0,\"publicOpen\":false},\"media\":\"unconfigured\"}",
+      "severity": "info"
+    },
+    {
+      "id": "K1",
+      "section": "cookies",
+      "title": "login sets both ph_session and ph_csrf",
+      "status": "PASS",
+      "detail": "ph_session,ph_csrf",
+      "severity": "critical"
+    },
+    {
+      "id": "K2",
+      "section": "cookies",
+      "title": "ph_session is HttpOnly",
+      "status": "PASS",
+      "detail": "{\"name\":\"ph_session\",\"value\":\"eyJzaWQiOiJzZXNzXzI4NGJhNTc0ZWFkYWQ0NTgxZDFjMTUwZCIsInR2IjoyLCJleHAiOjE3OTA5NTUwOTc3MDN9.9ZXkFSwArJECMzhE5_jrdbXTRLYpIBlyrdrjz_z5YZ4\",\"path\":\"/\",\"max-age\":\"43200\",\"samesite\":\"None\",\"httponly\":true,\"secure\":true}",
+      "severity": "critical"
+    },
+    {
+      "id": "K3",
+      "section": "cookies",
+      "title": "ph_session is Secure (always emitted in production / cross-site mode)",
+      "status": "PASS",
+      "detail": "secure=true",
+      "severity": "critical"
+    },
+    {
+      "id": "K4",
+      "section": "cookies",
+      "title": "ph_session SameSite=None (COOKIE_SAMESITE=none)",
+      "status": "PASS",
+      "detail": "SameSite=None",
+      "severity": "critical"
+    },
+    {
+      "id": "K5",
+      "section": "cookies",
+      "title": "ph_session Path=/",
+      "status": "PASS",
+      "detail": "Path=/",
+      "severity": "critical"
+    },
+    {
+      "id": "K6",
+      "section": "cookies",
+      "title": "ph_csrf is NOT HttpOnly (the frontend must read it)",
+      "status": "PASS",
+      "detail": "{\"name\":\"ph_csrf\",\"value\":\"ZRVk-mt5mremN5oMQafay08p_UFzXe0Y\",\"path\":\"/\",\"max-age\":\"43200\",\"samesite\":\"None\",\"secure\":true}",
+      "severity": "critical"
+    },
+    {
+      "id": "K7",
+      "section": "cookies",
+      "title": "ph_csrf is Secure",
+      "status": "PASS",
+      "detail": "secure=true",
+      "severity": "critical"
+    },
+    {
+      "id": "K8",
+      "section": "cookies",
+      "title": "ph_csrf SameSite=None",
+      "status": "PASS",
+      "detail": "SameSite=None",
+      "severity": "critical"
+    },
+    {
+      "id": "K9",
+      "section": "cookies",
+      "title": "ph_csrf Path=/",
+      "status": "PASS",
+      "detail": "Path=/",
+      "severity": "critical"
+    },
+    {
+      "id": "K10",
+      "section": "cookies",
+      "title": "remember=false issues a browser-session cookie (no Max-Age/Expires)",
+      "status": "INFO",
+      "detail": "yes",
+      "severity": "info"
+    },
+    {
+      "id": "K11",
+      "section": "cookies",
+      "title": "a cross-origin authenticated request with cookies + CSRF header succeeds",
+      "status": "PASS",
+      "detail": "HTTP 200",
+      "severity": "critical"
+    },
+    {
+      "id": "K12",
+      "section": "cookies",
+      "title": "cookie mutation without a CSRF header but with X-Requested-With + allowed origin is accepted (the frontend's cross-site fallback)",
+      "status": "PASS",
+      "detail": "HTTP 201 ",
+      "severity": "critical"
+    },
+    {
+      "id": "K13",
+      "section": "cookies",
+      "title": "a cookie mutation from a hostile origin is refused",
+      "status": "PASS",
+      "detail": "HTTP 403",
+      "severity": "critical"
+    },
+    {
+      "id": "K14",
+      "section": "cookies",
+      "title": "a mismatched CSRF token is refused (no fallback)",
+      "status": "PASS",
+      "detail": "HTTP 403 forbidden",
+      "severity": "critical"
+    },
+    {
+      "id": "K15",
+      "section": "cookies",
+      "title": "cookie mutation with no CSRF header and no X-Requested-With is refused",
+      "status": "PASS",
+      "detail": "HTTP 403",
+      "severity": "critical"
+    },
+    {
+      "id": "M1",
+      "section": "metrics",
+      "title": "dashboard summary responds with the contract envelope",
+      "status": "PASS",
+      "detail": "HTTP 200",
+      "severity": "critical"
+    },
+    {
+      "id": "M2",
+      "section": "metrics",
+      "title": "analytics responds 200 for an Owner",
+      "status": "PASS",
+      "detail": "HTTP 200",
+      "severity": "critical"
+    },
+    {
+      "id": "M3",
+      "section": "metrics",
+      "title": "every staff row exposes statistics built from real sources",
+      "status": "PASS",
+      "detail": "10/10 staff rows",
+      "severity": "critical"
+    },
+    {
+      "id": "M4",
+      "section": "metrics",
+      "title": "no non-finite numbers in statistics",
+      "status": "PASS",
+      "detail": "0 non-finite",
+      "severity": "critical"
+    },
+    {
+      "id": "M5",
+      "section": "metrics",
+      "title": "no out-of-contract availability markers leak into staff statistics",
+      "status": "PASS",
+      "detail": "0 marker(s)",
+      "severity": "critical"
+    },
+    {
+      "id": "M5b",
+      "section": "metrics",
+      "title": "sample measured statistics",
+      "status": "INFO",
+      "detail": "owner: trainingProgress=100 reports=0 mods=1 trend=8 | arena.test.gatethtvd: trainingProgress=100 reports=0 mods=0 trend=8 | arena.test.duplicate: trainingProgress=100 reports=0 mods=0 trend=8",
+      "severity": "info"
+    },
+    {
+      "id": "M6",
+      "section": "metrics",
+      "title": "training progress is a finite number for every member",
+      "status": "PASS",
+      "detail": "0 bad rows",
+      "severity": "critical"
+    },
+    {
+      "id": "M7",
+      "section": "metrics",
+      "title": "audit is a server-written list (frontend never posts audit)",
+      "status": "FAIL",
+      "detail": "0 entries",
+      "severity": "critical"
+    },
+    {
+      "id": "M8",
+      "section": "metrics",
+      "title": "audit rows are complete (id + ISO timestamp)",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "M9",
+      "section": "metrics",
+      "title": "audit rows carry a real server-side actor identity",
+      "status": "FAIL",
+      "detail": "0/0 with actor",
+      "severity": "critical"
+    },
+    {
+      "id": "M10",
+      "section": "metrics",
+      "title": "staff activity is populated by the provisioning mutations",
+      "status": "PASS",
+      "detail": "22 rows",
+      "severity": "critical"
+    },
+    {
+      "id": "M11",
+      "section": "metrics",
+      "title": "analytics contains no NaN/Infinity",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "P4",
+      "section": "persistence-and-concurrency",
+      "title": "CREATE then READ returns the same record",
+      "status": "PASS",
+      "detail": "id=chg_c77626aa9de8b861c3a4dc78",
+      "severity": "critical"
+    },
+    {
+      "id": "P5",
+      "section": "persistence-and-concurrency",
+      "title": "UPDATE is confirmed with the updated entity",
+      "status": "PASS",
+      "detail": "200 second value after update",
+      "severity": "critical"
+    },
+    {
+      "id": "P6",
+      "section": "persistence-and-concurrency",
+      "title": "READ after UPDATE shows the new value",
+      "status": "PASS",
+      "detail": "second value after update",
+      "severity": "critical"
+    },
+    {
+      "id": "P7",
+      "section": "persistence-and-concurrency",
+      "title": "a fresh staff account can be created",
+      "status": "PASS",
+      "detail": "HTTP 201 {\"staff\":\"staff_257b24b1130de2e6ff78e386\",\"modId\":\"PH-0011\",\"tempPassword\":\"Dup123456789\"}",
+      "severity": "critical"
+    },
+    {
+      "id": "P8",
+      "section": "persistence-and-concurrency",
+      "title": "duplicate usernames are refused (409 conflict)",
+      "status": "PASS",
+      "detail": "HTTP 409 conflict",
+      "severity": "critical"
+    },
+    {
+      "id": "P9",
+      "section": "persistence-and-concurrency",
+      "title": "a second Owner cannot be created through the API",
+      "status": "PASS",
+      "detail": "HTTP 403 forbidden",
+      "severity": "critical"
+    },
+    {
+      "id": "P10",
+      "section": "persistence-and-concurrency",
+      "title": "a stale baseDocumentUpdatedAt is rejected with 409",
+      "status": "PASS",
+      "detail": "HTTP 409 conflict",
+      "severity": "critical"
+    },
+    {
+      "id": "P11",
+      "section": "persistence-and-concurrency",
+      "title": "the same save with the current timestamp is accepted",
+      "status": "PASS",
+      "detail": "HTTP 200 ",
+      "severity": "critical"
+    },
+    {
+      "id": "P12",
+      "section": "persistence-and-concurrency",
+      "title": "a stale If-Match revision is rejected (409)",
+      "status": "PASS",
+      "detail": "HTTP 409 conflict",
+      "severity": "critical"
+    },
+    {
+      "id": "P13",
+      "section": "persistence-and-concurrency",
+      "title": "a matching If-Match revision is applied",
+      "status": "PASS",
+      "detail": "HTTP 200",
+      "severity": "critical"
+    },
+    {
+      "id": "P14",
+      "section": "persistence-and-concurrency",
+      "title": "the probe override is removed again (clean state)",
+      "status": "PASS",
+      "detail": "HTTP 200",
+      "severity": "critical"
+    },
+    {
+      "id": "P15",
+      "section": "persistence-and-concurrency",
+      "title": "a permission write without If-Match is refused (428/400)",
+      "status": "PASS",
+      "detail": "HTTP 428 precondition_required",
+      "severity": "critical"
+    },
+    {
+      "id": "P16",
+      "section": "persistence-and-concurrency",
+      "title": "a transactional multi-document write (account + history row) persisted both sides",
+      "status": "PASS",
+      "detail": "HTTP 200 history 5 -> 6",
+      "severity": "critical"
+    },
+    {
+      "id": "P17",
+      "section": "persistence-and-concurrency",
+      "title": "junior standing after all evaluation fixtures",
+      "status": "INFO",
+      "detail": "standing=good evaluations=3",
+      "severity": "info"
+    }
+  ],
+  "fatalError": null
+}

@@ -1,0 +1,388 @@
+{
+  "generatedAt": "2026-10-02T14:29:04.999Z",
+  "backend": "http://127.0.0.1:3000",
+  "origin": "https://staff-portal-dev-v1.vercel.app",
+  "owner": {
+    "username": "owner",
+    "id": "staff_baf59105920d0dbc388385a9",
+    "staffCode": "PH-0001",
+    "rank": "owner",
+    "mustChangePassword": true,
+    "passwordRotated": true,
+    "newPasswordIsSecret": true
+  },
+  "accounts": [
+    {
+      "username": "arena.test.admin",
+      "role": "admin",
+      "id": "staff_b4603be0278e08ba9f41e3b4",
+      "modId": "PH-0004"
+    },
+    {
+      "username": "arena.test.senior",
+      "role": "senior_mod",
+      "id": "staff_eb5a66f80ddd1a996f9734c0",
+      "modId": "PH-0005"
+    },
+    {
+      "username": "arena.test.mod",
+      "role": "moderator",
+      "id": "staff_40da10c4448eeeb6542e3313",
+      "modId": "PH-0006"
+    },
+    {
+      "username": "arena.test.junior",
+      "role": "junior_mod",
+      "id": "staff_732e2b87d2207b76e7d470a1",
+      "modId": "PH-0007"
+    },
+    {
+      "username": "arena.test.onleave",
+      "role": "junior_mod",
+      "id": "staff_8602bbee3789b441713bd460",
+      "modId": "PH-0008"
+    },
+    {
+      "username": "arena.test.left",
+      "role": "junior_mod",
+      "id": "staff_2ed76b85b779650ddeb4a049",
+      "modId": "PH-0009"
+    },
+    {
+      "id": "staff_b4603be0278e08ba9f41e3b4",
+      "modId": "PH-0004",
+      "rank": "admin",
+      "username": "arena.test.admin",
+      "signedIn": true
+    },
+    {
+      "id": "staff_eb5a66f80ddd1a996f9734c0",
+      "modId": "PH-0005",
+      "rank": "senior_mod",
+      "username": "arena.test.senior",
+      "signedIn": true
+    },
+    {
+      "id": "staff_40da10c4448eeeb6542e3313",
+      "modId": "PH-0006",
+      "rank": "moderator",
+      "username": "arena.test.mod",
+      "signedIn": true
+    },
+    {
+      "id": "staff_732e2b87d2207b76e7d470a1",
+      "modId": "PH-0007",
+      "rank": "junior_mod",
+      "username": "arena.test.junior",
+      "signedIn": true
+    },
+    {
+      "id": "staff_8602bbee3789b441713bd460",
+      "modId": "PH-0008",
+      "rank": "junior_mod",
+      "username": "arena.test.onleave",
+      "signedIn": true
+    },
+    {
+      "id": "staff_2ed76b85b779650ddeb4a049",
+      "modId": "PH-0009",
+      "rank": "junior_mod",
+      "username": "arena.test.left",
+      "signedIn": true
+    }
+  ],
+  "created": {
+    "staff": 6,
+    "sessions": 6,
+    "profileUpdates": 4,
+    "statusChanges": 2,
+    "standingChanges": 1,
+    "records": 1,
+    "staffRecords": 1,
+    "history": 1,
+    "commendations": 1,
+    "evaluationSchedules": 1,
+    "evaluations": 3,
+    "evaluationsCompleted": 2,
+    "evaluationsAcknowledged": 1,
+    "trainingTracks": 1,
+    "trainingModules": 1,
+    "trainingAssignments": 3,
+    "documents": 2,
+    "documentsPublished": 1,
+    "documentRevisions": 1,
+    "bookmarks": 1,
+    "collaborators": 1,
+    "documentOrder": 1,
+    "calendarEvents": 4,
+    "changelogs": 3,
+    "announcements": 1,
+    "applicationForms": 2,
+    "applicationFormsPublished": 1,
+    "applicationFormsArchived": 1,
+    "applicationSettings": 1,
+    "applicationSubmissions": 3,
+    "applicationStatusChanges": 3,
+    "applicationPrivacy": 1,
+    "permissionOverrides": 2
+  },
+  "steps": [
+    {
+      "name": "owner-login",
+      "status": "ok",
+      "ms": 3766
+    },
+    {
+      "name": "staff-accounts",
+      "status": "ok",
+      "ms": 6544
+    },
+    {
+      "name": "staff-sessions",
+      "status": "ok",
+      "ms": 16892
+    },
+    {
+      "name": "staff-profiles",
+      "status": "ok",
+      "ms": 2500
+    },
+    {
+      "name": "staff-status-and-standing",
+      "status": "ok",
+      "ms": 4170
+    },
+    {
+      "name": "records-and-history",
+      "status": "ok",
+      "ms": 4873
+    },
+    {
+      "name": "evaluations",
+      "status": "ok",
+      "ms": 7035
+    },
+    {
+      "name": "training-catalog",
+      "status": "fail",
+      "ms": 2021,
+      "error": "POST /api/training/catalog -> HTTP 409 {\"error\":\"That value is already in use.\",\"code\":\"conflict\"}"
+    },
+    {
+      "name": "training-assignments-and-progress",
+      "status": "fail",
+      "ms": 5996,
+      "error": "POST /api/training -> HTTP 404 {\"error\":\"Training module not found.\",\"code\":\"not_found\"}"
+    },
+    {
+      "name": "documents",
+      "status": "ok",
+      "ms": 8520
+    },
+    {
+      "name": "calendar",
+      "status": "ok",
+      "ms": 2372
+    },
+    {
+      "name": "changelogs-and-announcements",
+      "status": "ok",
+      "ms": 2862
+    },
+    {
+      "name": "applications",
+      "status": "ok",
+      "ms": 12110
+    },
+    {
+      "name": "permission-overrides",
+      "status": "ok",
+      "ms": 3792
+    },
+    {
+      "name": "audit-and-notification-sources",
+      "status": "ok",
+      "ms": 5896
+    },
+    {
+      "name": "contract-envelopes",
+      "status": "ok",
+      "ms": 8076
+    }
+  ],
+  "envelopeChecks": [
+    {
+      "label": "GET /staff -> {staff:[…]}",
+      "path": "/api/staff",
+      "status": 200,
+      "ok": true
+    },
+    {
+      "label": "GET /evaluations -> {evaluations:[…]}",
+      "path": "/api/evaluations",
+      "status": 200,
+      "ok": true
+    },
+    {
+      "label": "GET /training -> {progress:[…]}",
+      "path": "/api/training",
+      "status": 200,
+      "ok": true
+    },
+    {
+      "label": "GET /training/catalog?view=member -> {tracks:[…with modules…]}",
+      "path": "/api/training/catalog?view=member",
+      "status": 200,
+      "ok": true
+    },
+    {
+      "label": "GET /training/assignments -> {assignments:[…]}",
+      "path": "/api/training/assignments",
+      "status": 200,
+      "ok": true
+    },
+    {
+      "label": "GET /documents -> {documents:[…]}",
+      "path": "/api/documents?type=handbook",
+      "status": 200,
+      "ok": true
+    },
+    {
+      "label": "GET /calendar-events -> {events:[…]}",
+      "path": "/api/calendar-events",
+      "status": 200,
+      "ok": true
+    },
+    {
+      "label": "GET /notifications -> {notifications:[…]}",
+      "path": "/api/notifications",
+      "status": 200,
+      "ok": true
+    },
+    {
+      "label": "GET /changelogs -> {entries:[…]}",
+      "path": "/api/changelogs",
+      "status": 200,
+      "ok": true
+    },
+    {
+      "label": "GET /staff-records -> {records:[…]}",
+      "path": "/api/staff-records",
+      "status": 200,
+      "ok": true
+    },
+    {
+      "label": "GET /records -> {records:[…]}",
+      "path": "/api/records",
+      "status": 200,
+      "ok": true
+    },
+    {
+      "label": "GET /staff/history -> {history:[…]}",
+      "path": "/api/staff/history",
+      "status": 200,
+      "ok": true
+    },
+    {
+      "label": "GET /applications -> manager snapshot {settings,forms,statusHistory}",
+      "path": "/api/applications",
+      "status": 200,
+      "ok": true
+    },
+    {
+      "label": "GET /applications/submissions -> {submissions:[…]}",
+      "path": "/api/applications/submissions",
+      "status": 200,
+      "ok": true
+    },
+    {
+      "label": "GET /permissions -> {overrides,revision}",
+      "path": "/api/permissions",
+      "status": 200,
+      "ok": true
+    },
+    {
+      "label": "GET /settings -> flat settings object",
+      "path": "/api/settings",
+      "status": 200,
+      "ok": true
+    },
+    {
+      "label": "GET /public/applications -> {open,closedMessage,opensAt,form}",
+      "path": "/api/public/applications",
+      "status": 200,
+      "ok": true
+    }
+  ],
+  "failures": [
+    {
+      "step": "training-catalog",
+      "message": "POST /api/training/catalog -> HTTP 409 {\"error\":\"That value is already in use.\",\"code\":\"conflict\"}"
+    },
+    {
+      "step": "training-assignments-and-progress",
+      "message": "POST /api/training -> HTTP 404 {\"error\":\"Training module not found.\",\"code\":\"not_found\"}"
+    },
+    {
+      "step": "audit-and-notification-sources",
+      "message": "no audit entries were produced by the mutations above"
+    }
+  ],
+  "revisionCount": 2,
+  "applicationFormCount": 3,
+  "publicApplicationShape": {
+    "open": true,
+    "hasForm": true,
+    "questionCount": 8,
+    "keys": [
+      "closedMessage",
+      "form",
+      "open",
+      "opensAt"
+    ]
+  },
+  "auditEntries": 0,
+  "auditActions": [],
+  "notifications": {
+    "junior": {
+      "total": 4,
+      "unreadCount": 4,
+      "markedReadId": "notif_faa962e34c00dafccf7db9c5",
+      "unreadAfterMark": 3,
+      "crossAccountMark": 404
+    },
+    "mod": {
+      "total": 4,
+      "unreadCount": 4,
+      "markedReadId": "notif_80ec39af53273bf58a8d2d59",
+      "unreadAfterMark": 3,
+      "crossAccountMark": 404
+    },
+    "senior": {
+      "total": 3,
+      "unreadCount": 3,
+      "markedReadId": "notif_91a9bd3f1d4ddc3b1088a5da",
+      "unreadAfterMark": 2,
+      "crossAccountMark": 404
+    }
+  },
+  "durationMs": 97428,
+  "stepSummary": [
+    "owner-login:ok",
+    "staff-accounts:ok",
+    "staff-sessions:ok",
+    "staff-profiles:ok",
+    "staff-status-and-standing:ok",
+    "records-and-history:ok",
+    "evaluations:ok",
+    "training-catalog:fail",
+    "training-assignments-and-progress:fail",
+    "documents:ok",
+    "calendar:ok",
+    "changelogs-and-announcements:ok",
+    "applications:ok",
+    "permission-overrides:ok",
+    "audit-and-notification-sources:ok",
+    "contract-envelopes:ok"
+  ]
+}

@@ -1,0 +1,88 @@
+Verifying https://pride-portal-backend-v1-eta.vercel.app
+Frontend origin: https://staff-portal-dev-v1.vercel.app
+Authenticated sequence: no  mutation: no  e2e: no
+
+## A. Deployment & health
+  [PASS] A1 GET /api/health is 200 with ok=true
+  [PASS] A2 database reports connected
+  [info] A3 media (Cloudinary) — configured
+  [PASS] A3b the unauthenticated health probe does not publish the CORS allow-list
+  [info] A4 deployed build — env=production commit=542be07 ref=main
+  [PASS] A5 deployed CORS_ORIGINS recognises https://staff-portal-dev-v1.vercel.app
+  [info] A6 cookie mode on deployment — {"sameSite":"none","secure":true,"domainScoped":false}
+
+## B. CORS (what the browser inspects)
+  [PASS] B1 preflight POST /api/auth/login from the frontend origin -> 2xx
+  [PASS] B2 preflight echoes the exact origin + Allow-Credentials: true
+  [PASS] B3 preflight allows POST and the CSRF / content-type headers
+  [PASS] B4 preflight sets Vary: Origin
+  [PASS] B5 GET /api/auth/session -> 200 + ACAO echo + credentials
+  [PASS] B6 unauthenticated session probe body is { authenticated:false, user:null }
+  [PASS] B7 POST /api/auth/login with bad credentials -> 401 invalid_credentials
+  [PASS] B8 ...and the 401 still carries CORS headers (browser can read it)
+  [PASS] B9 401 on a protected route carries CORS headers
+  [PASS] B10 disallowed origin: preflight rejected (403) with no CORS headers
+  [PASS] B11 disallowed origin: response carries no CORS headers
+  [PASS] B12 `Origin: null` is never allowed
+  [PASS] B13 cross-site POST from a disallowed origin is refused (403)
+  [PASS] B14 404 for an unknown API route carries CORS headers
+  [PASS] B15 404 for an unknown API route is JSON { error, code }
+  [PASS] B16 405 (wrong method) carries CORS headers
+  [PASS] B19 trailing-slash URL (/api/auth/session/) is served directly with CORS headers, not redirected
+  [PASS] B20 preflight on a trailing-slash URL (/api/auth/login/) succeeds (browsers cannot follow redirects on preflight)
+  [info] B21 double-slash URL (//api/auth/session — e.g. API base URL with a trailing slash + '/api/...') — HTTP 308 -> /api/auth/session ACAO=none (a redirect has no CORS headers; the frontend must not emit '//api')
+  [PASS] B17 preflight succeeds on 18 sampled routes
+  [PASS] B18 never `Access-Control-Allow-Origin: *` together with credentials
+
+## B2. Cookie configuration visible without credentials
+  [PASS] B2.1 POST /api/auth/logout (no session) -> 200 with CORS headers
+  [PASS] B2.2 session cookie attributes: HttpOnly, Path=/, Max-Age=0 on logout
+  [PASS] B2.3 CSRF cookie is readable by JS (not HttpOnly)
+  [PASS] B2.4 cookies are Secure
+  [PASS] B2.5 cookies use SameSite=none (a cross-site frontend REQUIRES None => COOKIE_SAMESITE=none on the backend)
+
+## B3. Response hardening headers
+  [PASS] B3.1 API responses are `X-Content-Type-Options: nosniff` and `Cache-Control: ...no-store`
+  [PASS] B3.2 API responses lock down framing and content (`X-Frame-Options: DENY`, CSP `default-src 'none'`)
+  [PASS] B3.3 HSTS is sent over https
+  [PASS] B3.4 no framework fingerprint (`X-Powered-By`)
+  [PASS] B3.5 every response carries an X-Request-Id for log correlation
+  [PASS] B3.6 `Vary` includes Origin (a shared cache must never serve one origin's CORS answer to another)
+
+## C. Intentionally unavailable routes stay unavailable
+  [PASS] C1 12 setup/seed/register/reset/debug paths all return 404
+
+## D. Unauthenticated access is refused
+  [PASS] D1 37 protected GET routes -> 401 { code: unauthorized }
+  [PASS] D2 14 protected mutations without a session -> 401
+  [PASS] D3 forged Bearer token -> 401
+  [PASS] D4 forged session cookie -> unauthenticated
+
+## E. Input validation on public endpoints
+  [PASS] E1 login: malformed JSON -> 400
+  [PASS] E2 login: JSON `null` body -> 400 (not a 500)
+  [PASS] E3 login: JSON array body -> 400
+  [PASS] E4 login: missing fields -> 400
+  [PASS] E5 login: `identifier` instead of `username` -> 400
+  [PASS] E6 login: NoSQL operator objects -> 400
+  [PASS] E7 login: oversized body -> 413
+  [PASS] E8 public application POST is refused (400 missing fields, or 404 while closed)
+
+## F. Public applications contract
+  [PASS] F1 GET /api/public/applications matches { open, closedMessage, opensAt, form }
+  [PASS] F2 CORS headers present for the frontend origin
+  [info] F3 public application state — open=true form=appform_22d49f42fca5a89136487416
+  [PASS] F4 the published form uses the complete frontend question/settings DTO
+
+## G. Discord OAuth (external dependency)
+  [FAIL] G1 configured Discord OAuth redirects to discord.com with a signed state — HTTP 503 Location=
+
+## H. Rate limiting (disposable environments only)
+  [skip] H1 login rate limit burst — only runs with LIVE_E2E=1 so production accounts are never locked out
+
+## I. Authenticated sequence
+  [skip] I0 authenticated checks — LIVE_USERNAME / LIVE_PASSWORD not provided (use env vars or CI secrets)
+
+=== 51 passed, 1 failed (1 critical, 0 hardening), 2 skipped, 5 info ===
+  FAIL G1 configured Discord OAuth redirects to discord.com with a signed state — HTTP 503 Location=
+Reports: arena-artifacts/11-deployed-live-verify.json, arena-artifacts/11-deployed-live-verify.md

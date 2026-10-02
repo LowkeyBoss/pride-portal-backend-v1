@@ -1,0 +1,56 @@
+{
+  "generatedAt": "2026-10-02T14:32:10.258Z",
+  "stage": "post",
+  "backend": "http://127.0.0.1:3000",
+  "origin": "https://staff-portal-dev-v1.vercel.app",
+  "durationMs": 6342,
+  "counts": {
+    "PASS": 5,
+    "FAIL": 0,
+    "BLOCKED": 0,
+    "INFO": 0
+  },
+  "results": [
+    {
+      "id": "A0",
+      "section": "authentication",
+      "title": "every synthetic account can sign in (cookie + CSRF issued)",
+      "status": "PASS",
+      "detail": "owner,admin,senior,mod,junior",
+      "severity": "critical"
+    },
+    {
+      "id": "P0",
+      "section": "persistence-after-restart",
+      "title": "the pre-restart marker is still present after a backend restart",
+      "status": "PASS",
+      "detail": "marker=chg_c77626aa9de8b861c3a4dc78 rows=7",
+      "severity": "critical"
+    },
+    {
+      "id": "P1",
+      "section": "persistence-after-restart",
+      "title": "the marker kept its post-update value",
+      "status": "PASS",
+      "detail": "second value after update",
+      "severity": "critical"
+    },
+    {
+      "id": "P2",
+      "section": "persistence-after-restart",
+      "title": "indexes survived the restart (a protected read still works)",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "P3",
+      "section": "persistence-after-restart",
+      "title": "a duplicate username is still refused after the restart",
+      "status": "PASS",
+      "detail": "HTTP 409 conflict",
+      "severity": "critical"
+    }
+  ],
+  "fatalError": null
+}

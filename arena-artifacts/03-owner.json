@@ -1,0 +1,954 @@
+{
+  "target": {
+    "scheme": "mongodb+srv",
+    "host": "cluster0.chxbvhp.mongodb.net",
+    "uriSpecifiesDatabase": false,
+    "uriDatabase": null,
+    "mongodbDbOverride": null,
+    "effectiveDatabase": "pridehaven",
+    "redactedUri": "mongodb+srv://<redacted>@cluster0.chxbvhp.mongodb.net/?appName=Cluster0"
+  },
+  "connection": {
+    "ok": true
+  },
+  "topology": {
+    "setName": "atlas-jvxm8k-shard-0",
+    "isWritablePrimary": true,
+    "isReplicaSet": true,
+    "isStandalone": false,
+    "logicalSessionTimeoutMinutes": 30,
+    "maxWireVersion": 25,
+    "me": "<host>:27017"
+  },
+  "server": {
+    "version": "8.0.34",
+    "modules": 1,
+    "openssl": "n/a",
+    "replication": null,
+    "securityAuth": false
+  },
+  "transactions": {
+    "supported": true,
+    "readOnlyProbeCount": 3
+  },
+  "databasesOnCluster": null,
+  "collections": {
+    "existing": [
+      "announcementReads",
+      "announcements",
+      "applicationManagerSettings",
+      "applicationSubmissions",
+      "applications",
+      "auditLogs",
+      "backgrounds",
+      "calendarEvents",
+      "changelogs",
+      "commendations",
+      "documentBookmarks",
+      "documentCollaborators",
+      "documentRevisions",
+      "documents",
+      "evaluationSchedules",
+      "evaluations",
+      "loginEvents",
+      "notifications",
+      "permissionOverrides",
+      "permissionRevisions",
+      "profileLinks",
+      "rateLimitHits",
+      "requests",
+      "staffAccounts",
+      "staffActivity",
+      "staffHistory",
+      "staffRecords",
+      "staffSessions",
+      "suggestionVotes",
+      "suggestions",
+      "teamBulletins",
+      "teamMembers",
+      "teams",
+      "trainingAssignments",
+      "trainingModules",
+      "trainingProgress",
+      "trainingTracks"
+    ],
+    "existingCount": 37,
+    "expectedByIndexCatalog": [
+      "staffAccounts",
+      "staffSessions",
+      "loginEvents",
+      "rateLimitHits",
+      "permissionOverrides",
+      "auditLogs",
+      "staffActivity",
+      "staffRecords",
+      "staffHistory",
+      "evaluations",
+      "evaluationSchedules",
+      "trainingTracks",
+      "trainingModules",
+      "trainingProgress",
+      "trainingAssignments",
+      "documents",
+      "documentRevisions",
+      "documentCollaborators",
+      "documentBookmarks",
+      "teams",
+      "teamMembers",
+      "teamBulletins",
+      "commendations",
+      "announcements",
+      "announcementReads",
+      "requests",
+      "suggestions",
+      "suggestionVotes",
+      "calendarEvents",
+      "notifications",
+      "changelogs",
+      "applications",
+      "applicationSubmissions",
+      "profileLinks",
+      "backgrounds"
+    ],
+    "expectedMissing": []
+  },
+  "documentCounts": {
+    "announcementReads": 0,
+    "announcements": 0,
+    "applicationManagerSettings": 1,
+    "applicationSubmissions": 0,
+    "applications": 0,
+    "auditLogs": 24,
+    "backgrounds": 0,
+    "calendarEvents": 0,
+    "changelogs": 1,
+    "commendations": 0,
+    "documentBookmarks": 0,
+    "documentCollaborators": 0,
+    "documentRevisions": 0,
+    "documents": 0,
+    "evaluationSchedules": 0,
+    "evaluations": 0,
+    "loginEvents": 76,
+    "notifications": 0,
+    "permissionOverrides": 0,
+    "permissionRevisions": 1,
+    "profileLinks": 0,
+    "rateLimitHits": 4,
+    "requests": 0,
+    "staffAccounts": 3,
+    "staffActivity": 2,
+    "staffHistory": 2,
+    "staffRecords": 0,
+    "staffSessions": 7,
+    "suggestionVotes": 0,
+    "suggestions": 0,
+    "teamBulletins": 0,
+    "teamMembers": 0,
+    "teams": 0,
+    "trainingAssignments": 0,
+    "trainingModules": 0,
+    "trainingProgress": 0,
+    "trainingTracks": 0
+  },
+  "totalDocuments": 121,
+  "indexes": {
+    "liveCount": 91,
+    "live": [
+      {
+        "collection": "announcementReads",
+        "name": "_id_",
+        "key": {
+          "_id": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "announcementReads",
+        "name": "ann_idx",
+        "key": {
+          "announcementId": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "announcements",
+        "name": "_id_",
+        "key": {
+          "_id": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "announcements",
+        "name": "status_idx",
+        "key": {
+          "status": 1,
+          "createdAt": -1
+        },
+        "unique": false
+      },
+      {
+        "collection": "applicationManagerSettings",
+        "name": "_id_",
+        "key": {
+          "_id": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "applicationSubmissions",
+        "name": "_id_",
+        "key": {
+          "_id": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "applicationSubmissions",
+        "name": "app_idx",
+        "key": {
+          "applicationId": 1,
+          "createdAt": -1
+        },
+        "unique": false
+      },
+      {
+        "collection": "applicationSubmissions",
+        "name": "created_idx",
+        "key": {
+          "createdAt": -1,
+          "_id": -1
+        },
+        "unique": false
+      },
+      {
+        "collection": "applications",
+        "name": "_id_",
+        "key": {
+          "_id": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "applications",
+        "name": "slug_uq",
+        "key": {
+          "slug": 1
+        },
+        "unique": true
+      },
+      {
+        "collection": "auditLogs",
+        "name": "_id_",
+        "key": {
+          "_id": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "auditLogs",
+        "name": "created_idx",
+        "key": {
+          "createdAt": -1,
+          "_id": -1
+        },
+        "unique": false
+      },
+      {
+        "collection": "auditLogs",
+        "name": "actor_idx",
+        "key": {
+          "actorId": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "auditLogs",
+        "name": "action_idx",
+        "key": {
+          "action": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "backgrounds",
+        "name": "_id_",
+        "key": {
+          "_id": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "backgrounds",
+        "name": "owner_idx",
+        "key": {
+          "ownerId": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "calendarEvents",
+        "name": "_id_",
+        "key": {
+          "_id": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "calendarEvents",
+        "name": "start_idx",
+        "key": {
+          "startsAt": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "changelogs",
+        "name": "_id_",
+        "key": {
+          "_id": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "changelogs",
+        "name": "released_idx",
+        "key": {
+          "releasedAt": -1
+        },
+        "unique": false
+      },
+      {
+        "collection": "commendations",
+        "name": "_id_",
+        "key": {
+          "_id": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "commendations",
+        "name": "staff_idx",
+        "key": {
+          "staffId": 1,
+          "createdAt": -1
+        },
+        "unique": false
+      },
+      {
+        "collection": "documentBookmarks",
+        "name": "_id_",
+        "key": {
+          "_id": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "documentBookmarks",
+        "name": "staff_idx",
+        "key": {
+          "staffId": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "documentCollaborators",
+        "name": "_id_",
+        "key": {
+          "_id": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "documentCollaborators",
+        "name": "doc_idx",
+        "key": {
+          "documentId": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "documentCollaborators",
+        "name": "staff_idx",
+        "key": {
+          "staffId": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "documentRevisions",
+        "name": "_id_",
+        "key": {
+          "_id": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "documentRevisions",
+        "name": "revision_uq",
+        "key": {
+          "documentId": 1,
+          "version": -1
+        },
+        "unique": true
+      },
+      {
+        "collection": "documents",
+        "name": "_id_",
+        "key": {
+          "_id": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "documents",
+        "name": "slug_uq",
+        "key": {
+          "slug": 1
+        },
+        "unique": true
+      },
+      {
+        "collection": "documents",
+        "name": "category_idx",
+        "key": {
+          "category": 1,
+          "status": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "evaluationSchedules",
+        "name": "_id_",
+        "key": {
+          "_id": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "evaluationSchedules",
+        "name": "staff_uq",
+        "key": {
+          "staffId": 1
+        },
+        "unique": true
+      },
+      {
+        "collection": "evaluations",
+        "name": "_id_",
+        "key": {
+          "_id": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "evaluations",
+        "name": "staff_idx",
+        "key": {
+          "staffId": 1,
+          "createdAt": -1
+        },
+        "unique": false
+      },
+      {
+        "collection": "evaluations",
+        "name": "evaluator_idx",
+        "key": {
+          "evaluatorId": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "loginEvents",
+        "name": "_id_",
+        "key": {
+          "_id": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "loginEvents",
+        "name": "staff_idx",
+        "key": {
+          "staffId": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "loginEvents",
+        "name": "created_idx",
+        "key": {
+          "createdAt": -1,
+          "_id": -1
+        },
+        "unique": false
+      },
+      {
+        "collection": "notifications",
+        "name": "_id_",
+        "key": {
+          "_id": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "notifications",
+        "name": "staff_idx",
+        "key": {
+          "staffId": 1,
+          "createdAt": -1
+        },
+        "unique": false
+      },
+      {
+        "collection": "permissionOverrides",
+        "name": "_id_",
+        "key": {
+          "_id": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "permissionOverrides",
+        "name": "override_uq",
+        "key": {
+          "scope": 1,
+          "subject": 1,
+          "permission": 1
+        },
+        "unique": true
+      },
+      {
+        "collection": "permissionRevisions",
+        "name": "_id_",
+        "key": {
+          "_id": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "profileLinks",
+        "name": "_id_",
+        "key": {
+          "_id": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "profileLinks",
+        "name": "staff_idx",
+        "key": {
+          "staffId": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "rateLimitHits",
+        "name": "_id_",
+        "key": {
+          "_id": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "rateLimitHits",
+        "name": "ttl_expires",
+        "key": {
+          "expiresAt": 1
+        },
+        "unique": false,
+        "expireAfterSeconds": 0
+      },
+      {
+        "collection": "rateLimitHits",
+        "name": "bucket_idx",
+        "key": {
+          "bucket": 1,
+          "createdAt": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "requests",
+        "name": "_id_",
+        "key": {
+          "_id": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "requests",
+        "name": "status_idx",
+        "key": {
+          "status": 1,
+          "createdAt": -1
+        },
+        "unique": false
+      },
+      {
+        "collection": "staffAccounts",
+        "name": "_id_",
+        "key": {
+          "_id": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "staffAccounts",
+        "name": "username_uq",
+        "key": {
+          "username": 1
+        },
+        "unique": true
+      },
+      {
+        "collection": "staffAccounts",
+        "name": "staff_code_uq",
+        "key": {
+          "staffCode": 1
+        },
+        "unique": true
+      },
+      {
+        "collection": "staffAccounts",
+        "name": "discord_uq",
+        "key": {
+          "discordId": 1
+        },
+        "unique": true,
+        "partialFilterExpression": {
+          "discordId": {
+            "$type": "string"
+          }
+        }
+      },
+      {
+        "collection": "staffAccounts",
+        "name": "rank_idx",
+        "key": {
+          "rank": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "staffAccounts",
+        "name": "status_idx",
+        "key": {
+          "status": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "staffAccounts",
+        "name": "active_owner_uq",
+        "key": {
+          "rank": 1,
+          "archivedAt": 1
+        },
+        "unique": true,
+        "partialFilterExpression": {
+          "rank": "owner",
+          "archivedAt": null
+        }
+      },
+      {
+        "collection": "staffActivity",
+        "name": "_id_",
+        "key": {
+          "_id": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "staffActivity",
+        "name": "created_idx",
+        "key": {
+          "createdAt": -1
+        },
+        "unique": false
+      },
+      {
+        "collection": "staffActivity",
+        "name": "staff_idx",
+        "key": {
+          "staffId": 1,
+          "createdAt": -1
+        },
+        "unique": false
+      },
+      {
+        "collection": "staffHistory",
+        "name": "_id_",
+        "key": {
+          "_id": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "staffHistory",
+        "name": "staff_idx",
+        "key": {
+          "staffId": 1,
+          "occurredAt": -1
+        },
+        "unique": false
+      },
+      {
+        "collection": "staffRecords",
+        "name": "_id_",
+        "key": {
+          "_id": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "staffRecords",
+        "name": "staff_idx",
+        "key": {
+          "staffId": 1,
+          "createdAt": -1
+        },
+        "unique": false
+      },
+      {
+        "collection": "staffSessions",
+        "name": "_id_",
+        "key": {
+          "_id": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "staffSessions",
+        "name": "staff_idx",
+        "key": {
+          "staffId": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "staffSessions",
+        "name": "active_idx",
+        "key": {
+          "revokedAt": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "staffSessions",
+        "name": "ttl_expires",
+        "key": {
+          "absoluteExpiresAt": 1
+        },
+        "unique": false,
+        "expireAfterSeconds": 0
+      },
+      {
+        "collection": "suggestionVotes",
+        "name": "_id_",
+        "key": {
+          "_id": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "suggestionVotes",
+        "name": "sug_idx",
+        "key": {
+          "suggestionId": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "suggestions",
+        "name": "_id_",
+        "key": {
+          "_id": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "suggestions",
+        "name": "status_idx",
+        "key": {
+          "status": 1,
+          "createdAt": -1
+        },
+        "unique": false
+      },
+      {
+        "collection": "teamBulletins",
+        "name": "_id_",
+        "key": {
+          "_id": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "teamBulletins",
+        "name": "team_idx",
+        "key": {
+          "teamId": 1,
+          "createdAt": -1
+        },
+        "unique": false
+      },
+      {
+        "collection": "teamMembers",
+        "name": "_id_",
+        "key": {
+          "_id": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "teamMembers",
+        "name": "team_idx",
+        "key": {
+          "teamId": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "teams",
+        "name": "_id_",
+        "key": {
+          "_id": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "teams",
+        "name": "slug_uq",
+        "key": {
+          "slug": 1
+        },
+        "unique": true
+      },
+      {
+        "collection": "trainingAssignments",
+        "name": "_id_",
+        "key": {
+          "_id": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "trainingAssignments",
+        "name": "assignment_uq",
+        "key": {
+          "staffId": 1,
+          "moduleId": 1
+        },
+        "unique": true
+      },
+      {
+        "collection": "trainingAssignments",
+        "name": "staff_track_idx",
+        "key": {
+          "staffId": 1,
+          "trackId": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "trainingAssignments",
+        "name": "track_idx",
+        "key": {
+          "trackId": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "trainingModules",
+        "name": "_id_",
+        "key": {
+          "_id": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "trainingModules",
+        "name": "slug_uq",
+        "key": {
+          "slug": 1
+        },
+        "unique": true
+      },
+      {
+        "collection": "trainingModules",
+        "name": "track_idx",
+        "key": {
+          "trackId": 1,
+          "order": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "trainingProgress",
+        "name": "_id_",
+        "key": {
+          "_id": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "trainingProgress",
+        "name": "progress_uq",
+        "key": {
+          "staffId": 1,
+          "moduleId": 1
+        },
+        "unique": true
+      },
+      {
+        "collection": "trainingTracks",
+        "name": "_id_",
+        "key": {
+          "_id": 1
+        },
+        "unique": false
+      },
+      {
+        "collection": "trainingTracks",
+        "name": "status_idx",
+        "key": {
+          "status": 1,
+          "order": 1
+        },
+        "unique": false
+      }
+    ]
+  },
+  "indexVerification": {
+    "catalogSource": "src/db/mongo.ts (parsed)",
+    "expected": 52,
+    "verified": 52,
+    "missing": [],
+    "mismatched": [],
+    "extraOnServer": [
+      "trainingAssignments.assignment_uq {moduleId:1,staffId:1}",
+      "trainingModules.slug_uq {slug:1}"
+    ]
+  },
+  "owner": [
+    {
+      "username": "owner",
+      "staffCode": "PH-0001",
+      "rank": "owner",
+      "status": "active",
+      "archivedAt": "active-slot",
+      "tokenVersion": 2,
+      "mustChangePassword": false,
+      "hashPresent": true,
+      "hashIsScryptEnvelope": true,
+      "hashLength": 168,
+      "plaintextFieldPresent": false
+    }
+  ],
+  "syntheticAccountsByRank": {
+    "junior_mod": 2,
+    "owner": 1
+  }
+}

@@ -1,0 +1,490 @@
+{
+  "baseUrl": "https://pride-portal-backend-v1-eta.vercel.app",
+  "frontendOrigin": "https://staff-portal-dev-v1.vercel.app",
+  "authenticated": false,
+  "mutate": false,
+  "startedAt": "2026-10-02T14:32:23.380Z",
+  "finishedAt": "2026-10-02T14:32:41.215Z",
+  "summary": {
+    "PASS": 51,
+    "FAIL": 1,
+    "SKIP": 2,
+    "INFO": 5,
+    "failedCritical": 1,
+    "failedHardening": 0
+  },
+  "results": [
+    {
+      "id": "A1",
+      "section": "A. Deployment & health",
+      "title": "GET /api/health is 200 with ok=true",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "A2",
+      "section": "A. Deployment & health",
+      "title": "database reports connected",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "A3",
+      "section": "A. Deployment & health",
+      "title": "media (Cloudinary)",
+      "status": "INFO",
+      "detail": "configured",
+      "severity": "info"
+    },
+    {
+      "id": "A3b",
+      "section": "A. Deployment & health",
+      "title": "the unauthenticated health probe does not publish the CORS allow-list",
+      "status": "PASS",
+      "detail": "",
+      "severity": "hardening"
+    },
+    {
+      "id": "A4",
+      "section": "A. Deployment & health",
+      "title": "deployed build",
+      "status": "INFO",
+      "detail": "env=production commit=542be07 ref=main",
+      "severity": "info"
+    },
+    {
+      "id": "A5",
+      "section": "A. Deployment & health",
+      "title": "deployed CORS_ORIGINS recognises https://staff-portal-dev-v1.vercel.app",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "A6",
+      "section": "A. Deployment & health",
+      "title": "cookie mode on deployment",
+      "status": "INFO",
+      "detail": "{\"sameSite\":\"none\",\"secure\":true,\"domainScoped\":false}",
+      "severity": "info"
+    },
+    {
+      "id": "B1",
+      "section": "B. CORS (what the browser inspects)",
+      "title": "preflight POST /api/auth/login from the frontend origin -> 2xx",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "B2",
+      "section": "B. CORS (what the browser inspects)",
+      "title": "preflight echoes the exact origin + Allow-Credentials: true",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "B3",
+      "section": "B. CORS (what the browser inspects)",
+      "title": "preflight allows POST and the CSRF / content-type headers",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "B4",
+      "section": "B. CORS (what the browser inspects)",
+      "title": "preflight sets Vary: Origin",
+      "status": "PASS",
+      "detail": "",
+      "severity": "hardening"
+    },
+    {
+      "id": "B5",
+      "section": "B. CORS (what the browser inspects)",
+      "title": "GET /api/auth/session -> 200 + ACAO echo + credentials",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "B6",
+      "section": "B. CORS (what the browser inspects)",
+      "title": "unauthenticated session probe body is { authenticated:false, user:null }",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "B7",
+      "section": "B. CORS (what the browser inspects)",
+      "title": "POST /api/auth/login with bad credentials -> 401 invalid_credentials",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "B8",
+      "section": "B. CORS (what the browser inspects)",
+      "title": "...and the 401 still carries CORS headers (browser can read it)",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "B9",
+      "section": "B. CORS (what the browser inspects)",
+      "title": "401 on a protected route carries CORS headers",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "B10",
+      "section": "B. CORS (what the browser inspects)",
+      "title": "disallowed origin: preflight rejected (403) with no CORS headers",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "B11",
+      "section": "B. CORS (what the browser inspects)",
+      "title": "disallowed origin: response carries no CORS headers",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "B12",
+      "section": "B. CORS (what the browser inspects)",
+      "title": "`Origin: null` is never allowed",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "B13",
+      "section": "B. CORS (what the browser inspects)",
+      "title": "cross-site POST from a disallowed origin is refused (403)",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "B14",
+      "section": "B. CORS (what the browser inspects)",
+      "title": "404 for an unknown API route carries CORS headers",
+      "status": "PASS",
+      "detail": "",
+      "severity": "hardening"
+    },
+    {
+      "id": "B15",
+      "section": "B. CORS (what the browser inspects)",
+      "title": "404 for an unknown API route is JSON { error, code }",
+      "status": "PASS",
+      "detail": "",
+      "severity": "hardening"
+    },
+    {
+      "id": "B16",
+      "section": "B. CORS (what the browser inspects)",
+      "title": "405 (wrong method) carries CORS headers",
+      "status": "PASS",
+      "detail": "",
+      "severity": "hardening"
+    },
+    {
+      "id": "B19",
+      "section": "B. CORS (what the browser inspects)",
+      "title": "trailing-slash URL (/api/auth/session/) is served directly with CORS headers, not redirected",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "B20",
+      "section": "B. CORS (what the browser inspects)",
+      "title": "preflight on a trailing-slash URL (/api/auth/login/) succeeds (browsers cannot follow redirects on preflight)",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "B21",
+      "section": "B. CORS (what the browser inspects)",
+      "title": "double-slash URL (//api/auth/session — e.g. API base URL with a trailing slash + '/api/...')",
+      "status": "INFO",
+      "detail": "HTTP 308 -> /api/auth/session ACAO=none (a redirect has no CORS headers; the frontend must not emit '//api')",
+      "severity": "info"
+    },
+    {
+      "id": "B17",
+      "section": "B. CORS (what the browser inspects)",
+      "title": "preflight succeeds on 18 sampled routes",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "B18",
+      "section": "B. CORS (what the browser inspects)",
+      "title": "never `Access-Control-Allow-Origin: *` together with credentials",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "B2.1",
+      "section": "B2. Cookie configuration visible without credentials",
+      "title": "POST /api/auth/logout (no session) -> 200 with CORS headers",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "B2.2",
+      "section": "B2. Cookie configuration visible without credentials",
+      "title": "session cookie attributes: HttpOnly, Path=/, Max-Age=0 on logout",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "B2.3",
+      "section": "B2. Cookie configuration visible without credentials",
+      "title": "CSRF cookie is readable by JS (not HttpOnly)",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "B2.4",
+      "section": "B2. Cookie configuration visible without credentials",
+      "title": "cookies are Secure",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "B2.5",
+      "section": "B2. Cookie configuration visible without credentials",
+      "title": "cookies use SameSite=none (a cross-site frontend REQUIRES None => COOKIE_SAMESITE=none on the backend)",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "B3.1",
+      "section": "B3. Response hardening headers",
+      "title": "API responses are `X-Content-Type-Options: nosniff` and `Cache-Control: ...no-store`",
+      "status": "PASS",
+      "detail": "",
+      "severity": "hardening"
+    },
+    {
+      "id": "B3.2",
+      "section": "B3. Response hardening headers",
+      "title": "API responses lock down framing and content (`X-Frame-Options: DENY`, CSP `default-src 'none'`)",
+      "status": "PASS",
+      "detail": "",
+      "severity": "hardening"
+    },
+    {
+      "id": "B3.3",
+      "section": "B3. Response hardening headers",
+      "title": "HSTS is sent over https",
+      "status": "PASS",
+      "detail": "",
+      "severity": "hardening"
+    },
+    {
+      "id": "B3.4",
+      "section": "B3. Response hardening headers",
+      "title": "no framework fingerprint (`X-Powered-By`)",
+      "status": "PASS",
+      "detail": "",
+      "severity": "hardening"
+    },
+    {
+      "id": "B3.5",
+      "section": "B3. Response hardening headers",
+      "title": "every response carries an X-Request-Id for log correlation",
+      "status": "PASS",
+      "detail": "",
+      "severity": "hardening"
+    },
+    {
+      "id": "B3.6",
+      "section": "B3. Response hardening headers",
+      "title": "`Vary` includes Origin (a shared cache must never serve one origin's CORS answer to another)",
+      "status": "PASS",
+      "detail": "",
+      "severity": "hardening"
+    },
+    {
+      "id": "C1",
+      "section": "C. Intentionally unavailable routes stay unavailable",
+      "title": "12 setup/seed/register/reset/debug paths all return 404",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "D1",
+      "section": "D. Unauthenticated access is refused",
+      "title": "37 protected GET routes -> 401 { code: unauthorized }",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "D2",
+      "section": "D. Unauthenticated access is refused",
+      "title": "14 protected mutations without a session -> 401",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "D3",
+      "section": "D. Unauthenticated access is refused",
+      "title": "forged Bearer token -> 401",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "D4",
+      "section": "D. Unauthenticated access is refused",
+      "title": "forged session cookie -> unauthenticated",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "E1",
+      "section": "E. Input validation on public endpoints",
+      "title": "login: malformed JSON -> 400",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "E2",
+      "section": "E. Input validation on public endpoints",
+      "title": "login: JSON `null` body -> 400 (not a 500)",
+      "status": "PASS",
+      "detail": "",
+      "severity": "hardening"
+    },
+    {
+      "id": "E3",
+      "section": "E. Input validation on public endpoints",
+      "title": "login: JSON array body -> 400",
+      "status": "PASS",
+      "detail": "",
+      "severity": "hardening"
+    },
+    {
+      "id": "E4",
+      "section": "E. Input validation on public endpoints",
+      "title": "login: missing fields -> 400",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "E5",
+      "section": "E. Input validation on public endpoints",
+      "title": "login: `identifier` instead of `username` -> 400",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "E6",
+      "section": "E. Input validation on public endpoints",
+      "title": "login: NoSQL operator objects -> 400",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "E7",
+      "section": "E. Input validation on public endpoints",
+      "title": "login: oversized body -> 413",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "E8",
+      "section": "E. Input validation on public endpoints",
+      "title": "public application POST is refused (400 missing fields, or 404 while closed)",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "F1",
+      "section": "F. Public applications contract",
+      "title": "GET /api/public/applications matches { open, closedMessage, opensAt, form }",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "F2",
+      "section": "F. Public applications contract",
+      "title": "CORS headers present for the frontend origin",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "F3",
+      "section": "F. Public applications contract",
+      "title": "public application state",
+      "status": "INFO",
+      "detail": "open=true form=appform_22d49f42fca5a89136487416",
+      "severity": "info"
+    },
+    {
+      "id": "F4",
+      "section": "F. Public applications contract",
+      "title": "the published form uses the complete frontend question/settings DTO",
+      "status": "PASS",
+      "detail": "",
+      "severity": "critical"
+    },
+    {
+      "id": "G1",
+      "section": "G. Discord OAuth (external dependency)",
+      "title": "configured Discord OAuth redirects to discord.com with a signed state",
+      "status": "FAIL",
+      "detail": "HTTP 503 Location=",
+      "severity": "critical"
+    },
+    {
+      "id": "H1",
+      "section": "H. Rate limiting (disposable environments only)",
+      "title": "login rate limit burst",
+      "status": "SKIP",
+      "detail": "only runs with LIVE_E2E=1 so production accounts are never locked out",
+      "severity": "info"
+    },
+    {
+      "id": "I0",
+      "section": "I. Authenticated sequence",
+      "title": "authenticated checks",
+      "status": "SKIP",
+      "detail": "LIVE_USERNAME / LIVE_PASSWORD not provided (use env vars or CI secrets)",
+      "severity": "info"
+    }
+  ]
+}

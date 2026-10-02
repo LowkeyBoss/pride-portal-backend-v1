@@ -1,0 +1,16 @@
+[info] owner-login: owner session established (rank owner, PH-0001)
+[info] owner-login: owner still has mustChangePassword=true — rotating through POST /auth/password (the real first-login flow)
+
+OWNER_NEW_PASSWORD=<printed once in this job log>
+
+[info] staff-accounts: created arena.test.admin as admin (PH-0004)
+[info] staff-accounts: created arena.test.senior as senior_mod (PH-0005)
+[info] staff-accounts: created arena.test.mod as moderator (PH-0006)
+[info] staff-accounts: created arena.test.junior as junior_mod (PH-0007)
+[info] staff-accounts: created arena.test.onleave as junior_mod (PH-0008)
+[info] staff-accounts: created arena.test.left as junior_mod (PH-0009)
+[fail] training-catalog: POST /api/training/catalog -> HTTP 409 {"error":"That value is already in use.","code":"conflict"}
+[fail] training-assignments-and-progress: POST /api/training -> HTTP 404 {"error":"Training module not found.","code":"not_found"}
+[fail] audit-and-notification-sources: no audit entries were produced by the mutations above
+
+Provisioning finished in 97.4s — 14/16 steps ok. Report: arena-artifacts/07-provision.json

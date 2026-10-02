@@ -1,0 +1,96 @@
+
+> build
+> next build
+
+▲ Next.js 16.3.8 (Turbopack)
+- Environments: .env
+✓ Running next.config.ts took 33ms
+⚠ No build cache found. Please configure build caching for faster rebuilds. Read more: https://nextjs.org/docs/messages/no-cache
+Attention: Next.js now collects completely anonymous telemetry regarding usage.
+This information is used to shape Next.js' roadmap and prioritize features.
+You can learn more, including how to opt-out if you'd not like to participate in this anonymous program, by visiting the following URL:
+https://nextjs.org/telemetry
+
+
+  Creating an optimized production build ...
+✓ Compiled successfully in 10.4s
+  Running TypeScript ...
+  Finished TypeScript in 7.6s ...
+  Collecting page data using 1 worker ...
+  Generating static pages using 1 worker (0/3) ...
+✓ Generating static pages using 1 worker (3/3) in 150ms
+  Finalizing page optimization ...
+
+Route (app)
+┌ ○ /
+├ ○ /_not-found
+├ ƒ /api/[...path]
+├ ƒ /api/admin/login-history
+├ ƒ /api/admin/sessions
+├ ƒ /api/analytics
+├ ƒ /api/announcements
+├ ƒ /api/announcements/[id]
+├ ƒ /api/announcements/[id]/read
+├ ƒ /api/applications
+├ ƒ /api/applications/privacy
+├ ƒ /api/applications/submissions
+├ ƒ /api/audit
+├ ƒ /api/auth/discord
+├ ƒ /api/auth/discord/callback
+├ ƒ /api/auth/impersonation
+├ ƒ /api/auth/login
+├ ƒ /api/auth/login-history
+├ ƒ /api/auth/logout
+├ ƒ /api/auth/password
+├ ƒ /api/auth/session
+├ ƒ /api/auth/session/renew
+├ ƒ /api/auth/sessions
+├ ƒ /api/backgrounds
+├ ƒ /api/calendar-events
+├ ƒ /api/changelogs
+├ ƒ /api/commendations
+├ ƒ /api/commendations/[id]
+├ ƒ /api/dashboard/summary
+├ ƒ /api/documents
+├ ƒ /api/documents/bookmarks
+├ ƒ /api/documents/collaborators
+├ ƒ /api/documents/order
+├ ƒ /api/documents/revisions
+├ ƒ /api/evaluation-schedules
+├ ƒ /api/evaluations
+├ ƒ /api/evaluations/templates
+├ ƒ /api/health
+├ ƒ /api/media/sign
+├ ƒ /api/notifications
+├ ƒ /api/permissions
+├ ƒ /api/permissions/effective
+├ ƒ /api/permissions/targets
+├ ƒ /api/profile-links
+├ ƒ /api/public/applications
+├ ƒ /api/records
+├ ƒ /api/requests
+├ ƒ /api/search
+├ ƒ /api/settings
+├ ƒ /api/staff
+├ ƒ /api/staff-records
+├ ƒ /api/staff/[id]
+├ ƒ /api/staff/[id]/applications
+├ ƒ /api/staff/activity
+├ ƒ /api/staff/administration
+├ ƒ /api/staff/history
+├ ƒ /api/suggestions
+├ ƒ /api/suggestions/[id]/vote
+├ ƒ /api/teams
+├ ƒ /api/teams/[id]
+├ ƒ /api/teams/[id]/bulletins
+├ ƒ /api/teams/[id]/members
+├ ƒ /api/training
+├ ƒ /api/training/assignments
+└ ƒ /api/training/catalog
+
+
+ƒ Proxy (Middleware)
+
+○  (Static)   prerendered as static content
+ƒ  (Dynamic)  server-rendered on demand
+

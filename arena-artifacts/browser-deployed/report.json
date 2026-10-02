@@ -1,0 +1,49 @@
+{
+  "generatedAt": "2026-10-02T14:32:46.438Z",
+  "frontend": "https://staff-portal-dev-v1.vercel.app",
+  "api": "https://pride-portal-backend-v1-eta.vercel.app",
+  "counts": {
+    "PASS": 3,
+    "FAIL": 2,
+    "BLOCKED": 1,
+    "INFO": 0
+  },
+  "results": [
+    {
+      "id": "B1",
+      "title": "a Chromium binary can be launched",
+      "status": "PASS",
+      "detail": "153.0.8010.12"
+    },
+    {
+      "id": "B2",
+      "title": "the deployed frontend responds",
+      "status": "PASS",
+      "detail": "HTTP 200 from https://staff-portal-dev-v1.vercel.app"
+    },
+    {
+      "id": "B3",
+      "title": "the frontend build has NEXT_PUBLIC_API_URL configured",
+      "status": "FAIL",
+      "detail": "Pride Haven STAFF PORTAL Internal staff platform Welcome back. Your team is waiting. The official headquarters for the Pride Haven staff team. Handbook, training, evaluations, calendar and everything"
+    },
+    {
+      "id": "B4",
+      "title": "a login form is rendered",
+      "status": "FAIL",
+      "detail": "username inputs=0"
+    },
+    {
+      "id": "B5",
+      "title": "browser login",
+      "status": "BLOCKED",
+      "detail": "no login form on the deployed frontend"
+    },
+    {
+      "id": "B15",
+      "title": "a cross-site page cannot read the backend session (browser-enforced)",
+      "status": "PASS",
+      "detail": "{\"error\":\"Failed to fetch\"}"
+    }
+  ]
+}

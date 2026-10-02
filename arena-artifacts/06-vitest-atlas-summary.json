@@ -1,0 +1,307 @@
+{
+  "testFiles": 140,
+  "passed": 287,
+  "failed": 21,
+  "pending": 0,
+  "files": [
+    {
+      "file": "authorization.integration.test.ts",
+      "passed": 8,
+      "failed": 5,
+      "skipped": 0
+    },
+    {
+      "file": "data.integration.test.ts",
+      "passed": 10,
+      "failed": 2,
+      "skipped": 0
+    },
+    {
+      "file": "document-routes.test.ts",
+      "passed": 11,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "file": "evaluation-training.contract.test.ts",
+      "passed": 15,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "file": "evaluation-training.integration.test.ts",
+      "passed": 24,
+      "failed": 2,
+      "skipped": 0
+    },
+    {
+      "file": "integration.test.ts",
+      "passed": 18,
+      "failed": 3,
+      "skipped": 0
+    },
+    {
+      "file": "metrics.integration.test.ts",
+      "passed": 7,
+      "failed": 2,
+      "skipped": 0
+    },
+    {
+      "file": "proxy.test.ts",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "file": "resources.integration.test.ts",
+      "passed": 14,
+      "failed": 6,
+      "skipped": 0
+    },
+    {
+      "file": "routes.test.ts",
+      "passed": 11,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "file": "session.integration.test.ts",
+      "passed": 17,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "file": "test-data-script-guards.test.ts",
+      "passed": 11,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "file": "mongo.test.ts",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "file": "application-profile-dto.test.ts",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "file": "applications-dto.test.ts",
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "file": "auth-csrf.test.ts",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "file": "auth-tokens.test.ts",
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "file": "background-dto.test.ts",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "file": "calendar-dto.test.ts",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "file": "changelog-dto.test.ts",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "file": "cookies.test.ts",
+      "passed": 10,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "file": "cors.test.ts",
+      "passed": 19,
+      "failed": 1,
+      "skipped": 0
+    },
+    {
+      "file": "discord.test.ts",
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "file": "document-diff.test.ts",
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "file": "document-dto.test.ts",
+      "passed": 4,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "file": "document-revision-dto.test.ts",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "file": "env-origins.test.ts",
+      "passed": 12,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "file": "http.test.ts",
+      "passed": 26,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "file": "media.test.ts",
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "file": "notification-dto.test.ts",
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "file": "permissions.test.ts",
+      "passed": 12,
+      "failed": 0,
+      "skipped": 0
+    },
+    {
+      "file": "settings-dto.test.ts",
+      "passed": 6,
+      "failed": 0,
+      "skipped": 0
+    }
+  ],
+  "failures": [
+    {
+      "file": "authorization.integration.test.ts",
+      "name": "reads: 200 with the permission, 403 `forbidden` without it",
+      "message": "Error: STACK_TRACE_ERROR\n    at task (file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/@vitest/runner/dist/chunk-hooks.js:638:27)\n    at Object.<anonymous> (file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/@vitest/runner/dist/chunk-hooks.js:662:16)\n    at Object.<anonymous> (file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/@vitest/runner/dist/chunk-hooks.js:458:28)\n    at chain (file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/@vitest/runner/dist/chunk-hooks.js:369:14)\n    at /home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/src/authorization.integration.test.ts:137:3\n    at file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/@vitest/runner/dist/chunk-hooks.js:734:40\n    at runWithSuite (file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/@vitest/runner/dist/chunk-hooks.js:1849:8)\n    at Object.collect (file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/@vitest/runner/dist/chunk-hooks.js:734:10)\n    at Object.collect (file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/@vitest/runner/dist/chunk-hooks.js:738:54)\n    at processTicksAndRejections (node:internal/process/task_queues:103:5)\n    at collectTests (file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/nod"
+    },
+    {
+      "file": "authorization.integration.test.ts",
+      "name": "writes: 403 `forbidden` without the permission, a 4xx validation error (never 403/5xx) with it",
+      "message": "AssertionError: mod POST /api/evaluations (create:evaluations) should be denied: HTTP 400 {\"error\":\"`action` is required.\",\"code\":\"bad_request\"}\njunior POST /api/evaluations (create:evaluations) should be denied: HTTP 400 {\"error\":\"`action` is required.\",\"code\":\"bad_request\"}: expected [ …(2) ] to deeply equal []\n    at /home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/src/authorization.integration.test.ts:176:43\n    at processTicksAndRejections (node:internal/process/task_queues:103:5)\n    at file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/@vitest/runner/dist/chunk-hooks.js:752:20"
+    },
+    {
+      "file": "authorization.integration.test.ts",
+      "name": "another staff member's profile and effective permissions need the matching permission",
+      "message": "AssertionError: expected 200 to be 403 // Object.is equality\n    at /home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/src/authorization.integration.test.ts:304:25\n    at processTicksAndRejections (node:internal/process/task_queues:103:5)\n    at file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/@vitest/runner/dist/chunk-hooks.js:752:20"
+    },
+    {
+      "file": "authorization.integration.test.ts",
+      "name": "a senior mod cannot file records or evaluations about an admin, the owner, a peer or themselves",
+      "message": "AssertionError: HTTP 400 {\"error\":\"`type` must be one of: verbal_warning, formal_warning, written_warning, final_warning, other_warning, task_assigned, task_completed, missed_task, overdue_task, performance_concern, performance_improvement, conduct_concern, policy_concern, attendance_concern, activity_concern, probation, suspension, demotion_restriction, administrative_action, recognition, other_record.\",\"code\":\"bad_reque: expected 400 to be 403 // Object.is equality\n    at /home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/src/authorization.integration.test.ts:334:45\n    at processTicksAndRejections (node:internal/process/task_queues:103:5)\n    at file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/@vitest/runner/dist/chunk-hooks.js:752:20"
+    },
+    {
+      "file": "authorization.integration.test.ts",
+      "name": "terminating an account revokes its live sessions at once and blocks login",
+      "message": "AssertionError: HTTP 403 {\"error\":\"Missing required permission: manage:staff_termination.\",\"code\":\"forbidden\"}: expected 403 to be 200 // Object.is equality\n    at /home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/src/authorization.integration.test.ts:514:53\n    at processTicksAndRejections (node:internal/process/task_queues:103:5)\n    at file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/@vitest/runner/dist/chunk-hooks.js:752:20"
+    },
+    {
+      "file": "data.integration.test.ts",
+      "name": "commendations, warnings, evaluations, training and rank/standing changes each notify the person concerned",
+      "message": "AssertionError: {\"evaluation\":{\"id\":\"eval_2972eb854f1f34816e877bcb\",\"staffId\":\"staff_1f5d53be840d53d1e0f1c8ad\",\"evaluatorId\":\"staff_d8d01a5b16a5d707f63038b5\",\"evaluationDate\":\"2026-10-02T14:26:58.833Z\",\"period\":\"Q1 2027\",\"status\":\"completed\",\"scores\":{\"moderation\":7,\"communication\":8,\"teamwork\":8,\"activity\":7,\"judg: expected 200 to be 201 // Object.is equality\n    at ok (/home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/src/data.integration.test.ts:200:46)\n    at processTicksAndRejections (node:internal/process/task_queues:103:5)\n    at /home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/src/data.integration.test.ts:213:5\n    at file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/@vitest/runner/dist/chunk-hooks.js:752:20"
+    },
+    {
+      "file": "data.integration.test.ts",
+      "name": "409: duplicate unique values are conflicts, and a repeated vote is refused",
+      "message": "AssertionError: HTTP 400 {\"error\":\"`staffSince` must use MM-DD-YYYY format.\",\"code\":\"bad_request\"}: expected 400 to be 201 // Object.is equality\n    at /home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/src/data.integration.test.ts:475:49\n    at processTicksAndRejections (node:internal/process/task_queues:103:5)\n    at file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/@vitest/runner/dist/chunk-hooks.js:752:20"
+    },
+    {
+      "file": "evaluation-training.integration.test.ts",
+      "name": "every mutation writes an audit record with the server-derived actor",
+      "message": "TypeError: Cannot read properties of undefined (reading 'filter')\n    at /home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/src/evaluation-training.integration.test.ts:315:26\n    at processTicksAndRejections (node:internal/process/task_queues:103:5)\n    at file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/@vitest/runner/dist/chunk-hooks.js:752:20"
+    },
+    {
+      "file": "evaluation-training.integration.test.ts",
+      "name": "status changes and both ordering endpoints return the contract envelopes",
+      "message": "AssertionError: expected [ Array(3) ] to deeply equal [ Array(3) ]\n    at /home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/src/evaluation-training.integration.test.ts:460:62\n    at processTicksAndRejections (node:internal/process/task_queues:103:5)\n    at file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/@vitest/runner/dist/chunk-hooks.js:752:20"
+    },
+    {
+      "file": "integration.test.ts",
+      "name": "rejects bad passwords, unknown users, and inactive accounts",
+      "message": "AssertionError: expected 401 to be 423 // Object.is equality\n    at /home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/src/integration.test.ts:72:30\n    at processTicksAndRejections (node:internal/process/task_queues:103:5)\n    at file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/@vitest/runner/dist/chunk-hooks.js:752:20"
+    },
+    {
+      "file": "integration.test.ts",
+      "name": "enforces rank ceilings and owner-only permissions",
+      "message": "AssertionError: {\"error\":\"`staffSince` must use MM-DD-YYYY format.\",\"code\":\"bad_request\"}: expected 400 to be 201 // Object.is equality\n    at /home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/src/integration.test.ts:191:56\n    at processTicksAndRejections (node:internal/process/task_queues:103:5)\n    at file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/@vitest/runner/dist/chunk-hooks.js:752:20"
+    },
+    {
+      "file": "integration.test.ts",
+      "name": "publishes open applications and accepts submissions",
+      "message": "AssertionError: {\"error\":\"`action` must be create-form or duplicate-form.\",\"code\":\"bad_request\"}: expected 400 to be 428 // Object.is equality\n    at /home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/src/integration.test.ts:459:58\n    at processTicksAndRejections (node:internal/process/task_queues:103:5)\n    at file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/@vitest/runner/dist/chunk-hooks.js:752:20"
+    },
+    {
+      "file": "metrics.integration.test.ts",
+      "name": "a fresh member has finite measured zeros and NO availability markers",
+      "message": "AssertionError: expected [ 'actionMix', 'activityScore', …(8) ] to deeply equal [ 'reportsHandled', …(9) ]\n    at /home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/src/metrics.integration.test.ts:60:57\n    at processTicksAndRejections (node:internal/process/task_queues:103:5)\n    at file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/@vitest/runner/dist/chunk-hooks.js:752:20"
+    },
+    {
+      "file": "metrics.integration.test.ts",
+      "name": "issued warnings feed actionMix and moderations; resolved requests feed tickets and response time",
+      "message": "AssertionError: expected +0 to be 1 // Object.is equality\n    at /home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/src/metrics.integration.test.ts:167:40\n    at processTicksAndRejections (node:internal/process/task_queues:103:5)\n    at file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/@vitest/runner/dist/chunk-hooks.js:752:20"
+    },
+    {
+      "file": "resources.integration.test.ts",
+      "name": "create with validation, edit by creator or manager only, archive by delete:calendar",
+      "message": "AssertionError: expected 403 to be 200 // Object.is equality\n    at /home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/src/resources.integration.test.ts:157:121\n    at processTicksAndRejections (node:internal/process/task_queues:103:5)\n    at file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/@vitest/runner/dist/chunk-hooks.js:752:20"
+    },
+    {
+      "file": "resources.integration.test.ts",
+      "name": "catalog -> assignment -> own progress, with rights, views and 404s",
+      "message": "AssertionError: expected undefined to match object { title: 'Renamed' }\n    at Proxy.<anonymous> (file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/@vitest/expect/dist/index.js:1155:10)\n    at Proxy.<anonymous> (file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/@vitest/expect/dist/index.js:1029:14)\n    at Proxy.methodWrapper (file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/chai/index.js:1686:25)\n    at /home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/src/resources.integration.test.ts:274:42\n    at processTicksAndRejections (node:internal/process/task_queues:103:5)\n    at file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/@vitest/runner/dist/chunk-hooks.js:752:20"
+    },
+    {
+      "file": "resources.integration.test.ts",
+      "name": "self-service edits are validated and persisted; editing others follows the rank hierarchy",
+      "message": "AssertionError: expected { …(39) } to match object { bio: 'Hello there', …(5) }\n(48 matching properties omitted from actual)\n    at Proxy.<anonymous> (file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/@vitest/expect/dist/index.js:1155:10)\n    at Proxy.<anonymous> (file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/@vitest/expect/dist/index.js:1029:14)\n    at Proxy.methodWrapper (file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/chai/index.js:1686:25)\n    at /home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/src/resources.integration.test.ts:329:30\n    at processTicksAndRejections (node:internal/process/task_queues:103:5)\n    at file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/@vitest/runner/dist/chunk-hooks.js:752:20"
+    },
+    {
+      "file": "resources.integration.test.ts",
+      "name": "the directory never leaks secrets, and contact details are gated by permission",
+      "message": "AssertionError: expected false to be true // Object.is equality\n    at /home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/src/resources.integration.test.ts:388:56\n    at processTicksAndRejections (node:internal/process/task_queues:103:5)\n    at file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/@vitest/runner/dist/chunk-hooks.js:752:20"
+    },
+    {
+      "file": "resources.integration.test.ts",
+      "name": "changelogs: structured entries persist, order is newest-first, rights enforced",
+      "message": "AssertionError: expected 200 to be 403 // Object.is equality\n    at /home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/src/resources.integration.test.ts:746:94\n    at processTicksAndRejections (node:internal/process/task_queues:103:5)\n    at file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/@vitest/runner/dist/chunk-hooks.js:752:20"
+    },
+    {
+      "file": "resources.integration.test.ts",
+      "name": "a public submission is stored with an immutable snapshot, reviewed by an admin, and IPs stay hidden without permission",
+      "message": "AssertionError: HTTP 400 {\"error\":\"`action` must be create-form or duplicate-form.\",\"code\":\"bad_request\"}: expected 400 to be 428 // Object.is equality\n    at /home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/src/resources.integration.test.ts:789:55\n    at processTicksAndRejections (node:internal/process/task_queues:103:5)\n    at file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/@vitest/runner/dist/chunk-hooks.js:752:20"
+    },
+    {
+      "file": "cors.test.ts",
+      "name": "supports legacy FRONTEND_ORIGIN variables",
+      "message": "AssertionError: expected false to be true // Object.is equality\n    at /home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/src/lib/cors.test.ts:49:55\n    at file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/@vitest/runner/dist/chunk-hooks.js:155:11\n    at file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/@vitest/runner/dist/chunk-hooks.js:752:26\n    at file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/@vitest/runner/dist/chunk-hooks.js:1897:20\n    at new Promise (<anonymous>)\n    at runWithTimeout (file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/@vitest/runner/dist/chunk-hooks.js:1863:10)\n    at runTest (file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/@vitest/runner/dist/chunk-hooks.js:1574:12)\n    at processTicksAndRejections (node:internal/process/task_queues:103:5)\n    at runSuite (file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/@vitest/runner/dist/chunk-hooks.js:1729:8)\n    at runSuite (file:///home/runner/work/pride-portal-backend-v1/pride-portal-backend-v1/node_modules/@vitest/runner/dist/chunk-hooks.js:1729:8)"
+    }
+  ]
+}

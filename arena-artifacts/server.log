@@ -1,0 +1,14 @@
+▲ Next.js 16.3.8
+- Local:         http://localhost:3000
+- Network:       http://0.0.0.0:3000
+✓ Ready in 149ms
+✓ Running next.config.ts took 55ms
+{"level":"info","requestId":"be3432a4-fe86-4666-b276-f027aedd32c9","route":"/api/health","method":"GET","status":200,"durationMs":1055,"timestamp":"2026-10-02T14:32:03.881Z"}
+{"level":"info","requestId":"9c48b76a-33d2-484f-9e04-99d76621f4d2","route":"/api/auth/login","method":"POST","status":200,"durationMs":2163,"timestamp":"2026-10-02T14:32:06.147Z"}
+{"level":"info","requestId":"9179bd91-c36e-4d11-9f8f-1453afa545ab","route":"/api/auth/login","method":"POST","status":200,"durationMs":669,"timestamp":"2026-10-02T14:32:06.841Z"}
+{"level":"info","requestId":"92dc64e8-f98d-411e-a5fb-6f541a9c0753","route":"/api/auth/login","method":"POST","status":200,"durationMs":691,"timestamp":"2026-10-02T14:32:07.540Z"}
+{"level":"info","requestId":"c77b87e9-5760-47a5-bd19-d1a74664d5a5","route":"/api/auth/login","method":"POST","status":200,"durationMs":666,"timestamp":"2026-10-02T14:32:08.215Z"}
+{"level":"info","requestId":"3ba89116-1c32-40cc-8737-5c41b0608afa","route":"/api/auth/login","method":"POST","status":200,"durationMs":678,"timestamp":"2026-10-02T14:32:08.900Z"}
+{"level":"info","requestId":"75a6e8a7-ee85-478b-af1f-b840ff0f56cc","route":"/api/changelogs","method":"GET","status":200,"durationMs":413,"timestamp":"2026-10-02T14:32:09.325Z"}
+{"level":"info","requestId":"4ab610a5-04f6-4a8b-ac90-e62fbead36c5","route":"/api/staff","method":"GET","status":200,"durationMs":483,"timestamp":"2026-10-02T14:32:09.817Z"}
+{"level":"info","requestId":"27995a3a-256b-4190-b587-61a690418ec7","route":"/api/staff","method":"POST","status":409,"durationMs":428,"timestamp":"2026-10-02T14:32:10.255Z"}
