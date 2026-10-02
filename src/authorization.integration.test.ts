@@ -192,11 +192,11 @@ describe.runIf(db.ready)("cross-user data access: records are 'mine' unless the 
     const { GET: getStaffRecords, POST: postStaffRecord } = await import("@/app/api/staff-records/route");
 
     const w1 = await call(postRecord, "POST", "/api/records", authed(A.owner.session, {
-      body: { staffId: A.junior.id, level: "verbal", title: "Late to shift", body: "details" },
+      body: { staffId: A.junior.id, kind: "warning", severity: "verbal", title: "Late to shift", body: "details" },
     }));
     expect(w1.status, describeResult(w1)).toBe(201);
     const w2 = await call(postRecord, "POST", "/api/records", authed(A.senior.session, {
-      body: { staffId: A.mod.id, level: "documented", title: "Missed handover" },
+      body: { staffId: A.mod.id, kind: "warning", severity: "documented", title: "Missed handover", body: "details" },
     }));
     expect(w2.status, describeResult(w2)).toBe(201);
     const note = await call(postStaffRecord, "POST", "/api/staff-records", authed(A.senior.session, {
@@ -214,6 +214,10 @@ describe.runIf(db.ready)("cross-user data access: records are 'mine' unless the 
     // `GET /records` and `GET /staff-records` both answer with the contract
     // envelope `{records: [...]}` (see frontendcontract §5).
     const staffIds = (r: CallResult) => (r.body.records as { staffId: string }[]).map((i) => i.staffId);
+    // The rows a junior mod is allowed to see are exactly their own warning.
+    const juniorRows = (await call(getRecords, "GET", "/api/records", authed(A.junior.session))).body
+      .records as Record<string, unknown>[];
+    expect(juniorRows.map((r) => [r.kind, r.severity, r.title])).toEqual([["warning", "verbal", "Late to shift"]]);
 
     // Junior: only their own staff-visible warning.
     const junior = await call(getRecords, "GET", "/api/records", authed(A.junior.session));
@@ -280,15 +284,29 @@ describe.runIf(db.ready)("cross-user data access: records are 'mine' unless the 
   it("another staff member's profile and effective permissions need the matching permission", async () => {
     const A = await seedActors("profile");
     const { GET: effective } = await import("@/app/api/permissions/effective/route");
+    const { GET: getStaff } = await import("@/app/api/staff/[id]/route");
+
+    // GET /permissions/effective is the AuthProvider gate and always describes the
+    // SIGNED-IN actor (contract §5 row 13) — it takes no staffId, and refusing the
+    // parameter is what stops a client from mistaking your own list for someone
+    // else's.
     const mine = await call(effective, "GET", "/api/permissions/effective", authed(A.junior.session));
-    expect(mine.status).toBe(200);
-    expect(mine.body.rank).toBe("junior_mod");
+    expect(mine.status, describeResult(mine)).toBe(200);
+    expect((mine.body.user as Record<string, unknown>).rank).toBe("junior_mod");
+    expect(Array.isArray(mine.body.permissions)).toBe(true);
+    expect(typeof mine.body.revision).toBe("string");
+    expect(Array.isArray(mine.body.catalog)).toBe(true);
     const theirs = await call(effective, "GET", `/api/permissions/effective?staffId=${A.mod.id}`, authed(A.junior.session));
-    expect(theirs.status).toBe(403);
-    const adminView = await call(effective, "GET", `/api/permissions/effective?staffId=${A.mod.id}`, authed(A.admin.session));
-    expect(adminView.status).toBe(200);
-    expect(adminView.body.rank).toBe("moderator");
-    const missing = await call(effective, "GET", "/api/permissions/effective?staffId=staff_nope", authed(A.admin.session));
+    expect(theirs.status, describeResult(theirs)).toBe(400);
+
+    // Another member's record (which is where a rank can be read) needs view:staff.
+    const peek = await call(getStaff, "GET", `/api/staff/${A.mod.id}`, authed(A.junior.session, { params: { id: A.mod.id } }));
+    expect(peek.status).toBe(403);
+    expect(peek.body.code).toBe("forbidden");
+    const adminView = await call(getStaff, "GET", `/api/staff/${A.mod.id}`, authed(A.admin.session, { params: { id: A.mod.id } }));
+    expect(adminView.status, describeResult(adminView)).toBe(200);
+    expect((adminView.body.staff as Record<string, unknown>).rank).toBe("moderator");
+    const missing = await call(getStaff, "GET", "/api/staff/staff_nope", authed(A.admin.session, { params: { id: "staff_nope" } }));
     expect(missing.status).toBe(404);
   });
 });
@@ -302,8 +320,8 @@ describe.runIf(db.ready)("rank hierarchy: records and evaluations only about sta
 
     const peer = await seedAccount({ username: "hier-peer", rank: "senior_mod" });
     const bodies = (staffId: string) => ({
-      warn: { staffId, level: "verbal", title: "t" },
-      record: { staffId, type: "note", title: "t" },
+      warn: { staffId, kind: "warning", severity: "verbal", title: "t", body: "details" },
+      record: { staffId, type: "note", severity: "low", title: "t", description: "internal note" },
       evaluation: { action: "assign", staffId, evaluatorId: A.senior.id, period: "Q4 2026" },
     });
 
@@ -339,7 +357,7 @@ describe.runIf(db.ready)("rank hierarchy: records and evaluations only about sta
   it("an admin outranks a senior; the owner outranks an admin; nobody outranks the owner", async () => {
     const A = await seedActors("hier2");
     const { POST: warn } = await import("@/app/api/records/route");
-    const body = (staffId: string) => ({ staffId, level: "verbal", title: "t" });
+    const body = (staffId: string) => ({ staffId, kind: "warning", severity: "verbal", title: "t", body: "details" });
     const adminOnSenior = await call(warn, "POST", "/api/records", authed(A.admin.session, { body: body(A.senior.id) }));
     expect(adminOnSenior.status, describeResult(adminOnSenior)).toBe(201);
     const adminOnAdmin = await call(warn, "POST", "/api/records", authed(A.admin.session, { body: body(A.admin.id) }));
@@ -373,30 +391,48 @@ describe.runIf(db.ready)("administration: ceilings, self-protection and escalati
     // Below the ceiling it works, and persists.
     const ok = await patch(A.admin, { staffId: target.id, rank: "senior_mod" });
     expect(ok.status, describeResult(ok)).toBe(200);
-    expect(ok.body.rank).toBe("senior_mod");
+    expect((ok.body.staff as Record<string, unknown>).rank).toBe("senior_mod");
     const { GET: getStaff } = await import("@/app/api/staff/[id]/route");
     const reread = await call(getStaff, "GET", `/api/staff/${target.id}`, authed(A.admin.session, { params: { id: target.id } }));
-    expect(reread.body.rank).toBe("senior_mod");
+    expect((reread.body.staff as Record<string, unknown>).rank).toBe("senior_mod");
   });
 
   it("a user-scoped permission override can grant a permission but never an owner-only one", async () => {
     const A = await seedActors("ovr");
-    const { PUT: setOverride } = await import("@/app/api/permissions/route");
+    const { PUT: setOverride, GET: getOverrides } = await import("@/app/api/permissions/route");
     const { GET: audit } = await import("@/app/api/audit/route");
+
+    // Every override write is guarded by If-Match on the permission revision.
+    const revision = async () => {
+      const snap = await call(getOverrides, "GET", "/api/permissions", authed(A.owner.session));
+      expect(snap.status, describeResult(snap)).toBe(200);
+      return snap.body.revision as string;
+    };
 
     // Junior cannot read the audit log ...
     expect((await call(audit, "GET", "/api/audit", authed(A.junior.session))).status).toBe(403);
     // ... only the owner can delegate, and it takes effect on the next request.
-    const grant = await call(setOverride, "PUT", "/api/permissions", authed(A.owner.session, {
+    // Without If-Match the write is refused outright (428), so a stale override
+    // list can never silently overwrite a newer one.
+    const noMatch = await call(setOverride, "PUT", "/api/permissions", authed(A.owner.session, {
       body: { scope: "user", subject: A.junior.id, permission: "view:audit", effect: "allow" },
     }));
+    expect(noMatch.status, describeResult(noMatch)).toBe(428);
+
+    const grant = await call(setOverride, "PUT", "/api/permissions", authed(A.owner.session, {
+      body: { scope: "user", subject: A.junior.id, permission: "view:audit", effect: "allow" },
+      headers: { "If-Match": await revision() },
+    }));
     expect(grant.status, describeResult(grant)).toBe(200);
+    expect((grant.body.overrides as Record<string, unknown>[]).length).toBe(1);
+    expect(typeof grant.body.revision).toBe("string");
     expect((await call(audit, "GET", "/api/audit", authed(A.junior.session))).status).toBe(200);
 
     // Owner-only permissions can never be delegated, to anyone.
     for (const permission of ["manage:permissions", "manage:admins", "manage:portal", "manage:teams"]) {
       const r = await call(setOverride, "PUT", "/api/permissions", authed(A.owner.session, {
         body: { scope: "user", subject: A.junior.id, permission, effect: "allow" },
+        headers: { "If-Match": await revision() },
       }));
       expect(r.status, permission).toBe(403);
     }
@@ -408,8 +444,9 @@ describe.runIf(db.ready)("administration: ceilings, self-protection and escalati
     // A deny wins over the baseline.
     const deny = await call(setOverride, "PUT", "/api/permissions", authed(A.owner.session, {
       body: { scope: "user", subject: A.mod.id, permission: "view:documents", effect: "deny" },
+      headers: { "If-Match": await revision() },
     }));
-    expect(deny.status).toBe(200);
+    expect(deny.status, describeResult(deny)).toBe(200);
     const { GET: documents } = await import("@/app/api/documents/route");
     expect((await call(documents, "GET", "/api/documents", authed(A.mod.session))).status).toBe(403);
     // Overrides must point at a real account / a known rank / a known permission.
@@ -418,7 +455,10 @@ describe.runIf(db.ready)("administration: ceilings, self-protection and escalati
       { scope: "rank", subject: "demigod", permission: "view:audit", effect: "allow" },
       { scope: "user", subject: A.junior.id, permission: "view:everything", effect: "allow" },
     ]) {
-      const r = await call(setOverride, "PUT", "/api/permissions", authed(A.owner.session, { body }));
+      const r = await call(setOverride, "PUT", "/api/permissions", authed(A.owner.session, {
+        body,
+        headers: { "If-Match": await revision() },
+      }));
       expect([400, 404], JSON.stringify(body)).toContain(r.status);
     }
   });
@@ -457,18 +497,22 @@ describe.runIf(db.ready)("account lifecycle", () => {
     expect(ok.status).toBe(200);
   });
 
-  it("suspending an account revokes its live sessions at once and blocks login", async () => {
+  it("terminating an account revokes its live sessions at once and blocks login", async () => {
     const A = await seedActors("susp");
     const victim = await seedAccount({ username: "susp-victim", rank: "moderator" });
     const live = await loginAs("susp-victim");
     const { GET: staff } = await import("@/app/api/staff/route");
     expect((await call(staff, "GET", "/api/staff", authed(live))).status).toBe(200);
 
+    // `action:"remove"` is this API's off-boarding write: it sets
+    // status=terminated, bumps tokenVersion and revokes every session — all in
+    // one transaction, which is why the live credentials die with it.
     const { PATCH: administer } = await import("@/app/api/staff/administration/route");
     const suspend = await call(administer, "PATCH", "/api/staff/administration", authed(A.admin.session, {
-      body: { staffId: victim.id, status: "suspended", reason: "Pending review" },
+      body: { staffId: victim.id, action: "remove", note: "Pending review" },
     }));
     expect(suspend.status, describeResult(suspend)).toBe(200);
+    expect(suspend.body.ok).toBe(true);
 
     // The cookie jar, the Bearer token and a re-use of both are all dead now.
     const viaCookie = await call(staff, "GET", "/api/staff", authed(live));
@@ -477,10 +521,16 @@ describe.runIf(db.ready)("account lifecycle", () => {
     expect(viaBearer.status).toBe(401);
     const { GET: session } = await import("@/app/api/auth/session/route");
     expect((await call(session, "GET", "/api/auth/session", { cookies: live.cookies })).body.authenticated).toBe(false);
-    // A correct password no longer logs in (423 locked, not 200 and not a 5xx).
+    // A correct password no longer logs in: the account state answers first.
     const relogin = await loginAs("susp-victim");
-    expect(relogin.status).toBe(423);
-    expect(relogin.body.code).toBe("locked");
+    expect(relogin.status).toBe(401);
+    expect(relogin.body.code).toBe("account_terminated");
+    // A suspended (but not terminated) account is refused the same way, with the
+    // `account_disabled` code the frontend renders as a blocked screen.
+    await seedAccount({ username: "susp-paused", rank: "moderator", status: "suspended" });
+    const paused = await loginAs("susp-paused");
+    expect(paused.status).toBe(401);
+    expect(paused.body.code).toBe("account_disabled");
     // A wrong password stays indistinguishable from any other failure.
     const wrong = await loginAs("susp-victim", "not-the-password-0");
     expect(wrong.status).toBe(401);

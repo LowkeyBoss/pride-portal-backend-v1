@@ -57,7 +57,8 @@ describe.runIf(mongoReady)("authentication", () => {
       body: { username: "owner1", password: "wrong-password-xyz" },
     });
     expect(bad.status).toBe(401);
-    expect(bad.body.code).toBe("unauthorized");
+    // Contract §3.8: a login 401 is remapped to `invalid_credentials`.
+    expect(bad.body.code).toBe("invalid_credentials");
 
     const unknown = await call(POST, "POST", "/api/auth/login", {
       body: { username: "nobody-here", password: "correct-horse-password-12" },
@@ -102,7 +103,10 @@ describe.runIf(mongoReady)("authentication", () => {
       body: { username: "owner1", password: "correct-horse-password-12" },
     });
     const cookies = parseSetCookies(logged.res);
-    const out = await call(logout, "POST", "/api/auth/logout", { cookies });
+    const out = await call(logout, "POST", "/api/auth/logout", {
+      cookies,
+      csrf: logged.body.csrfToken as string,
+    });
     expect(out.status).toBe(200);
     const me = await call(GET, "GET", "/api/auth/session", { cookies });
     expect(me.body.authenticated).toBe(false);
@@ -157,21 +161,34 @@ describe.runIf(mongoReady)("authorization", () => {
     const adminCookies = parseSetCookies(asAdmin.res);
     const adminCsrf = asAdmin.body.csrfToken as string;
 
-    // Admin cannot create an owner (ceiling).
+    // Admin cannot create an owner (ceiling). The body is otherwise complete, so
+    // a 403 can only come from the rank ceiling and not from a validation error.
+    const staffPayload = (over: Record<string, unknown>) => ({
+      username: over.username,
+      displayName: over.displayName ?? "Test Person",
+      discordUsername: "arena.test.discord",
+      discordId: "170000000000000001",
+      pronouns: "they/them",
+      timezone: "UTC",
+      birthday: "01-01",
+      staffSince: "2026-01-01",
+      tempPassword: "temp-password-123",
+      ...over,
+    });
     const promote = await call(createStaff, "POST", "/api/staff", {
       cookies: adminCookies,
       csrf: adminCsrf,
-      body: { username: "sneaky", displayName: "S", password: "long-password-123", rank: "owner" },
+      body: staffPayload({ username: "sneaky", role: "owner" }),
     });
-    expect(promote.status).toBe(403);
+    expect(promote.status, promote.text.slice(0, 200)).toBe(403);
 
     // Admin CAN create a junior mod.
     const created = await call(createStaff, "POST", "/api/staff", {
       cookies: adminCookies,
       csrf: adminCsrf,
-      body: { username: "junior2", displayName: "J2", password: "long-password-123" },
+      body: staffPayload({ username: "junior2", displayName: "J2", role: "junior_mod" }),
     });
-    expect(created.status).toBe(201);
+    expect(created.status, created.text.slice(0, 200)).toBe(201);
 
     // Admin cannot use owner-only team management.
     const team = await call(createTeam, "POST", "/api/teams", {
@@ -328,9 +345,12 @@ describe.runIf(mongoReady)("security controls", () => {
     });
     const cookies = parseSetCookies(logged.res);
 
-    // Forced-logout CSRF: a cross-site POST must be rejected…
+    // Forced-logout CSRF: a cross-site POST must be rejected… (the CSRF token is
+    // supplied so that the disallowed ORIGIN is the only thing under test)
+    const token = logged.body.csrfToken as string;
     const evil = await call(logout, "POST", "/api/auth/logout", {
       cookies,
+      csrf: token,
       origin: "https://evil.example",
     });
     expect(evil.status).toBe(403);
@@ -341,6 +361,7 @@ describe.runIf(mongoReady)("security controls", () => {
     // The real frontend origin (and clients with no Origin header) pass.
     const ok = await call(logout, "POST", "/api/auth/logout", {
       cookies,
+      csrf: token,
       origin: "https://app.example.test",
     });
     expect(ok.status).toBe(200);
@@ -357,7 +378,7 @@ describe.runIf(mongoReady)("security controls", () => {
     const evil = await call(saveMedia, "POST", "/api/backgrounds", {
       cookies,
       csrf,
-      body: { name: "x", url: "https://evil.example/x.jpg" },
+      body: { name: "x", kind: "image", mediaUrl: "https://evil.example/x.jpg", fit: "cover", position: "50% 50%", effects: {} },
     });
     expect(evil.status).toBe(400);
     const good = await call(saveMedia, "POST", "/api/backgrounds", {
@@ -365,11 +386,15 @@ describe.runIf(mongoReady)("security controls", () => {
       csrf,
       body: {
         name: "ok",
-        url: "https://res.cloudinary.com/demo/image/upload/v1/x.jpg",
-        publicId: "pridehaven/background/x",
+        kind: "image",
+        mediaUrl: "https://res.cloudinary.com/demo/image/upload/v1/x.jpg",
+        fit: "cover",
+        position: "50% 50%",
+        effects: { dim: 0.4 },
       },
     });
-    expect(good.status).toBe(201);
+    expect(good.status, good.text.slice(0, 200)).toBe(201);
+    expect(Object.keys(good.body)).toEqual(["background"]);
   });
 });
 
@@ -384,12 +409,14 @@ describe.runIf(mongoReady)("media signing", () => {
     const csrf = logged.body.csrfToken as string;
 
     delete process.env.CLOUDINARY_CLOUD_NAME;
+    const asset = { kind: "image", size: 240_000, mime: "image/png" };
     const missing = await call(sign, "POST", "/api/media/sign", {
       cookies,
       csrf,
-      body: { purpose: "avatar" },
+      body: asset,
     });
-    expect(missing.status).toBe(503);
+    expect(missing.status, missing.text.slice(0, 200)).toBe(503);
+    expect(missing.body.code).toBe("media_storage_unavailable");
 
     process.env.CLOUDINARY_CLOUD_NAME = "demo";
     process.env.CLOUDINARY_API_KEY = "123";
@@ -397,11 +424,14 @@ describe.runIf(mongoReady)("media signing", () => {
     const granted = await call(sign, "POST", "/api/media/sign", {
       cookies,
       csrf,
-      body: { purpose: "avatar" },
+      body: asset,
     });
     expect(granted.status).toBe(200);
-    expect(granted.body.uploadUrl).toContain("api.cloudinary.com");
-    expect((granted.body.fields as Record<string, string>).folder).toBe("pridehaven/avatar");
+    expect(String((granted.body as Record<string, unknown>).url)).toContain("api.cloudinary.com");
+    const fields = granted.body.fields as Record<string, string>;
+    expect(fields.folder).toBe("pridehaven/background");
+    // Contract §5: every value in `fields` must be a string.
+    for (const [key, value] of Object.entries(fields)) expect(typeof value, key).toBe("string");
     delete process.env.CLOUDINARY_CLOUD_NAME;
     delete process.env.CLOUDINARY_API_KEY;
     delete process.env.CLOUDINARY_API_SECRET;
@@ -417,31 +447,72 @@ describe.runIf(mongoReady)("public applications", () => {
     const admin = await call(login, "POST", "/api/auth/login", {
       body: { username: "admin1", password: "correct-horse-password-12" },
     });
+    const cookies = parseSetCookies(admin.res);
+    const csrf = admin.body.csrfToken as string;
+
+    // Closed by default: opening without an active published form is a 428.
+    const tooEarly = await call(createApp, "POST", "/api/applications", {
+      cookies,
+      csrf,
+      body: { action: "settings", open: true },
+    });
+    expect(tooEarly.status, tooEarly.text.slice(0, 200)).toBe(428);
+
     const created = await call(createApp, "POST", "/api/applications", {
-      cookies: parseSetCookies(admin.res),
-      csrf: admin.body.csrfToken as string,
+      cookies,
+      csrf,
       body: {
-        slug: "mod-app",
+        action: "create-form",
+        versionLabel: "2026 Q4",
         title: "Mod App",
-        status: "open",
-        form: [{ key: "why", label: "Why?", type: "text", required: true }],
+        description: "Tell us why.",
+        questions: [{ id: "why", prompt: "Why?", type: "text", required: true }],
+        settings: { introMessage: "Apply below.", confirmationMessage: "Thanks.", allowMultipleSubmissions: false },
       },
     });
-    expect(created.status).toBe(201);
+    expect(created.status, created.text.slice(0, 300)).toBe(201);
+    const formId = (created.body.forms as { id: string; status: string }[])[0].id;
+
+    const published = await call(createApp, "POST", "/api/applications", {
+      cookies,
+      csrf,
+      body: { action: "publish", id: formId },
+    });
+    expect(published.status, published.text.slice(0, 200)).toBe(200);
+
+    const activated = await call(createApp, "POST", "/api/applications", {
+      cookies,
+      csrf,
+      body: { action: "activate", id: formId },
+    });
+    expect(activated.status, activated.text.slice(0, 200)).toBe(200);
+
+    const opened = await call(createApp, "POST", "/api/applications", {
+      cookies,
+      csrf,
+      body: { action: "settings", open: true, closedMessage: "Closed." },
+    });
+    expect(opened.status, opened.text.slice(0, 200)).toBe(200);
 
     const listed = await call(listPublic, "GET", "/api/public/applications");
     expect(listed.status).toBe(200);
-    expect((listed.body.items as { slug: string }[]).some((i) => i.slug === "mod-app")).toBe(true);
+    expect(Object.keys(listed.body).sort()).toEqual(["closedMessage", "form", "open", "opensAt"]);
+    expect(listed.body.open).toBe(true);
 
     const missing = await call(submit, "POST", "/api/public/applications", {
-      body: { slug: "mod-app", applicantName: "Applicant", answers: {} },
+      body: { applicantName: "Applicant", answers: {} },
     });
     expect(missing.status).toBe(400);
 
     const ok = await call(submit, "POST", "/api/public/applications", {
-      body: { slug: "mod-app", applicantName: "Applicant", answers: { why: "Because." } },
+      body: {
+        applicantName: "Applicant",
+        applicantEmail: "applicant@example.invalid",
+        answers: { why: "Because." },
+      },
     });
-    expect(ok.status).toBe(201);
+    expect(ok.status, ok.text.slice(0, 200)).toBe(201);
+    expect(ok.body.ok).toBe(true);
   });
 });
 

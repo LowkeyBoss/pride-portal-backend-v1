@@ -46,7 +46,9 @@ export const POST = route(async (req: Request) => {
   await notifyStaff({
     staffId,
     actorId: actor.realAccount.id,
-    kind: "commendation",
+    // `commendation` is not one of the contract's notification types; the bell
+    // renders this as a system notification and the title carries the detail.
+    kind: "system",
     title: "You received a commendation",
     body: row.message,
   });

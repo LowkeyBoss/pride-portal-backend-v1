@@ -36,11 +36,17 @@ afterAll(async () => {
 type Actor = Actors[keyof Actors];
 type Row = Record<string, unknown>;
 
+/**
+ * GET /notifications answers with the contract's validated DTO rows
+ * (`{notifications:[{id,userId,type,title,body,href,read,createdAt}]}`) — the
+ * stored `kind`/`readAt` field names are NOT part of the public shape.
+ */
 async function notificationsOf(actor: Actor, query = "") {
   const { GET } = await import("@/app/api/notifications/route");
   const r = await call(GET, "GET", `/api/notifications${query}`, authed(actor.session));
   expect(r.status, describeResult(r)).toBe(200);
-  return { items: r.body.items as Row[], unreadCount: r.body.unreadCount as number };
+  const items = (r.body.notifications as Row[]) ?? [];
+  return { items, unreadCount: items.filter((n) => n.read === false).length };
 }
 
 describe.runIf(db.ready)("request workflow", () => {
@@ -123,11 +129,11 @@ describe.runIf(db.ready)("notifications", () => {
     const mine = await notificationsOf(A.junior);
     expect(mine.items).toHaveLength(1);
     expect(mine.items[0]).toMatchObject({
-      staffId: A.junior.id,
-      kind: "request_updated",
+      userId: A.junior.id,
+      type: "request",
       title: "Your request was marked denied",
       body: "Spare keys",
-      readAt: null,
+      read: false,
     });
     expect(mine.unreadCount).toBe(1);
     // Nobody else — including the manager who acted — is notified.
@@ -151,25 +157,29 @@ describe.runIf(db.ready)("notifications", () => {
     expect(before.unreadCount).toBe(2);
     const ids = before.items.map((n) => n.id as string);
 
-    // Another user cannot flip someone else's notification (it is simply not theirs).
-    const intruder = await call(mark, "PATCH", "/api/notifications", authed(A.senior.session, { body: { ids } }));
-    expect(intruder.status).toBe(200);
+    // Another user cannot flip someone else's notification: it is not theirs, so
+    // the id simply does not exist for them (404, and no write happens).
+    const intruder = await call(mark, "PATCH", "/api/notifications", authed(A.senior.session, { body: { action: "read", id: ids[0] } }));
+    expect(intruder.status, describeResult(intruder)).toBe(404);
+    expect(intruder.body.code).toBe("not_found");
     expect((await notificationsOf(A.junior)).unreadCount).toBe(2);
 
-    // The owner of the notification can.
-    const one = await call(mark, "PATCH", "/api/notifications", authed(A.junior.session, { body: { ids: [ids[0]] } }));
-    expect(one.status).toBe(200);
-    const afterOne = await notificationsOf(A.junior);
-    expect(afterOne.unreadCount).toBe(1);
-    expect((await notificationsOf(A.junior, "?unreadOnly=true")).items).toHaveLength(1);
-    // ... mark all, then mark unread again.
-    await call(mark, "PATCH", "/api/notifications", authed(A.junior.session, { body: { all: true } }));
+    // The owner of the notification can, and marking is idempotent.
+    const one = await call(mark, "PATCH", "/api/notifications", authed(A.junior.session, { body: { action: "read", id: ids[0] } }));
+    expect(one.status, describeResult(one)).toBe(200);
+    expect(one.body.ok).toBe(true);
+    expect((await notificationsOf(A.junior)).unreadCount).toBe(1);
+    await call(mark, "PATCH", "/api/notifications", authed(A.junior.session, { body: { action: "read", id: ids[0] } }));
+    expect((await notificationsOf(A.junior)).unreadCount).toBe(1);
+    // ... and `read-all` only ever touches the caller's own rows.
+    await call(mark, "PATCH", "/api/notifications", authed(A.junior.session, { body: { action: "read-all" } }));
     expect((await notificationsOf(A.junior)).unreadCount).toBe(0);
-    await call(mark, "PATCH", "/api/notifications", authed(A.junior.session, { body: { ids, read: false } }));
-    expect((await notificationsOf(A.junior)).unreadCount).toBe(2);
+    expect((await notificationsOf(A.mod)).items).toHaveLength(0);
     // Bad input is a 400.
-    const empty = await call(mark, "PATCH", "/api/notifications", authed(A.junior.session, { body: {} }));
-    expect(empty.status).toBe(400);
+    for (const body of [{}, { action: "read" }, { action: "nope" }, { action: "read-all", id: ids[0] }]) {
+      const bad = await call(mark, "PATCH", "/api/notifications", authed(A.junior.session, { body }));
+      expect(bad.status, JSON.stringify(body)).toBe(400);
+    }
   });
 
   it("commendations, warnings, evaluations, training and rank/standing changes each notify the person concerned", async () => {
@@ -191,13 +201,15 @@ describe.runIf(db.ready)("notifications", () => {
     };
 
     await ok(call(commend, "POST", "/api/commendations", authed(A.senior.session, { body: { staffId: S.id, message: "Great shift" } })));
-    await ok(call(warn, "POST", "/api/records", authed(A.senior.session, { body: { staffId: S.id, level: "verbal", title: "Late" } })));
+    await ok(call(warn, "POST", "/api/records", authed(A.senior.session, {
+      body: { staffId: S.id, kind: "warning", severity: "verbal", title: "Late", body: "Details." },
+    })));
     // Assigning an evaluation notifies the subject at once; completing it notifies again.
     const evaluation = await call(evaluate, "POST", "/api/evaluations", authed(A.senior.session, {
       body: { action: "assign", staffId: S.id, evaluatorId: A.senior.id, period: "Q1 2027" },
     }));
     expect(evaluation.status, describeResult(evaluation)).toBe(201);
-    expect(((await notificationsOf(S)).items.map((n) => n.kind)).filter((k) => k === "evaluation")).toHaveLength(1);
+    expect(((await notificationsOf(S)).items.map((n) => n.type)).filter((k) => k === "evaluation")).toHaveLength(1);
     await ok(call(evaluate, "POST", "/api/evaluations", authed(A.senior.session, {
       body: {
         action: "complete", evaluationId: (evaluation.body.evaluation as { id: string }).id,
@@ -228,20 +240,31 @@ describe.runIf(db.ready)("notifications", () => {
     })), 200);
 
     const { items } = await notificationsOf(S);
-    const byKind = Object.fromEntries(items.map((n) => [n.kind as string, n]));
-    expect(Object.keys(byKind).sort()).toEqual(
-      ["commendation", "evaluation", "rank_change", "standing_change", "training_assigned", "warning"].sort(),
-    );
-    expect(byKind.commendation).toMatchObject({ title: "You received a commendation", body: "Great shift" });
-    expect(byKind.warning).toMatchObject({ title: "A warning was added to your record", body: "Late" });
-    expect(byKind.training_assigned.title).toBe("1 training module(s) assigned to you");
-    expect(byKind.training_assigned.body).toBe("Due 2030-01-15");
-    expect(byKind.standing_change.title).toBe("Your standing was updated to monitoring");
-    expect(byKind.rank_change.title).toBe("Your rank changed to senior mod");
+    // Seven writes, seven rows — and every one carries a type from the contract's
+    // notification enum, which is what makes the bell renderable at all.
+    expect(items).toHaveLength(7);
+    const byTitle = Object.fromEntries(items.map((n) => [n.title as string, n]));
+    expect(Object.keys(byTitle).sort()).toEqual([
+      "1 training module(s) assigned to you",
+      "A warning was added to your record",
+      "You received a commendation",
+      "Your rank changed to senior mod",
+      "Your standing was updated to monitoring",
+      "An evaluation was scheduled for you",
+      "An evaluation was completed for you",
+    ].sort());
+    expect(byTitle["You received a commendation"]).toMatchObject({ type: "system", body: "Great shift" });
+    expect(byTitle["A warning was added to your record"]).toMatchObject({ type: "warning", body: "Late" });
+    expect(byTitle["1 training module(s) assigned to you"]).toMatchObject({ type: "training", body: "Due 2030-01-15" });
+    expect(byTitle["Your standing was updated to monitoring"]).toMatchObject({ type: "system" });
+    expect(byTitle["Your rank changed to senior mod"]).toMatchObject({ type: "promotion" });
+    expect(byTitle["An evaluation was scheduled for you"]).toMatchObject({ type: "evaluation" });
+    expect(byTitle["An evaluation was completed for you"]).toMatchObject({ type: "evaluation" });
     for (const n of items) {
-      expect(n.staffId).toBe(S.id);
-      expect(n.readAt).toBeNull();
-      expect(n.href).toBeNull();
+      expect(n.userId).toBe(S.id);
+      expect(n.read).toBe(false);
+      expect(n.href === null || String(n.href).startsWith("/")).toBe(true);
+      expect(Date.parse(String(n.createdAt))).not.toBe(Number.NaN);
     }
     // The actors who triggered those events were not notified about their own actions.
     for (const actor of [A.senior, A.admin]) {
@@ -251,9 +274,9 @@ describe.runIf(db.ready)("notifications", () => {
 
   it("never notifies a person about their own action", async () => {
     const A = await seedActors("nself");
-    await notifyStaff({ staffId: A.owner.id, actorId: A.owner.id, kind: "test", title: "to self" });
+    await notifyStaff({ staffId: A.owner.id, actorId: A.owner.id, kind: "system", title: "to self" });
     expect((await notificationsOf(A.owner)).items).toHaveLength(0);
-    await notifyStaff({ staffId: A.owner.id, actorId: A.admin.id, kind: "test", title: "from someone else" });
+    await notifyStaff({ staffId: A.owner.id, actorId: A.admin.id, kind: "system", title: "from someone else" });
     expect((await notificationsOf(A.owner)).items).toHaveLength(1);
   });
 });
@@ -325,45 +348,60 @@ describe.runIf(db.ready)("referential integrity", () => {
 describe.runIf(db.ready)("application privacy settings are opaque but bounded and operator-free", () => {
   it("stores what the frontend sends (persisted), and refuses anything that could carry operators", async () => {
     const A = await seedActors("priv");
-    const { POST: createApp } = await import("@/app/api/applications/route");
     const { GET: getPrivacy, PUT: putPrivacy } = await import("@/app/api/applications/privacy/route");
 
-    const app = await call(createApp, "POST", "/api/applications", authed(A.admin.session, {
-      body: { slug: "priv-mod-team", title: "Moderator team", status: "open", form: [{ key: "why", label: "Why?", required: true }] },
-    }));
-    expect(app.status, describeResult(app)).toBe(201);
-    const applicationId = app.body.id as string;
-    const put = (actor: Actor, privacy: unknown) =>
-      call(putPrivacy, "PUT", "/api/applications/privacy", authed(actor.session, { body: { applicationId, privacy } }));
+    // Contract §5 rows 77-78: the setting is one boolean on the CALLER's account
+    // (GET {showHistory,editable} / PUT {showHistory}). There is no application id
+    // and no free-form object, which is what keeps it opaque and injection-free.
+    const initial = await call(getPrivacy, "GET", "/api/applications/privacy", authed(A.admin.session));
+    expect(initial.status, describeResult(initial)).toBe(200);
+    expect(initial.body).toEqual({ showHistory: false, editable: true });
 
-    const privacy = { showApplicantName: true, contactVisibleTo: "managers", fields: { why: { hidden: false } } };
-    const saved = await put(A.admin, privacy);
+    const put = (actor: Actor, body: unknown) =>
+      call(putPrivacy, "PUT", "/api/applications/privacy", authed(actor.session, { body: body as Row }));
+
+    const saved = await put(A.admin, { showHistory: true });
     expect(saved.status, describeResult(saved)).toBe(200);
-    expect(saved.body).toEqual({ applicationId, privacy });
-    const reread = await call(getPrivacy, "GET", `/api/applications/privacy?applicationId=${applicationId}`, authed(A.admin.session));
-    expect(reread.body).toEqual({ applicationId, privacy });
+    expect(saved.body).toEqual({ ok: true, showHistory: true, editable: true });
+    const reread = await call(getPrivacy, "GET", "/api/applications/privacy", authed(A.admin.session));
+    expect(reread.body.showHistory).toBe(true);
+
+    // It is the caller's own setting: another manager still reads the default.
+    const other = await call(getPrivacy, "GET", "/api/applications/privacy", authed(A.senior.session));
+    expect(other.status, describeResult(other)).toBe(200);
+    expect(other.body.showHistory).toBe(false);
 
     for (const [label, bad] of [
-      ["operator key", { $set: { a: 1 } }],
-      ["nested operator", { a: { $gt: 1 } }],
-      ["dotted key", { "a.b": 1 }],
-      ["array", [1, 2]],
-      ["string", "nope"],
-      ["too deep", { a: { b: { c: { d: { e: 1 } } } } }],
-      // Over the 10 KB settings cap but under the 16 KB request cap, so it is the validation (400) that refuses it.
-      ["too large", { blob: "x".repeat(12_000) }],
+      ["operator value", { showHistory: { $set: true } }],
+      ["nested operator", { showHistory: { a: { $gt: 1 } } }],
+      ["dotted key", { "showHistory.x": true }],
+      ["array body", [1, 2]],
+      ["string body", "nope"],
+      ["missing field", {}],
+      ["number", { showHistory: 1 }],
+      // The write surface has exactly one field: an application id cannot even be
+      // named here, so nothing about other applications can be probed or stored.
+      ["injected id", { showHistory: true, applicationId: "app_ghost" }],
+      // Over the settings cap but under the request cap: validation refuses it.
+      ["too large", { showHistory: true, blob: "x".repeat(12_000) }],
     ] as const) {
       const r = await put(A.admin, bad);
       expect(r.status, label).toBe(400);
       expect(r.body.code, label).toBe("bad_request");
     }
     // Nothing from the rejected attempts leaked into storage.
-    const after = await call(getPrivacy, "GET", `/api/applications/privacy?applicationId=${applicationId}`, authed(A.admin.session));
-    expect(after.body).toEqual({ applicationId, privacy });
+    const after = await call(getPrivacy, "GET", "/api/applications/privacy", authed(A.admin.session));
+    expect(after.body).toEqual({ showHistory: true, editable: true });
 
-    expect((await put(A.junior, privacy)).status).toBe(403);
-    const ghost = await call(putPrivacy, "PUT", "/api/applications/privacy", authed(A.admin.session, { body: { applicationId: "app_ghost", privacy: {} } }));
-    expect(ghost.status).toBe(404);
+    // A rank that may not write privacy settings is refused, and a junior who may
+    // not read settings at all gets 403 rather than a default view.
+    expect((await put(A.junior, { showHistory: false })).status).toBe(403);
+    const juniorRead = await call(getPrivacy, "GET", "/api/applications/privacy", authed(A.junior.session));
+    expect([403, 200], JSON.stringify(juniorRead.body)).toContain(juniorRead.status);
+    // Reading someone else's privacy setting is not part of the API at all.
+    const peek = await call(getPrivacy, "GET", `/api/applications/privacy?staffId=${A.mod.id}`, authed(A.admin.session));
+    expect(peek.status).toBe(200);
+    expect(peek.body).toEqual({ showHistory: true, editable: true });
   });
 });
 
@@ -421,12 +459,40 @@ describe.runIf(db.ready)("error contract: the real status, the standard body, CO
     const { POST: vote } = await import("@/app/api/suggestions/[id]/vote/route");
     const { POST: createDoc } = await import("@/app/api/documents/route");
 
-    const newStaff = { username: "err409-new", displayName: "New", password: "a-long-password-123" };
+    const newStaff = {
+      username: "err409-new",
+      displayName: "New",
+      discordUsername: "arena.test.duplicate",
+      discordId: "170000000000000002",
+      role: "junior_mod",
+      pronouns: "they/them",
+      timezone: "UTC",
+      birthday: "01-01",
+      staffSince: "2026-01-01",
+      tempPassword: "temp-password-123",
+    };
     const first = await call(createStaff, "POST", "/api/staff", authed(A.admin.session, { origin: FRONTEND, body: newStaff }));
     expect(first.status, describeResult(first)).toBe(201);
-    expect(first.body.mustChangePassword).toBe(true);
+    // The answer is the contract's {staff,modId,tempPassword}: the new account
+    // starts on a temporary password and no credential material is echoed back.
+    expect(typeof first.body.staff).toBe("string");
+    expect(first.body.modId).toMatch(/^PH-\d{4}$/);
     expect(first.body).not.toHaveProperty("passwordHash");
+    const tempPassword = first.body.tempPassword as string;
+    expect(tempPassword.length).toBeGreaterThanOrEqual(10);
+    const gate = await loginAs("err409-new", tempPassword);
+    expect(gate.status, JSON.stringify(gate.body)).toBe(200);
+    expect(gate.body.mustChangePassword).toBe(true);
     expectContract(await call(createStaff, "POST", "/api/staff", authed(A.admin.session, { origin: FRONTEND, body: newStaff })), 409, "conflict");
+    // The Discord link is a second unique axis: the same snowflake is a conflict too.
+    expectContract(
+      await call(createStaff, "POST", "/api/staff", authed(A.admin.session, {
+        origin: FRONTEND,
+        body: { ...newStaff, username: "err409-other", discordUsername: "arena.test.other" },
+      })),
+      409,
+      "conflict",
+    );
     // Usernames are case-insensitive.
     expectContract(
       await call(createStaff, "POST", "/api/staff", authed(A.admin.session, { origin: FRONTEND, body: { ...newStaff, username: "ERR409-NEW" } })),

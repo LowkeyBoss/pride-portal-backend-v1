@@ -168,6 +168,20 @@ function saveState() {
 const sessions = {};
 const bearer = {};
 const ids = {};
+/** True once every synthetic account the run needs can sign in. */
+let syntheticReady = true;
+/**
+ * Staff ids are looked up from the login payloads. When provisioning did not
+ * complete, an `ids.junior.id` access used to throw a TypeError that aborted the
+ * whole run and reported a single FATAL row instead of the real reason. Resolve
+ * ids defensively and let the phases below downgrade to BLOCKED instead.
+ */
+const sid = (key) => ids[key]?.id ?? `missing:${key}`;
+function requireSynthetic(section) {
+  if (syntheticReady) return true;
+  blocked(`${section}-blocked`, `${section} checks`, "one or more synthetic accounts could not sign in — see the A0 rows; those checks are BLOCKED, not failed");
+  return false;
+}
 
 /* ================================= RUN ================================== */
 
@@ -188,7 +202,8 @@ async function authenticate() {
     }
   }
   if (!sessions.owner) throw new Error("owner login failed — aborting");
-  check("A0", "every synthetic account can sign in (cookie + CSRF issued)", Boolean(sessions.junior && sessions.mod && sessions.senior && sessions.admin && sessions.owner), Object.keys(sessions).join(","));
+  syntheticReady = Boolean(sessions.junior && sessions.mod && sessions.senior && sessions.admin);
+  check("A0", "every synthetic account can sign in (cookie + CSRF issued)", syntheticReady, Object.keys(sessions).join(","));
 }
 
 async function phase10Auth() {
@@ -224,7 +239,7 @@ async function phase10Auth() {
   // 6. tokenVersion invalidation via an admin session rotate
   if (sessions.admin) {
     const before = await http("GET", "/api/permissions/effective", { session: sessions.owner });
-    const own = ids.owner.id;
+    const own = sid("owner");
     const rotate = await http("PATCH", "/api/auth/sessions", { session: sessions.owner, body: { staffId: own, rotateToken: true } });
     check("A11", "token rotation (Owner-only) returns a numeric tokenVersion", rotate.status === 200 && typeof rotate.json?.tokenVersion === "number", `HTTP ${rotate.status}`);
     // The owner's own cookie was invalidated by rotating its token version.
@@ -242,13 +257,13 @@ async function phase10Auth() {
   check("A14", "a terminated account cannot sign in", term.ok === false && [401, 403].includes(term.status), term.ok ? "login unexpectedly succeeded" : `HTTP ${term.status} ${term.body?.code ?? ""}`);
   const victim = sessions.junior ? ACCOUNTS.junior : null;
   if (victim) {
-    const disable = await http("PATCH", "/api/auth/sessions", { session: sessions.owner, body: { staffId: ids.junior.id, status: "disabled", reason: "Arena Test: verification of the disabled-account path" } });
+    const disable = await http("PATCH", "/api/auth/sessions", { session: sessions.owner, body: { staffId: sid("junior"), status: "disabled", reason: "Arena Test: verification of the disabled-account path" } });
     check("A15", "an account can be disabled (Owner)", disable.status === 200, `HTTP ${disable.status} ${disable.text.slice(0, 120)}`);
     const blockedLogin = await loginWithCookies(victim, STAFF_PASSWORD);
     check("A16", "a disabled account cannot sign in", blockedLogin.ok === false && blockedLogin.status !== 200, blockedLogin.ok ? "signed in!" : `HTTP ${blockedLogin.status}`);
     const existing = await http("GET", "/api/staff", { session: sessions.junior });
     check("A17", "an existing session of a disabled account is rejected immediately", existing.status === 401, `HTTP ${existing.status}`);
-    const reenable = await http("PATCH", "/api/auth/sessions", { session: sessions.owner, body: { staffId: ids.junior.id, status: "active", reason: "Arena Test: restored by verification" } });
+    const reenable = await http("PATCH", "/api/auth/sessions", { session: sessions.owner, body: { staffId: sid("junior"), status: "active", reason: "Arena Test: restored by verification" } });
     check("A18", "the disabled account is restored (no leftover state)", reenable.status === 200, `HTTP ${reenable.status}`);
     const backIn = await loginWithCookies(victim, STAFF_PASSWORD);
     check("A19", "the restored account signs in again", backIn.ok, `HTTP ${backIn.status}`);
@@ -280,15 +295,26 @@ async function phase10Auth() {
     const gated = await http("POST", "/api/changelogs", { session: gateLogin.session, body: { title: "should be blocked", description: "x" } });
     check("A22", "mutations are refused while a password change is required", gated.status >= 400 && gated.json?.code === "password_change_required", `HTTP ${gated.status} ${gated.json?.code ?? ""}`);
     const readOnly = await http("GET", "/api/staff", { session: gateLogin.session });
-    check("A23", "reads still work while the password gate is set", readOnly.status === 200, `HTTP ${readOnly.status}`);
+    // `requireActor` gates READS as well as mutations while the password change is
+  // outstanding (the repo's own test asserts 403 for GET /staff and the dashboard
+  // summary), so an unrotated account must not be able to browse the directory.
+  check("A23", "reads are refused too while the password gate is set", readOnly.status === 403 && readOnly.json?.code === "password_change_required", `HTTP ${readOnly.status} ${readOnly.json?.code ?? ""}`);
     const rotated = await http("POST", "/api/auth/password", { session: gateLogin.session, body: { current: created.json.tempPassword, next: "Rotated-Password-99" } });
     check("A24", "the password change clears the gate", rotated.status === 200, `HTTP ${rotated.status} ${rotated.text.slice(0, 120)}`);
-    const afterGate = await http("POST", "/api/changelogs", {
-      session: (await loginWithCookies(gateUser, "Rotated-Password-99")).session,
-      body: { title: "Arena Test gate-cleared write", description: "write allowed after rotation", status: "draft", category: "added" },
+    const gateSession = (await loginWithCookies(gateUser, "Rotated-Password-99")).session;
+    // A junior mod has no `create:changelog`, so the mutation used to prove the
+    // gate lifted is one the account's own rank may perform: its self-service
+    // profile edit. (Expecting 201 from a changelog write here tested the
+    // permission model, not the password gate, and failed for the wrong reason.)
+    const afterGate = await http("PATCH", `/api/staff/${created.json.staff}`, {
+      session: gateSession,
+      body: { bio: "gate cleared" },
     });
-    check("A25", "after the rotation the same account can mutate", afterGate.status === 201, `HTTP ${afterGate.status} ${afterGate.text.slice(0, 120)}`);
-    if (afterGate.json?.entry?.id) state.gateChangelogId = afterGate.json.entry.id;
+    check("A25", "after the rotation the same account can mutate its own profile", afterGate.status === 200 && afterGate.json?.staff?.bio === "gate cleared", `HTTP ${afterGate.status} ${afterGate.text.slice(0, 120)}`);
+    check("A25b", "the gate did not silently grant a permission the rank lacks", (await http("POST", "/api/changelogs", {
+      session: gateSession,
+      body: { title: "Arena Test gate-cleared write", description: "write allowed after rotation", status: "draft", category: "added" },
+    })).status === 403);
   }
   // 9. logout revokes the server-side session
   const temp = await loginWithCookies(ACCOUNTS.mod, STAFF_PASSWORD);
@@ -301,6 +327,7 @@ async function phase10Auth() {
   const protectedAfterLogout = await http("GET", "/api/staff", { session: temp.session });
   check("A29", "a protected endpoint rejects the revoked credential", protectedAfterLogout.status === 401, `HTTP ${protectedAfterLogout.status}`);
   // 10. session list / revocation of a single session
+  await loginWithCookies(ACCOUNTS.mod, STAFF_PASSWORD); // a second concurrent session
   const multi = await loginWithCookies(ACCOUNTS.mod, STAFF_PASSWORD);
   const list = await http("GET", "/api/auth/sessions", { session: multi.session });
   check("A30", "GET /auth/sessions lists the caller's sessions with current/tokenVersion", list.status === 200 && Array.isArray(list.json?.sessions) && list.json.sessions.length >= 2 && list.json.sessions.some((x) => x.current === true) && list.json.sessions.every((x) => typeof x.tokenVersion === "number"), `${list.json?.sessions?.length ?? 0} sessions`);
@@ -320,6 +347,7 @@ async function phase10Auth() {
 }
 
 async function phase11Authorization() {
+  if (!requireSynthetic("authorization")) return;
   begin("authorization");
   const expectations = [
     // [key, method, path, body, expect, why]
@@ -331,10 +359,10 @@ async function phase11Authorization() {
     ["admin", "GET", "/api/permissions", null, 200, "Admin may view permissions"],
     ["admin", "PUT", "/api/permissions", { scope: "rank", target: "moderator", permission: "view:audit", effect: "allow" }, 403, "Admin may NOT change permissions (Owner-only)"],
     ["junior", "GET", "/api/staff-records", null, 403, "Junior may not read internal records"],
-    ["junior", "POST", "/api/records", { staffId: ids.junior.id, kind: "note", title: "self note", body: "own" }, 403, "Junior may not file records (create:records is senior+)"],
-    ["senior", "POST", "/api/records", { staffId: ids.junior.id, kind: "note", title: "Arena Test note", body: "senior files this", severity: null }, 201, "Senior may file a record about a junior"],
-    ["senior", "POST", "/api/records", { staffId: ids.senior.id, kind: "note", title: "self", body: "x" }, 403, "Nobody files records about themselves"],
-    ["senior", "POST", "/api/records", { staffId: ids.admin.id, kind: "note", title: "up", body: "x" }, 403, "Senior cannot file records about an Admin (rank ceiling)"],
+    ["junior", "POST", "/api/records", { staffId: sid("junior"), kind: "note", title: "self note", body: "own" }, 403, "Junior may not file records (create:records is senior+)"],
+    ["senior", "POST", "/api/records", { staffId: sid("junior"), kind: "note", title: "Arena Test note", body: "senior files this", severity: null }, 201, "Senior may file a record about a junior"],
+    ["senior", "POST", "/api/records", { staffId: sid("senior"), kind: "note", title: "self", body: "x" }, 403, "Nobody files records about themselves"],
+    ["senior", "POST", "/api/records", { staffId: sid("admin"), kind: "note", title: "up", body: "x" }, 403, "Senior cannot file records about an Admin (rank ceiling)"],
     ["junior", "GET", "/api/analytics", null, 403, "Junior may not read analytics (view:analytics is moderator+)"],
     ["mod", "GET", "/api/analytics", null, 200, "Moderator may read analytics"],
     ["junior", "GET", "/api/admin/sessions", null, 403, "Junior may not list admin sessions"],
@@ -345,9 +373,9 @@ async function phase11Authorization() {
     ["admin", "POST", "/api/staff", { username: `arena.test.x${Date.now().toString(36)}`, displayName: "Arena Test Reject", role: "owner", pronouns: "they/them", timezone: "UTC", birthday: "01-01", birthYear: 2000, staffSince: "01-01-2026", tempPassword: "Temp12345678", discordId: "7001999999999999999", discordUsername: "x@arena.test" }, 403, "Admin may not create an Owner (assignable-rank ceiling)"],
     ["junior", "GET", "/api/evaluations", null, 200, "Junior reads their own evaluations"],
     ["mod", "GET", "/api/evaluations", null, 200, "Moderator reads their own evaluations"],
-    ["junior", "PATCH", "/api/staff/administration", { staffId: ids.mod.id, action: "standing", standing: "probation", reason: "nope" }, 403, "Junior may not change standings"],
-    ["mod", "PATCH", "/api/staff/administration", { staffId: ids.junior.id, action: "standing", standing: "probation", reason: "nope" }, 403, "Moderator may not change standings"],
-    ["senior", "PATCH", "/api/staff/administration", { staffId: ids.junior.id, action: "standing", standing: "probation", reason: "nope" }, 403, "Senior may not change standings (manage:staff_standing is admin+)"],
+    ["junior", "PATCH", "/api/staff/administration", { staffId: sid("mod"), action: "standing", standing: "probation", reason: "nope" }, 403, "Junior may not change standings"],
+    ["mod", "PATCH", "/api/staff/administration", { staffId: sid("junior"), action: "standing", standing: "probation", reason: "nope" }, 403, "Moderator may not change standings"],
+    ["senior", "PATCH", "/api/staff/administration", { staffId: sid("junior"), action: "standing", standing: "probation", reason: "nope" }, 403, "Senior may not change standings (manage:staff_standing is admin+)"],
   ];
   for (const [key, method, path, body, expect, why] of expectations) {
     const session = sessions[key];
@@ -367,9 +395,9 @@ async function phase11Authorization() {
     }
   }
   // Frontend-hidden action rejected server-side: rank change by an admin on an owner
-  const touchOwner = await http("PATCH", "/api/staff/administration", { session: sessions.admin, body: { staffId: ids.owner.id, action: "role", role: "junior_mod", note: "nope" } });
+  const touchOwner = await http("PATCH", "/api/staff/administration", { session: sessions.admin, body: { staffId: sid("owner"), action: "role", role: "junior_mod", note: "nope" } });
   check("Z-ceiling", "Admin cannot administer the Owner (rank ceiling, server-side)", touchOwner.status === 403, `HTTP ${touchOwner.status}`);
-  const ownerOnSelf = await http("PATCH", "/api/staff/administration", { session: sessions.owner, body: { staffId: ids.owner.id, action: "role", role: "admin" } });
+  const ownerOnSelf = await http("PATCH", "/api/staff/administration", { session: sessions.owner, body: { staffId: sid("owner"), action: "role", role: "admin" } });
   check("Z-self", "the Owner cannot administer their own account", ownerOnSelf.status === 403, `HTTP ${ownerOnSelf.status}`);
   // 503-free: no authorization path may surface a server error
   let serverErrors = 0;
@@ -388,7 +416,7 @@ async function phase11Authorization() {
     const set = await http("PUT", "/api/permissions", {
       session: sessions.owner,
       ifMatch: rev.json?.revision,
-      body: { scope: "user", subject: ids.mod.id, permission: "view:analytics_sensitive", effect: "allow", note: "Arena Test override probe" },
+      body: { scope: "user", subject: sid("mod"), permission: "view:analytics_sensitive", effect: "allow", note: "Arena Test override probe" },
     });
     check("Z-ovr-set", "Owner can grant a user-scoped override with If-Match", set.status === 200, `HTTP ${set.status} ${set.text.slice(0, 120)}`);
     const after = await http("GET", "/api/permissions/effective", { session: sessions.mod });
@@ -402,16 +430,17 @@ async function phase11Authorization() {
     const delegateOwnerOnly = await http("PUT", "/api/permissions", {
       session: sessions.owner,
       ifMatch: (await http("GET", "/api/permissions", { session: sessions.owner })).json?.revision,
-      body: { scope: "user", subject: ids.junior.id, permission: "manage:permissions", effect: "allow" },
+      body: { scope: "user", subject: sid("junior"), permission: "manage:permissions", effect: "allow" },
     });
     check("Z-owner-only", "Owner-only permissions are refused even when granted by the Owner", delegateOwnerOnly.status === 403, `HTTP ${delegateOwnerOnly.status} ${delegateOwnerOnly.json?.code ?? ""}`);
   }
 }
 
 async function phase12Impersonation() {
+  if (!requireSynthetic("impersonation")) return;
   begin("impersonation");
   if (!sessions.owner) return;
-  const target = ids.junior.id;
+  const target = sid("junior");
   const before = await http("GET", "/api/permissions/effective", { session: sessions.owner });
   const ro = await http("POST", "/api/auth/impersonation", { session: sessions.owner, body: { staffId: target, mode: "read_only" } });
   check("I1", "Owner can start read-only impersonation", ro.status === 200 && ro.json?.ok === true && ro.json?.impersonating?.id === target, `HTTP ${ro.status} ${ro.text.slice(0, 120)}`);
@@ -437,12 +466,12 @@ async function phase12Impersonation() {
     check("I9", "master mode exposes the target's own permission set (not the Owner's)", (effMaster.json?.permissions ?? []).length < (before.json?.permissions ?? []).length && effMaster.json?.impersonationMode === "master", `${(effMaster.json?.permissions ?? []).length} vs ${(before.json?.permissions ?? []).length}`);
     await http("DELETE", "/api/auth/impersonation", { session: sessions.owner });
   }
-  const adminMaster = sessions.admin ? await http("POST", "/api/auth/impersonation", { session: sessions.admin, body: { staffId: ids.junior.id, mode: "master" } }) : null;
+  const adminMaster = sessions.admin ? await http("POST", "/api/auth/impersonation", { session: sessions.admin, body: { staffId: sid("junior"), mode: "master" } }) : null;
   check("I10", "master impersonation is gated by its own permission for non-Owners", adminMaster ? adminMaster.status === 200 || adminMaster.status === 403 : false, adminMaster?.json?.code ?? "");
   if (adminMaster?.status === 200) await http("DELETE", "/api/auth/impersonation", { session: sessions.admin });
-  const juniorImp = await http("POST", "/api/auth/impersonation", { session: sessions.junior, body: { staffId: ids.mod.id, mode: "read_only" } });
+  const juniorImp = await http("POST", "/api/auth/impersonation", { session: sessions.junior, body: { staffId: sid("mod"), mode: "read_only" } });
   check("I11", "a rank without use:impersonation cannot impersonate (no bypass)", juniorImp.status === 403, `HTTP ${juniorImp.status}`);
-  const readUp = await http("POST", "/api/auth/impersonation", { session: sessions.junior, body: { staffId: ids.owner.id, mode: "read_only" } });
+  const readUp = await http("POST", "/api/auth/impersonation", { session: sessions.junior, body: { staffId: sid("owner"), mode: "read_only" } });
   check("I12", "impersonation of a higher rank is refused", readUp.status === 403, `HTTP ${readUp.status}`);
 }
 
@@ -521,6 +550,7 @@ async function phase14Cookies() {
 }
 
 async function phase15Metrics() {
+  if (!requireSynthetic("metrics")) return;
   begin("metrics");
   const summary = await http("GET", "/api/dashboard/summary", { session: sessions.owner });
   check("M1", "dashboard summary responds with the contract envelope", summary.status === 200 && typeof summary.json === "object", `HTTP ${summary.status}`);
@@ -576,6 +606,7 @@ async function phase15Metrics() {
 }
 
 async function phase16Persistence() {
+  if (!requireSynthetic("persistence")) return;
   begin(STAGE === "post" ? "persistence-after-restart" : "persistence-and-concurrency");
   if (STAGE === "post") {
     const got = await http("GET", `/api/changelogs`, { session: sessions.owner });
@@ -667,15 +698,15 @@ async function phase16Persistence() {
 
   // transactions: a multi-document write must be atomic — stand in for a real
   // rollback test by driving the documented path and reading back both sides
-  const beforeHistory = await http("GET", `/api/staff/history?staffId=${ids.junior.id}`, { session: sessions.owner });
-  const act = await http("PATCH", "/api/staff/administration", { session: sessions.owner, body: { staffId: ids.junior.id, action: "standing", standing: "good", score: 8, reason: "Arena Test: transaction round trip" } });
-  const afterHistory = await http("GET", `/api/staff/history?staffId=${ids.junior.id}`, { session: sessions.owner });
+  const beforeHistory = await http("GET", `/api/staff/history?staffId=${sid("junior")}`, { session: sessions.owner });
+  const act = await http("PATCH", "/api/staff/administration", { session: sessions.owner, body: { staffId: sid("junior"), action: "standing", standing: "good", score: 8, reason: "Arena Test: transaction round trip" } });
+  const afterHistory = await http("GET", `/api/staff/history?staffId=${sid("junior")}`, { session: sessions.owner });
   const grew = (afterHistory.json?.history ?? []).length > (beforeHistory.json?.history ?? []).length;
   check("P16", "a transactional multi-document write (account + history row) persisted both sides", act.status === 200 && grew, `HTTP ${act.status} history ${(beforeHistory.json?.history ?? []).length} -> ${(afterHistory.json?.history ?? []).length}`);
 
   // standing must be untouched by evaluations (Phase 9 requirement, re-checked live)
   const evals = await http("GET", "/api/evaluations", { session: sessions.owner });
-  const me = await http("GET", `/api/staff/${ids.junior.id}`, { session: sessions.owner });
+  const me = await http("GET", `/api/staff/${sid("junior")}`, { session: sessions.owner });
   info("P17", "junior standing after all evaluation fixtures", `standing=${me.json?.staff?.standing ?? me.json?.standing ?? "?"} evaluations=${(evals.json?.evaluations ?? []).length}`);
   saveState();
 }
@@ -685,7 +716,7 @@ async function phase7Owner() {
   const sess = await http("GET", "/api/auth/session", { session: sessions.owner });
   check("O1", "the seeded Owner has a live session", sess.status === 200 && sess.json?.authenticated === true);
   check("O2", "the Owner's rank is `owner`", sess.json?.user?.rank === "owner", sess.json?.user?.rank ?? "");
-  const staff = await http("GET", `/api/staff/${ids.owner.id}`, { session: sessions.owner });
+  const staff = await http("GET", `/api/staff/${sid("owner")}`, { session: sessions.owner });
   const row = staff.json?.staff ?? staff.json;
   check("O3", "the Owner is active", ["active", undefined].includes(row?.accountStatus ?? row?.status), `${row?.accountStatus ?? row?.status ?? "?"}`);
   check("O4", "the Owner's password is not returned by any endpoint", !JSON.stringify(staff.json ?? {}).includes(OWNER_PASSWORD), "password absent from the profile response");

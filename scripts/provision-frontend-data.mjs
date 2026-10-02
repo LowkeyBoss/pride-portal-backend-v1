@@ -1023,12 +1023,46 @@ async function main() {
     report.auditEntries = entries.length;
     report.auditActions = [...new Set(entries.map((e) => e.action))].slice(0, 25);
     if (!entries.length) log("fail", "no audit entries were produced by the mutations above");
+    report.notifications = {};
     for (const key of ["junior", "mod", "senior"]) {
       const c = clients[key];
       if (!c) continue;
+      // GET /notifications returns the caller's whole inbox as {notifications:[…]}:
+      // there is no server-side unread filter and no unreadCount on this endpoint
+      // (only /announcements carries one), so the unread view is computed here the
+      // same way the frontend computes it.
       const notes = (await c.call("GET", "/api/notifications", { expect: 200 })).json.notifications ?? [];
+      const unread = notes.filter((n) => n.read === false);
+      report.notifications[key] = { total: notes.length, unreadCount: unread.length };
       if (!notes.length) {
         log("warn", `${c.username} has no notifications — server-side notification generation was not observed for them`);
+        continue;
+      }
+      if (!unread.length) {
+        log("info", `${c.username}: every notification is already read, so read-state is exercised below by marking one read anyway (idempotent)`);
+      }
+      // Read-state has to be produced through the real endpoint, not by seeding a
+      // field: PATCH /notifications {action:"read", id} is the only write surface
+      // (there is no PUT /notifications/read-all), and it only touches the caller's
+      // own rows — another account's notification id is a 404, not a 403.
+      const target = unread[0] ?? notes[0];
+      const mark = await c.call("PATCH", "/api/notifications", { expect: 200, body: { action: "read", id: target.id } });
+      if (mark.json?.ok !== true) log("fail", `PATCH /notifications did not confirm the read for ${c.username}`);
+      const after = (await c.call("GET", "/api/notifications", { expect: 200 })).json.notifications ?? [];
+      const stillUnread = after.filter((n) => n.id === target.id && !n.read);
+      report.notifications[key].markedReadId = target.id;
+      report.notifications[key].unreadAfterMark = after.filter((n) => n.read === false).length;
+      if (target.read === false && stillUnread.length) {
+        log("fail", `${c.username}: notification ${target.id} is still unread after PATCH {action:"read"}`);
+      }
+      const foreign = notes[0].id;
+      const other = clients[key === "junior" ? "mod" : "junior"];
+      if (other) {
+        const denied = await other.call("PATCH", "/api/notifications", { body: { action: "read", id: foreign } });
+        report.notifications[key].crossAccountMark = denied.status;
+        if (denied.status !== 404) {
+          log("fail", `marking another account's notification returned ${denied.status}, expected 404`);
+        }
       }
     }
   });

@@ -63,7 +63,10 @@ export const PATCH = route(async (req: Request) => {
     historyFrom = targetRank;
     historyTo = role;
     activityMessage = `Rank changed from ${targetRank} to ${role}`;
-    notification = { kind: "rank_change", title: `Your rank changed to ${role.replace("_", " ")}` };
+    notification = {
+      kind: RANK_ORDER[role] > RANK_ORDER[targetRank] ? "promotion" : "system",
+      title: `Your rank changed to ${role.replace("_", " ")}`,
+    };
   } else if (action === "standing") {
     const standing = enumValue(body, "standing", STANDINGS, true)!;
     requirePermission(actor, "manage:staff_standing");
@@ -86,7 +89,7 @@ export const PATCH = route(async (req: Request) => {
     historyFrom = target.standing;
     historyTo = standing;
     activityMessage = `Standing updated to ${standing}`;
-    notification = { kind: "standing_change", title: `Your standing was updated to ${standing.replaceAll("_", " ")}` };
+    notification = { kind: "system", title: `Your standing was updated to ${standing.replaceAll("_", " ")}` };
   } else if (action === "leave") {
     const status = enumValue(body, "status", PROFILE_STATUSES, true)!;
     if (status !== "on_leave") throw new ApiError("bad_request", "The leave action requires status `on_leave`.");

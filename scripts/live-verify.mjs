@@ -237,7 +237,10 @@ async function corsChecks() {
     sess.json?.authenticated === false && sess.json?.user === null, sess.text.slice(0, 120));
 
   const bad = await http("POST", "/api/auth/login", { json: { username: "live-verify-nonexistent", password: "not-a-real-password-123" } });
-  check("B7", "POST /api/auth/login with bad credentials -> 401 JSON", bad.status === 401 && bad.json?.code === "unauthorized", `HTTP ${bad.status} ${bad.text.slice(0, 120)}`);
+  // The contract's answer for wrong credentials is 401 `invalid_credentials` — a
+  // generic `unauthorized` code is what a MISSING session returns, and conflating
+  // them would hide the difference this check exists to prove.
+  check("B7", "POST /api/auth/login with bad credentials -> 401 invalid_credentials", bad.status === 401 && bad.json?.code === "invalid_credentials", `HTTP ${bad.status} ${bad.text.slice(0, 120)}`);
   check("B8", "...and the 401 still carries CORS headers (browser can read it)", credentialedOk(bad), `ACAO=${bad.h("access-control-allow-origin")}`);
 
   const protectedRes = await http("GET", "/api/staff");
@@ -370,7 +373,10 @@ async function validation() {
       `HTTP ${r.status} ${r.text.slice(0, 120)}`, id === "E2" || id === "E3" ? "hardening" : "critical");
   }
   const pub = await http("POST", "/api/public/applications", { json: {} });
-  check("E8", "public application POST without its required applicant fields -> 400", pub.status === 400, `HTTP ${pub.status}`);
+  // A live deployment normally has no OPEN application window, in which case the
+  // documented answer is 404 (the form is not accepting submissions) and it is
+  // returned BEFORE body validation; 400 is the answer when a window is open.
+  check("E8", "public application POST is refused (400 missing fields, or 404 while closed)", pub.status === 400 || pub.status === 404, `HTTP ${pub.status} ${pub.json?.code ?? ""}`);
 }
 
 async function publicApplications() {

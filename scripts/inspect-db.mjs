@@ -72,9 +72,13 @@ const report = {
 function parseCatalog(path) {
   try {
     const src = readFileSync(path, "utf8");
-    const start = src.indexOf("const INDEXES: IndexDef[] = [");
-    if (start === -1) return null;
-    const open = src.indexOf("[", start);
+    // Find the declaration itself, then the array literal AFTER its `=`. Matching
+    // the first `[` on the line picks up the `IndexDef[]` TYPE annotation and
+    // silently yields an empty catalog (which once made the index verification
+    // report "0 of 0" against a live 90-index database).
+    const decl = /\bINDEXES\s*(?::[^=\n]*)?=\s*(\[)/.exec(src);
+    if (!decl) return null;
+    const open = decl.index + decl[0].length - 1; // the array literal, not the `[]` of a type annotation
     let depth = 0;
     let end = -1;
     for (let i = open; i < src.length; i++) {
@@ -146,14 +150,17 @@ try {
   }
 
   try {
-    const build = await db.adminCommand({ buildInfo: 1 });
+    // The Node driver has no `db.adminCommand()` (that is shell-only); run the
+    // server-status commands against the `admin` database instead.
+    const admin = client.db("admin");
+    const build = await admin.command({ buildInfo: 1 });
     report.server = { version: build.version, modules: (build.modules ?? []).length, openssl: build.openssl?.breakingChanges === undefined ? "n/a" : "configured" };
   } catch (err) {
     report.server = { error: err.message };
   }
 
   try {
-    const opts = await db.adminCommand({ getCmdLineOpts: 1 });
+    const opts = await client.db("admin").command({ getCmdLineOpts: 1 });
     report.server.replication = opts.parsed?.replication ?? null;
     report.server.securityAuth = Boolean(opts.parsed?.security?.authorization);
   } catch {

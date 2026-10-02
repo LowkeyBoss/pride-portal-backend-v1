@@ -420,9 +420,18 @@ export async function upsertGet<T extends { _id: string }>(
 ): Promise<Api<Omit<T, "_id">>> {
   const col = await collection(name);
   const opts = session ? { session } : {};
+  // MongoDB rejects one update that writes the same path twice ("Updating the
+  // path 'x' would create a conflict at 'x'"), and callers routinely list a
+  // default in `insert` for a field they also set — a collaborator row's `role`
+  // is exactly that. The explicit `$set` wins, so the shadowed defaults are
+  // dropped from `$setOnInsert` instead of failing the write.
+  const setPaths = Object.keys(set);
+  const shadowed = (key: string) =>
+    setPaths.some((path) => path === key || path.startsWith(`${key}.`) || key.startsWith(`${path}.`));
+  const onInsert = Object.fromEntries(Object.entries(insert).filter(([key]) => !shadowed(key)));
   await col.updateOne(
     filter as Filter<Document>,
-    { $set: set, $setOnInsert: insert } as UpdateFilter<Document>,
+    { $set: set, $setOnInsert: onInsert } as UpdateFilter<Document>,
     { ...opts, upsert: true },
   );
   const doc = await col.findOne(filter as Filter<Document>, opts);

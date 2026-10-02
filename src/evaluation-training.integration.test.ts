@@ -28,6 +28,8 @@ import {
 } from "@/test-harness";
 
 type Row = Record<string, unknown>;
+/** Set by the progress test below: the module the subject already completed. */
+let completedModuleId = "";
 
 const db = await startTestDatabase();
 afterAll(async () => {
@@ -74,8 +76,11 @@ describe.runIf(db.ready)("authentication fails closed on every evaluation/traini
       for (const method of ["GET", "POST", "PATCH", "DELETE"] as const) {
         const handler = (mod[1] as Record<string, unknown>)[method];
         if (typeof handler !== "function") continue;
+        const init: RequestInit = { method, headers: { "content-type": "application/json" } };
+        // Fetch forbids a body on GET/HEAD — the request still has to be built.
+        if (method !== "GET") init.body = "{}";
         const res = await (handler as (r: Request) => Promise<Response>)(
-          new Request("https://api.example.test/api/x", { method, headers: { "content-type": "application/json" }, body: "{}" }),
+          new Request("https://api.example.test/api/x", init),
         );
         expect(res.status, `${method} handler`).toBe(401);
         expect(await res.json(), `${method} handler`).toEqual({
@@ -210,7 +215,7 @@ describe.runIf(db.ready)("POST /evaluations — assign / complete / acknowledge"
   it("complete fills the DTO, snapshots standing, and never mutates the subject's account", async () => {
     const { GET: getStaff } = await import("@/app/api/staff/[id]/route");
     const { POST } = await import("@/app/api/evaluations/route");
-    const before = (await call(getStaff, "GET", `/api/staff/${subject.id}`, as(A.admin.session))).body.staff as Row;
+    const before = (await call(getStaff, "GET", `/api/staff/${subject.id}`, as(A.admin.session, { params: { id: subject.id } }))).body.staff as Row;
 
     const created = await call(POST, "POST", "/api/evaluations", as(A.senior.session, {
       body: { action: "assign", staffId: subject.id, evaluatorId: A.senior.id, period: "Q2 2027" },
@@ -244,7 +249,7 @@ describe.runIf(db.ready)("POST /evaluations — assign / complete / acknowledge"
     // The standing field is a snapshot of the subject's CURRENT standing…
     expect(evaluation.standing).toBe(before.standing);
     // …and the account itself is untouched by completion.
-    const after = (await call(getStaff, "GET", `/api/staff/${subject.id}`, as(A.admin.session))).body.staff as Row;
+    const after = (await call(getStaff, "GET", `/api/staff/${subject.id}`, as(A.admin.session, { params: { id: subject.id } }))).body.staff as Row;
     expect(after.standing).toBe(before.standing);
     expect(after.standingScore).toBe(before.standingScore);
     expect(after.updatedAt).toBe(before.updatedAt);
@@ -270,7 +275,7 @@ describe.runIf(db.ready)("POST /evaluations — assign / complete / acknowledge"
     }));
     const id = evaluationOf(created).id as string;
 
-    const before = (await call(getStaff, "GET", `/api/staff/${subject.id}`, as(A.admin.session))).body.staff as Row;
+    const before = (await call(getStaff, "GET", `/api/staff/${subject.id}`, as(A.admin.session, { params: { id: subject.id } }))).body.staff as Row;
 
     // Even the owner cannot acknowledge on the subject's behalf.
     const other = await call(POST, "POST", "/api/evaluations", as(A.owner.session, {
@@ -284,7 +289,7 @@ describe.runIf(db.ready)("POST /evaluations — assign / complete / acknowledge"
     expect(ack.status, describeResult(ack)).toBe(200);
     expect(evaluationOf(ack).acknowledged).toBe(true);
 
-    const after = (await call(getStaff, "GET", `/api/staff/${subject.id}`, as(A.admin.session))).body.staff as Row;
+    const after = (await call(getStaff, "GET", `/api/staff/${subject.id}`, as(A.admin.session, { params: { id: subject.id } }))).body.staff as Row;
     expect(after.updatedAt).toBe(before.updatedAt);
     expect(after.standing).toBe(before.standing);
   });
@@ -342,6 +347,8 @@ describe.runIf(db.ready)("training catalog contract", () => {
   let trackId: string;
   let moduleId: string;
   let module2Id: string;
+  /** A draft module of the same track — hidden from readers, ordered with the rest. */
+  let draftModuleId = "";
 
   it("member view returns published tracks with modules; builder view needs the permission", async () => {
     const { GET, POST } = await import("@/app/api/training/catalog/route");
@@ -409,6 +416,7 @@ describe.runIf(db.ready)("training catalog contract", () => {
       body: { entity: "module", trackId, title: "Draft module" },
     }));
     const draftId = (draft.body.module as Row).id as string;
+    draftModuleId = draftId;
     expect((await call(GET, "GET", `/api/training/catalog?moduleId=${draftId}`, as(subjectSession))).body.module).toBeNull();
     const builderLookup = await call(GET, "GET", `/api/training/catalog?moduleId=${draftId}`, as(A.admin.session));
     expect((builderLookup.body.module as { module: Row }).module.id).toBe(draftId);
@@ -447,7 +455,9 @@ describe.runIf(db.ready)("training catalog contract", () => {
     }));
     expect(ordered.status, describeResult(ordered)).toBe(200);
     expect(Object.keys(ordered.body)).toEqual(["modules"]);
-    expect((ordered.body.modules as Row[]).map((m) => m.id)).toEqual([module2Id, moduleId]);
+    // The ordering response is the WHOLE track including drafts (the builder's own
+    // list), with the moved ids first in the order they were given.
+    expect((ordered.body.modules as Row[]).map((m) => m.id)).toEqual([module2Id, moduleId, draftModuleId]);
 
     const trackOrder = await call(PATCH, "PATCH", "/api/training/catalog", as(A.admin.session, {
       body: { entity: "track-order", ids: [trackId] },
@@ -495,7 +505,7 @@ describe.runIf(db.ready)("training catalog contract", () => {
     expect(builder.status).toBe(200);
     const track = tracksOf(builder).find((t) => t.id === trackId);
     expect(track).toBeTruthy();
-    expect((track!.modules as Row[]).map((m) => m.id).sort()).toEqual([moduleId, module2Id].sort());
+    expect((track!.modules as Row[]).map((m) => m.id).sort()).toEqual([moduleId, module2Id, draftModuleId].sort());
     // Read again after all mutations: the update persisted.
     const memberView = await call(GET, "GET", "/api/training/catalog?view=member", as(subjectSession));
     expect((tracksOf(memberView)[0].modules as Row[]).map((m) => m.title)).toContain("Code of conduct v2");
@@ -521,6 +531,7 @@ describe.runIf(db.ready)("POST /training — progress on the session user only",
     const view = await call(catalog, "GET", "/api/training/catalog?view=member", as(subjectSession));
     const moduleRow = (tracksOf(view)[0].modules as Row[])[0];
     const moduleId = moduleRow.id as string;
+    completedModuleId = moduleId;
 
     const started = await call(POST, "POST", "/api/training", as(subjectSession, { body: { action: "start", moduleId } }));
     expect(started.status, describeResult(started)).toBe(200);
@@ -531,14 +542,19 @@ describe.runIf(db.ready)("POST /training — progress on the session user only",
     expect(progress.startedAt).toBeTruthy();
     expect(progress.completedAt).toBeNull();
 
+    // A score outside the contract range is refused before anything is written,
+    // measured while the row is still in progress (a completed row conflicts).
+    expect((await call(POST, "POST", "/api/training", as(subjectSession, { body: { action: "complete", moduleId, score: 150 } }))).status).toBe(400);
+    expect((await call(POST, "POST", "/api/training", as(subjectSession, { body: { action: "complete", moduleId, score: -1 } }))).status).toBe(400);
+
     const doneRow = await call(POST, "POST", "/api/training", as(subjectSession, { body: { action: "complete", moduleId, score: 85 } }));
     expect(doneRow.status).toBe(200);
     expect(doneRow.body.progress).toMatchObject({ status: "completed", score: 85 });
     expect((doneRow.body.progress as Row).completedAt).toBeTruthy();
 
     // Re-complete conflicts; score validation; unknown action.
-    expect((await call(POST, "POST", "/api/training", as(subjectSession, { body: { action: "complete", moduleId } }))).status).toBe(409);
-    expect((await call(POST, "POST", "/api/training", as(subjectSession, { body: { action: "complete", moduleId, score: 150 } }))).status).toBe(400);
+    // Re-completing a finished row is a conflict — the score is never even read.
+    expect((await call(POST, "POST", "/api/training", as(subjectSession, { body: { action: "complete", moduleId, score: 150 } }))).status).toBe(409);
     expect((await call(POST, "POST", "/api/training", as(subjectSession, { body: { action: "start", moduleId: "mod_ghost" } }))).status).toBe(404);
     expect((await call(POST, "POST", "/api/training", as(subjectSession, { body: { action: "pause", moduleId } }))).status).toBe(400);
 
@@ -601,11 +617,25 @@ describe.runIf(db.ready)("training assignments contract", () => {
     expect((rows[0].moduleIds as string[]).sort()).toEqual([...targetModules].sort());
     expect((rows[0].events as Row[])[0].action).toBe("assigned");
 
-    // The placeholders are real progress rows, visible to the member.
+    // The placeholders are real progress rows, visible to the member. The subject
+    // already has a COMPLETED row for one module of this track (the progress test
+    // above) and assigning must not overwrite that measurement — so the
+    // not_started materialisation is asserted on a member with no history.
     const mine = await call(progress, "GET", "/api/training", as(subjectSession));
     const byModule = new Map((mine.body.progress as Row[]).map((row) => [row.moduleId, row]));
+    for (const id of targetModules) expect(byModule.get(id), id).toBeTruthy();
+    if (completedModuleId) {
+      expect(byModule.get(completedModuleId)).toMatchObject({ status: "completed", score: 85 });
+    }
+
+    const fresh = await call(assign, "POST", "/api/training/assignments", as(A.senior.session, {
+      body: { action: "assign", staffId: A.junior.id, trackId: targetTrack, moduleIds: targetModules },
+    }));
+    expect(fresh.status, describeResult(fresh)).toBe(201);
+    const juniorView = await call(progress, "GET", "/api/training", as(A.junior.session));
+    const juniorByModule = new Map((juniorView.body.progress as Row[]).map((row) => [row.moduleId, row]));
     for (const id of targetModules) {
-      expect(byModule.get(id)).toMatchObject({ status: "not_started" });
+      expect(juniorByModule.get(id), id).toMatchObject({ status: "not_started", staffId: A.junior.id });
     }
     // Re-assign updates the live row (still exactly one assignment).
     const again = await call(assign, "POST", "/api/training/assignments", as(A.senior.session, {

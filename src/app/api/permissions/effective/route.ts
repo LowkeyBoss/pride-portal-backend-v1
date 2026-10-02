@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { json } from "@/lib/http";
+import { ApiError, json } from "@/lib/http";
 import { route } from "@/lib/route";
 import { ACCESS_TOKEN_TTL_MS, IDLE_TIMEOUT_MS, requireActor } from "@/lib/auth";
 import { frontendPermissionCatalog } from "@/lib/permissions";
@@ -11,6 +11,13 @@ export const dynamic = "force-dynamic";
 
 export const GET = route(async (req: Request) => {
   const actor = await requireActor(req);
+  // This endpoint is the AuthProvider's hard gate and it describes the SIGNED-IN
+  // actor. A caller who asks for someone else must not quietly get their own
+  // list back, so the parameter is refused instead of ignored.
+  const queried = new URL(req.url).searchParams.get("staffId");
+  if (queried) {
+    throw new ApiError("bad_request", "GET /permissions/effective always describes the signed-in actor; `staffId` is not supported.");
+  }
   const now = Date.now();
   const absolute = new Date(actor.session.absoluteExpiresAt).getTime();
   const tokenExpiresAt = new Date(

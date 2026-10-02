@@ -31,9 +31,17 @@ import { MongoClient } from "mongodb";
 import { hashPassword } from "../src/lib/password-hasher.js";
 
 const args = process.argv.slice(2);
+// Both `--name=value` and `--name value` are accepted: the CI workflow (and the
+// usage text above) uses the space form, and a parser that only understood `=`
+// once produced an empty password, a silent 12-character validation failure, and
+// a cascade of 401s in every later stage.
 const arg = (name, fallback) => {
   const hit = args.find((a) => a.startsWith(`--${name}=`));
-  return hit ? hit.slice(name.length + 3) : fallback;
+  if (hit) return hit.slice(name.length + 3);
+  const i = args.indexOf(`--${name}`);
+  if (i === -1) return fallback;
+  const next = args[i + 1];
+  return next !== undefined && !next.startsWith("--") ? next : fallback;
 };
 
 if (process.env.ARENA_BREAK_GLASS !== "1") {
