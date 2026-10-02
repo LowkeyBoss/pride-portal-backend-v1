@@ -1,0 +1,1144 @@
+# FRONTEND → BACKEND API CONTRACT & INTEGRATION REQUIREMENTS
+**Source of truth:** forensic read of the frontend repository `LowkeyBoss/staff-portal-dev-v1`
+(branch `arena/01a0fa3e-staff-portal-dev-v1`, base commit `17b80b96`).
+**Audit date:** 2026-10-02. **Nothing in the frontend was modified.**
+> How to read this document
+> * Every endpoint, field, header and status code below was extracted from frontend source code.
+> * **No endpoint or field was invented.** Where the frontend only *validates* a field, that is stated.
+> * "Required" means **the frontend throws / fails closed / breaks if the field is absent or malformed** — it is not a style preference.
+> * Nothing here asserts that the backend currently implements any of it.
+---
+## 1. Executive Summary
+### What was audited
+The entire frontend repository: 1 Next.js app (App Router), 42 dashboard pages/routes, 15 production API adapters, 16 mock adapters, 3 providers, 2 permission layers, middleware, configuration and environment handling, plus every `fetch` call site in the repo.
+### Frontend architecture
+| Aspect | Reality in the code |
+| --- | --- |
+| Framework | **Next.js 16.3.5** (App Router), **React 19.2.6**, TypeScript, Tailwind v4, Node 22.x, deployed to Vercel |
+| Routing | `src/app/page.tsx` = public login (`/`); route group `src/app/(portal)/dashboard/**` = 42 protected screens; `src/app/not-found.tsx` |
+| Rendering | Every data-bearing page/component is a **client component** (`"use client"`). **There is no server-side data fetching, no server action, and no BFF proxy.** Every backend request leaves the **user's browser** → CORS applies to 100% of traffic |
+| State | React context (`AuthProvider`, `NotificationsProvider`, `ThemeProvider`) + a custom `useAsync` hook with a module-level stale-while-revalidate cache. No Redux/React Query/SWR |
+| Service layer | `src/services/index.ts` is a **registry** that swaps implementations: production → `src/services/api/*` (real HTTP), demo/beta → `src/services/mock/*` (in-memory + localStorage), or `src/services/unavailable.ts` (throws `501 not_implemented` **without issuing a request**) |
+| HTTP transport | **One** function: `apiRequest()` in `src/services/api/client.ts`. All 45 endpoint contracts flow through it |
+| Auth model | Backend-owned **HttpOnly session cookie** + **double-submit CSRF cookie**. The frontend never stores or reads a token |
+| Authorization | 100% backend-driven in production: `GET /permissions/effective` returns the effective permission list; the frontend only renders what that list allows |
+| Local `/api/*` routes | `src/app/api/**` contains ~35 legacy Next.js route handlers backed by Drizzle/Postgres. **`src/middleware.ts` returns `503 {"code":"external_api_only"}` for every `/api/*` request when `NODE_ENV=production`.** They are dead code in production and must **not** be treated as the backend |
+### How the frontend talks to the backend
+```
+Browser (staff-portal-dev-v1.vercel.app)
+  └── page / component (client)
+        └── hook (useAsync / provider)
+              └── service from src/services/index.ts
+                    └── src/services/api/*.ts adapter
+                          └── apiRequest(path, init)   ← src/services/api/client.ts
+                                fetch(`${NEXT_PUBLIC_API_URL}/api${path}`, {
+                                  credentials: "include", cache: "no-store", …
+                                })
+                                      └── Pride Haven backend (separate origin)
+```
+### Overall integration state
+| State | Count | Meaning |
+| --- | --- | --- |
+| **A. Live API dependency** | **45 method+path pairs** | Production code issues these HTTP requests today |
+| **B. UI exists, backend adapter deliberately disabled** | 9 services | `unavailableService()` throws `501` locally; *no request is sent*. Dashboard home, announcements, requests, suggestions, teams, analytics, moderation guide, search, generic uploads |
+| **C. Suspicious / likely-broken contract** | 11 findings | See §13 (CSRF cookie unreadable cross-site, `/public/applications` DTO mismatch, `{ok:true}`+full-payload double requirement, `If-Match` on `PUT/DELETE /permissions`, DELETE-with-body, etc.) |
+| **D. Feature with no backend integration at all** | profile connections/links, generic image upload, background update/delete | Service throws `501` by design |
+| **E. Frontend-only** | global search (production), theme/accent/sidebar/density local caching, all audit-stat aggregation, all list filtering/sorting | No backend needed |
+### Major gaps discovered (detail in §13 and §15)
+1. **The CSRF double-submit header can never be sent cross-origin.** `readCsrfToken()` reads `document.cookie` **on the frontend origin**; a `ph_csrf` cookie set by `pride-portal-backend-v1-eta.vercel.app` is host-scoped to the backend and is invisible there (`vercel.app` is on the Public Suffix List, so `Domain=.vercel.app` is also impossible). If the backend *requires* `X-CSRF-Token`, **every write in the portal fails**.
+2. **`GET /permissions/effective` is a hard gate for the entire dashboard.** If it fails, is malformed, or omits `revision`/`catalog`, `AuthProvider` replaces all children with "Access could not be verified." Nothing renders.
+3. **Session identity requires a complete `StaffMember` record** (33 validated fields). A thin JWT-style identity payload is rejected with `502 invalid_response` unless `GET /staff/{id}` returns the full record.
+4. **No expiry ⇒ no session UI.** Without `tokenExpiresAt`/`sessionExpiresAt` **and** `tokenVersion`, the countdown, the expiry warning and "Extend session" never activate.
+5. **Mutations need `{"ok": true}` *and* the full updated entity** in many places; a bare `200 {}` is converted into a `502` error toast, and a `2xx` body containing `{"ok": false}` is converted into a `409`.
+6. The repository's own integration notes (`FRONTEND_BACKEND_INTEGRATION.md`) state the deployed frontend was built **without `NEXT_PUBLIC_API_URL`**, so production currently fails closed with `api_not_configured` before any request is made. The committed probe artifact (`artifacts/backend-contract-report.json`) contains only `"networkError": "fetch failed"` — i.e. **no live backend verification is reproducible from the repository**.
+---
+## 2. Backend Base URL
+| Role | URL |
+| --- | --- |
+| Backend (production) | `https://pride-portal-backend-v1-eta.vercel.app/` |
+| Frontend (production) | `https://staff-portal-dev-v1.vercel.app/` |
+### How the frontend constructs API URLs
+`src/config/app.config.ts` → `resolveApiBaseUrl(process.env.NEXT_PUBLIC_API_URL, isProduction)`:
+1. Value is trimmed. **Empty/missing in production → base URL is `""`** → every request throws `ApiError(0, "api_not_configured")` **before any network call**.
+2. A relative value (`/api`) is accepted **only outside production**; in production it resolves to `""` (fail closed).
+3. An absolute URL is parsed: **embedded credentials are rejected**, and in production **non-`https:` is rejected** (both → `""`).
+4. Trailing slashes are stripped and **`/api` is appended unless the configured path already ends in `/api`**.
+```
+NEXT_PUBLIC_API_URL = https://pride-portal-backend-v1-eta.vercel.app
+→ base              = https://pride-portal-backend-v1-eta.vercel.app/api
+→ request path "/auth/login"
+→ final URL         = https://pride-portal-backend-v1-eta.vercel.app/api/auth/login
+```
+**Every path in this document is relative to that base and therefore lives under `/api/…` on the backend.**
+`apiRequest()` rejects any path that does not start with a single `/`, or that contains a scheme (`ApiError(0,"invalid_request")`). There is **no** per-call base-URL override and **no** Next.js rewrite/proxy (`next.config.ts` only sets `allowedDevOrigins: ["*.e2b.app"]`).
+### Environment variables (all read at build time, `NEXT_PUBLIC_*` are embedded in the browser bundle)
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `NEXT_PUBLIC_API_URL` | – | Backend origin. **Required in production** |
+| `NEXT_PUBLIC_APP_ENV` | `demo` | `demo` / `beta` / `production`. **`NODE_ENV=production` always forces production mode**, so any Vercel production build uses the real API adapters |
+| `NEXT_PUBLIC_API_TIMEOUT_MS` | `15000` | Per-request `AbortController` timeout |
+| `NEXT_PUBLIC_DISCORD_OAUTH_ENABLED` | `false` | Shows/hides the Discord sign-in button (UI flag only) |
+| `NEXT_PUBLIC_TOKEN_TTL_MINUTES` / `NEXT_PUBLIC_SESSION_TTL_HOURS` / `NEXT_PUBLIC_IDLE_TIMEOUT_MINUTES` | 60 / 12 / 45 | Display/policy hints only — **the frontend never derives an expiry from them**; expiry always comes from the backend |
+| `NEXT_PUBLIC_CLOUDINARY_CLOUD_NAME` | – | Only toggles "upload configured" UI state |
+### Transport behaviour (`src/services/api/client.ts`) — applies to **every** request
+| Property | Value |
+| --- | --- |
+| `credentials` | **`"include"`** (always, every request) |
+| `cache` | `"no-store"` |
+| `Accept` | `application/json` |
+| `Content-Type` | `application/json` when a body is present (not for `FormData`) |
+| `X-Requested-With: XMLHttpRequest` | Added to **POST, PUT, PATCH, DELETE** |
+| `X-CSRF-Token` | Added to POST/PUT/PATCH/DELETE **only when the `ph_csrf` cookie is readable via `document.cookie` on the frontend origin** — otherwise silently omitted |
+| `If-Match` | Only on `PUT`/`DELETE /permissions` (value = last seen `revision`) |
+| Timeout | 15 s default → `ApiError(0,"timeout")` |
+| Empty body / `204` | Treated as `undefined` payload (allowed only where no envelope is validated) |
+| Non-JSON body | On success returned as text; on failure wrapped as `{error: text}` |
+| `2xx` containing `{"ok": false}` | **Converted to a `409` error** |
+| Error body parsing | `code` (≤80 chars) → `ApiError.code`; `error` or `message` (≤240 chars, dropped if it looks like a stack trace/driver error, and **ignored entirely for 5xx**) → user-visible message; `reason`, `since` → blocked-account screens; `Retry-After` header → `retryAfterSeconds` |
+| `401` side effect | Dispatches `window` event `ph:session-expired` → whole app logs out and shows "Your backend session expired", **except** on `/auth/login*`, `/auth/discord*`, `/auth/session*` |
+---
+## 3. Authentication Contract
+Source: `src/services/api/auth.ts`, `src/services/api/sessions.ts`, `src/services/api/permissions.ts`, `src/providers/auth-provider.tsx`, `src/app/login-client.tsx`, `src/components/layout/session-guard.tsx`, `src/components/layout/password-gate.tsx`.
+### 3.1 Login — `POST /auth/login`
+```jsonc
+// request
+{ "username": "string", "password": "string", "remember": true }
+```
+* The field is **`username`** (the UI label says "Username or email"; the value is trimmed and sent as `username`).
+* Response body is **optional**. The frontend reads only `expiresAt`, `tokenExpiresAt`, `sessionExpiresAt` if present (strings).
+* **Immediately after a 2xx, the frontend calls `GET /auth/session`.** If that does not return an authenticated identity, login fails with *"The service accepted the sign-in request but did not establish a valid session."* → the backend **must set its session cookie on this response**.
+### 3.2 Session — `GET /auth/session` (the only session endpoint used; `/auth/me` is never called)
+```jsonc
+// unauthenticated — MUST be 200 (not 401) with exactly this shape
+{ "authenticated": false, "user": null }
+// authenticated
+{
+  "authenticated": true,
+  "user": { /* see §3.3 */ },
+  "impersonating": { } | null,     // optional
+  "expiresAt": "ISO-8601",          // optional
+  "sessionExpiresAt": "ISO-8601",   // optional
+  "tokenExpiresAt": "ISO-8601",     // optional
+  "tokenVersion": 3                 // optional
+}
+```
+Hard rules enforced in code:
+* `authenticated` must be a **boolean** → otherwise `502 "The session service returned an unsupported response."`
+* `authenticated:false` **with a non-null `user`** → `502`.
+* `authenticated:true` requires `user.id` to be a non-empty string → otherwise `502`.
+* `401` on this path is tolerated and means "signed out" (it does **not** trigger the global session-expired event). Codes `account_disabled` / `account_terminated` on a 401 are surfaced as a blocked-account screen.
+### 3.3 Identity payload (`user`) and the staff-profile fallback
+The frontend tests whether `user` is a **complete `StaffMember`** (see §10.1). If it is, it is used directly. If it is not, the frontend calls **`GET /staff/{user.id}`** and requires a complete `StaffMember` there; otherwise:
+`502 "The service did not return a complete staff profile. The profile workflow is unavailable until the API returns its staff record."`
+Claim fields read from a thin `user` object (all optional, used for session metadata only):
+`id` (**required**), `modId`, `username`, `discordUsername`, `discordId`, `displayName`, `avatar`, `banner`, `rank` *(or `role`)*, `birthday`, `accountStatus`, `mustChangePassword`, `tokenVersion`, `sessionId`, `sessionExpiresAt`, `tokenExpiresAt`.
+### 3.4 Session lifetime
+`rememberSession()` produces client session metadata **only when both** are available:
+* an expiry — the **earliest** valid date among `tokenExpiresAt`, `sessionExpiresAt`, and (at login) `expiresAt`; **and**
+* a numeric `tokenVersion`.
+If either is missing, `sessionExpiresAt = null` → **no countdown, no 5-minute expiry warning dialog, no "Extend Session" button**. The feature silently does not exist.
+* **`POST /auth/session/renew`** → must return **`{"ok": true}`** (plus optional `user`, `expiresAt`, `tokenExpiresAt`, `sessionExpiresAt`, `tokenVersion`). After it, the frontend re-reads `GET /auth/session`. A renewed expiry that is not **> now + 1 s** is rejected with *"This session can no longer be extended."*
+### 3.5 Logout — `POST /auth/logout`
+* Must return **`{"ok": true}`** (a bare `200 {}` → `502` error toast).
+* The frontend then calls **`GET /auth/session` again and requires `{"authenticated": false, "user": null}`**; otherwise it raises *"The backend confirmed sign-out but still reports an active or unverified session."* → **server-side revocation + cookie clearing is a hard requirement.**
+* A `401` from logout is accepted as "already signed out".
+### 3.6 Password change — `POST /auth/password`
+```jsonc
+{ "current": "string", "next": "string" }   // → {"ok": true}
+```
+Used by the **first-login gate** (`PasswordChangeGate`) when `account.mustChangePassword === true`, and by Settings. Frontend-side policy: ≥10 chars, letters + digits. The gate is UX only — the backend is expected to reject other mutations with code `password_change_required`.
+### 3.7 Discord OAuth
+* Only rendered when `NEXT_PUBLIC_DISCORD_OAUTH_ENABLED === "true"` **and** production.
+* The frontend performs a **full browser navigation** (not fetch) to:
+  `window.location.assign(`${base}/auth/discord?next=/dashboard`)` — `next` is sanitised to a same-origin path and is **always `/dashboard`** in current code.
+* The backend owns the entire handshake: authorize redirect, state, callback, cookie issuance, and the **redirect back to the frontend**.
+* On return, the login screen reads query params on `/`:
+  * `?reason=expired | token_version | account_disabled | account_terminated` → specific message,
+  * `?error=<text>` → shown verbatim as a `server_error`.
+* The frontend never sees the OAuth code/state and never calls a callback endpoint itself. The local `src/app/api/auth/discord/*` handlers are legacy/dev-only (blocked by middleware in production).
+### 3.8 Error codes the frontend maps (login + session)
+`invalid_credentials`, `account_disabled`, `account_terminated`, `token_expired`, `token_version`, `rate_limited`, `password_change_required`, `impersonation_read_only`, `forbidden`, `server_error`.
+Any other code becomes `server_error`. On login, a `401` with code `unauthorized` (or unknown) is **remapped to `invalid_credentials`**.
+`reason` (string) and `since` (ISO string ≤80 chars) are rendered on the full-screen "account disabled/terminated" card.
+---
+## 4. Complete API Endpoint Inventory
+45 method+path pairs. `Auth` column: **S** = session cookie required, **S+C** = session cookie + CSRF header (mutation), **P** = public/unauthenticated-capable.
+`Status`: **A** = live frontend dependency.
+| # | Method | Endpoint | Used By (UI) | Purpose | Request | Response (required envelope) | Auth | Status |
+| - | ------ | -------- | ------------ | ------- | ------- | ---------------------------- | ---- | ------ |
+| 1 | POST | `/auth/login` | `/` login form | Sign in | `{username,password,remember}` | cookie + optional expiry hints | P | A |
+| 2 | GET | `/auth/session` | AuthProvider (mount, after login, after logout, countdown zero) | Session identity | – | `{authenticated,user}` | P/S | A |
+| 3 | POST | `/auth/session/renew` | Session-expiry dialog | Extend session | – | `{ok:true,…}` | S+C | A |
+| 4 | POST | `/auth/logout` | Topbar / sidebar / dialogs | Sign out + revoke | – | `{ok:true}` | S+C | A |
+| 5 | POST | `/auth/password` | First-login gate, Settings | Change own password | `{current,next}` | `{ok:true}` | S+C | A |
+| 6 | GET | `/auth/sessions` | Settings → Security | Own active sessions | – | `{sessions:[…]}` | S | A |
+| 7 | POST | `/auth/sessions` | Settings → Security | Revoke one / all other sessions | `{sessionId}` or `{others:true}` | `{ok:true}` | S+C | A |
+| 8 | PATCH | `/auth/sessions` | Tools → Permissions, Tools → Sessions, Settings, Staff Management | Rotate token version / set account status | `{staffId,rotateToken:true}` or `{staffId,status,reason}` | `{ok:true,tokenVersion}` / `{ok:true}` | S+C | A |
+| 9 | GET | `/auth/login-history` | Settings → Security | Own login history | – | `{records:[…]}` | S | A |
+| 10 | POST | `/auth/impersonation` | Directory/profile impersonation action | Start impersonation | `{staffId,mode}` | `{ok:true,impersonating:{id}}` | S+C | A |
+| 11 | DELETE | `/auth/impersonation` | Impersonation banner | Stop impersonation | – | `{ok:true}` | S+C | A |
+| 12 | GET | `/auth/discord` | Login screen (browser navigation) | Start OAuth | `?next=/dashboard` | HTTP redirect | P | A |
+| 13 | GET | `/permissions/effective` | AuthProvider — **mount + every 15 s + focus/online/visibility** | Effective permissions, impersonation state, catalog | – | `{user,impersonating,impersonationMode,impersonationId,invalidImpersonation,permissions[],revision,catalog[]}` | S | A |
+| 14 | GET | `/permissions` | Tools → Permissions | Override list | – | `{overrides:[…],revision}` | S | A |
+| 15 | PUT | `/permissions` | Tools → Permissions | Set override | `{scope,target,permission,effect,note?}` + `If-Match` | `{overrides:[…],revision}` | S+C | A |
+| 16 | DELETE | `/permissions` | Tools → Permissions | Remove override / reset all | `{id}` or `{reset:true,confirm:"reset-permissions"}` + `If-Match` | `{overrides:[…],revision}` | S+C | A |
+| 17 | GET | `/permissions/targets` | Tools → Permissions | Accounts that can receive overrides | – | `{accounts:[{id,modId,displayName,role}]}` | S | A |
+| 18 | GET | `/staff` | Directory, Management, Birthdays, Analytics, Standing, Moderation, Tools (targets), `useStaffDirectory` (global) | Staff roster | – | `{staff:[StaffMember]}` | S | A |
+| 19 | POST | `/staff` | Staff Management → Add staff | Create account | `NewStaffInput` | `{staff:"<id>",modId,tempPassword}` | S+C | A |
+| 20 | GET | `/staff/{id}` | Profile, Directory profile, session bootstrap, after several mutations | One staff profile | – | `{staff:StaffMember}` | S | A |
+| 21 | PATCH | `/staff/{id}` | Profile edit (own) | Update own profile | partial profile | `{staff:StaffMember}` | S+C | A |
+| 22 | PATCH | `/staff/administration` | Staff Management, Mentorship | Role / standing / leave / remove | `{action,…}` | `{staff}` or `{ok:true}` | S+C | A |
+| 23 | GET | `/staff/history` | Profile timeline, Tools → Staff History | History events | `?staffId&type&q&includeArchived` | `{history:[HistoryEvent]}` | S | A |
+| 24 | POST | `/staff/history` | Tools → Staff History | Create event | `HistoryInput` | `{event}` | S+C | A |
+| 25 | PATCH | `/staff/history` | Tools → Staff History | Edit / archive / restore | `{action,id,…}` | `{event}` | S+C | A |
+| 26 | DELETE | `/staff/history?id=` | Tools → Staff History | Permanent delete | – | `{ok:true}` | S+C | A |
+| 27 | GET | `/staff/{id}/applications` | Profile → Applications tab | Application history | – | `{applications:[…]}` | S | A |
+| 28 | GET | `/records` | Profile → Records, Mentorship warnings | Member-visible records/warnings | `?staffId` | `{records:[StaffRecord]}` | S | A |
+| 29 | POST | `/records` | Profile → add record, Mentorship → issue warning | Create record | `{staffId,kind,severity?,title,body,reviewAt?}` | `{record:{id}}` | S+C | A |
+| 30 | PATCH | `/records` | Profile, Mentorship | Resolve / acknowledge | `{action:"resolve"|"acknowledge",id,…}` | `{ok:true}` | S+C | A |
+| 31 | GET | `/staff-records` | Tools → Staff Records | Restricted internal records | `?staffId&type&status&q` | `{records:[InternalStaffRecord]}` | S | A |
+| 32 | POST | `/staff-records` | Tools → Staff Records | Create | `InternalRecordInput` | `{record}` | S+C | A |
+| 33 | PATCH | `/staff-records` | Tools → Staff Records | Edit / resolve / archive / restore | `{action,id,…}` | `{record}` | S+C | A |
+| 34 | DELETE | `/staff-records?id=` | Tools → Staff Records | Permanent delete | – | `{ok:true}` | S+C | A |
+| 35 | GET | `/evaluations` | Evaluations, Profile, Standing, Activity, Analytics | Evaluations (all or per member) | `?staffId` | `{evaluations:[Evaluation]}` | S | A |
+| 36 | POST | `/evaluations` | Evaluation forms/cards | Assign / complete / acknowledge | `{action,…}` | `{evaluation}` | S+C | A |
+| 37 | GET | `/training` | Training centre, Teams, Profile | Module progress | `?staffId` | `{progress:[TrainingProgressRecord]}` | S | A |
+| 38 | POST | `/training` | Training module page | Start / complete module | `{action,moduleId,score?}` | `{progress}` | S+C | A |
+| 39 | GET | `/training/catalog` | Training centre, Builder, Profile, Management | Tracks / one module | `?view=member|builder` or `?moduleId=` | `{tracks:[…]}` / `{module:{module,track}|null}` | S | A |
+| 40 | POST | `/training/catalog` | Tools → Training Builder | Create/update track or module | `{entity:"track"|"module",…}` | `{track}` / `{module}` | S+C | A |
+| 41 | PATCH | `/training/catalog` | Tools → Training Builder | Status + ordering | `{entity,…}` | `{track}/{module}/{tracks}/{modules}` | S+C | A |
+| 42 | DELETE | `/training/catalog` | Tools → Training Builder | Delete track (**body on DELETE**) | `{entity:"track",id}` | `{ok:true}` | S+C | A |
+| 43 | GET | `/training/assignments` | Mentorship console | Assignments / log / completions / member overview | `?staffId&status&trackId` / `?view=log|completions|member` | `{assignments}` / `{log}` / `{completions}` / `{overview}` | S | A |
+| 44 | POST | `/training/assignments` | Mentorship, Staff Management | Assign / unassign | `{action:"assign"|"unassign",…}` | `{assignments}` / `{ok:true}` | S+C | A |
+| 45 | GET | `/documents` | Handbook, Resources, managers | List or fetch documents | `?type=handbook|resource[&scope=manage][&slug=]` | `{documents:[…]}` / `{document:…|null}` | S | A |
+| 46 | POST | `/documents` | Handbook/Resource/Article managers | Create draft | `CreateDocumentInput` | `{document}` | S+C | A |
+| 47 | PATCH | `/documents` | Document workbench | save / publish / hide / show / archive / unarchive | `{id,action,…}` | `{document}` | S+C | A |
+| 48 | PATCH | `/documents/order` | Handbook manager | Reorder chapters | `{type,order:[ids]}` | `{documents:[…]}` | S+C | A |
+| 49 | GET | `/documents/revisions` | Version history | List / compare revisions | `?documentId[&compare=&to=]` | `{revisions:[…]}` / `{revisions,diff}` | S | A |
+| 50 | POST | `/documents/revisions` | Version history | Restore revision | `{documentId,revisionId}` | `{document}` | S+C | A |
+| 51 | POST | `/documents/collaborators` | Collaborators panel | Add collaborator | `{documentId,staffId}` | `{document}` | S+C | A |
+| 52 | PATCH | `/documents/collaborators` | Collaborators panel / workbench | acknowledge / accept / dismiss | `{action,documentId,staffId?}` | `{document}` | S+C | A |
+| 53 | DELETE | `/documents/collaborators` | Collaborators panel | Remove collaborator (**body on DELETE**) | `{documentId,staffId}` | `{document}` | S+C | A |
+| 54 | GET | `/documents/bookmarks` | Resources library | Own bookmarks | – | `{bookmarks:["id"]}` | S | A |
+| 55 | POST | `/documents/bookmarks` | Resources library | Toggle bookmark | `{documentId}` | `{bookmarks:["id"]}` | S+C | A |
+| 56 | GET | `/calendar-events` | Calendar, Calendar Manager | Events | `?scope=manage` | `{events:[CalendarEvent]}` | S | A |
+| 57 | POST | `/calendar-events` | Calendar Manager | Create event | `CalendarEventInput` | `{event}` | S+C | A |
+| 58 | PATCH | `/calendar-events` | Calendar Manager | Edit / archive / restore | `{id,…}` or `{id,action}` | `{event}` | S+C | A |
+| 59 | DELETE | `/calendar-events?id=` | Calendar Manager | Delete event | – | `{ok:true}` | S+C | A |
+| 60 | GET | `/notifications` | NotificationsProvider (every page), Notifications page, bell | Own notifications | – | `{notifications:[Notification]}` | S | A |
+| 61 | PATCH | `/notifications` | Bell panel, Notifications page | Mark read / all read | `{action:"read",id}` / `{action:"read-all"}` | `{ok:true}` | S+C | A |
+| 62 | GET | `/settings` | ThemeProvider (every authenticated page), Settings page | Own preferences | – | flat settings object | S | A |
+| 63 | PUT | `/settings` | Settings, appearance/theme/background controls | Persist preferences | partial settings | `{ok:true}` | S+C | A |
+| 64 | GET | `/backgrounds` | Settings → Appearance | Saved background library | – | `{backgrounds:[…]}` | S | A |
+| 65 | POST | `/backgrounds` | Settings → Appearance | Save background | `SavedBackgroundInput` | `{background}` | S+C | A |
+| 66 | POST | `/media/sign` | Background uploader | Signed upload params | `{kind,size,mime}` | `{url,fields}` | S+C | A |
+| 67 | GET | `/audit` | Audit log page, Tools summary | Audit entries | `?limit=1..800` | `{entries:[AuditEntry]}` | S | A |
+| 68 | GET | `/changelogs` | Changelog page | Development log | – | `{entries:[…]}` | S | A |
+| 69 | POST | `/changelogs` | Changelog page | Create entry | `DevelopmentLogInput` | `{entry}` | S+C | A |
+| 70 | PATCH | `/changelogs` | Changelog page | Update entry | `{id,…}` | `{entry}` | S+C | A |
+| 71 | DELETE | `/changelogs?id=` | Changelog page | Delete entry | – | `{ok:true}` | S+C | A |
+| 72 | GET | `/applications` | Tools → Applications | Manager snapshot | – | `{settings,forms[],statusHistory[]}` | S | A |
+| 73 | POST | `/applications` | Tools → Applications | Create / duplicate form | `{action,…}` | `{ok:true,settings,forms,statusHistory}` | S+C | A |
+| 74 | PATCH | `/applications` | Tools → Applications | Settings / save form / publish / archive / restore / activate | `{action,…}` | `{ok:true,settings,forms,statusHistory}` | S+C | A |
+| 75 | GET | `/applications/submissions` | Tools → Applications | Submissions | `?q=` | `{submissions:[…]}` | S | A |
+| 76 | PATCH | `/applications/submissions` | Tools → Applications | Update status / link applicant | `{id,status?,applicantStaffId?}` | `{ok:true,submissions:[…]}` | S+C | A |
+| 77 | GET | `/applications/privacy` | Settings → Privacy, Profile tab | Own privacy setting | – | `{showHistory,editable}` | S | A |
+| 78 | PUT | `/applications/privacy` | Settings → Privacy | Update privacy | `{showHistory}` | `{ok:true,showHistory,editable}` | S+C | A |
+| 79 | GET | `/public/applications` | Tools dashboard card | Public application state | – | `{open,closedMessage,opensAt,form}` | P | A |
+| 80 | POST | `/public/applications` | **no UI caller in this repo** (service method exists) | Submit application | `{applicantName,applicantEmail,answers,companyWebsite?}` | `{ok:true,message}` | P | A* |
+| 81 | GET | `/admin/sessions` | Tools → Sessions & Tokens | All accounts + sessions | – | `{accounts,sessions,canManage,canViewIp}` | S | A |
+| 82 | POST | `/admin/sessions` | Tools → Sessions & Tokens | Revoke session / all for account | `{action:"revoke",sessionId}` / `{action:"revoke_account",staffId}` | `{ok:true}` / `{ok:true,revoked}` | S+C | A |
+| 83 | GET | `/admin/login-history` | Tools → Login History | Account index / paged history | – or `?staffId&limit&offset&outcome&q&order` | `{accounts,canViewIp}` / `{account,records,total,limit,offset,canViewIp}` | S | A |
+\* `POST /public/applications` is implemented in `src/services/api/applications.ts` but has **no caller** in the staff portal UI (the applicant site is a separate property).
+**Never called by this frontend** (do not build for it on the frontend's behalf): `/auth/me`, `/session`, `/auth/refresh`, `/resources`, `/handbook`, `/moderation`, `/search`, `/announcements`, `/requests`, `/suggestions`, `/teams`, `/analytics`, `/activity`, `/dashboard/summary`, `/evaluations/templates`, `/documents/{id}`, `/backgrounds/{id}`, `/backgrounds/upload`, `/notifications/preferences`.
+---
+## 5. Detailed Endpoint Contracts
+Conventions for every entry: `S` = valid session cookie, `S+C` = session cookie + `X-CSRF-Token` + `X-Requested-With`. All requests carry `Accept: application/json`, `credentials: include`, `cache: no-store`. Unless stated, a malformed envelope raises `ApiError 502 invalid_response` and the UI renders an error state with a Retry button (no data is fabricated, no empty list is shown).
+---
+### `POST /auth/login`
+**Purpose:** Authenticate with username + password and establish the backend session cookie.
+**Called by:** `/` (login screen) → `useAuth().login()` → `apiAuthService.login`.
+**Frontend source:** `src/app/login-client.tsx` → `src/providers/auth-provider.tsx` → `src/services/api/auth.ts`.
+**Authentication:** none required. **Headers:** `Content-Type: application/json`, `X-Requested-With`, `X-CSRF-Token` (if cookie readable).
+**Path/Query parameters:** none.
+**Request body**
+```json
+{ "username": "string", "password": "string", "remember": true }
+```
+**Expected success response** — body optional; cookie mandatory:
+```json
+{ "expiresAt": "2026-10-02T12:00:00.000Z", "tokenExpiresAt": "…", "sessionExpiresAt": "…" }
+```
+| Field | Type | Required | Used by |
+| --- | --- | --- | --- |
+| *(Set-Cookie session)* | cookie | **yes** | Everything; without it the follow-up `/auth/session` fails and login is rejected |
+| `expiresAt` | ISO string | no | Session countdown seed (only if `/auth/session` gave none) |
+| `tokenExpiresAt` / `sessionExpiresAt` | ISO string | no | Same |
+**Expected errors:** `400 {"code":"bad_request","error":"…"}` (missing field — message shown verbatim), `401 {"code":"invalid_credentials"|"unauthorized"}` → "Incorrect username or password.", `401/403 {"code":"account_disabled"|"account_terminated","reason":"…","since":"…"}` → full-screen blocked card, `429 {"code":"rate_limited"}` + `Retry-After`, `5xx` → generic message (backend text suppressed).
+**Frontend behavior on error:** inline alert on the login card; no redirect; password retained. Network/timeout → "Could not reach the Pride Haven service."
+**Notes:** the previous `identifier` field name is **not** sent anymore. `remember` is always sent as a boolean.
+---
+### `GET /auth/session`
+**Purpose:** Authoritative session + identity check. Runs on **every app mount**, after login, after logout, and when the countdown hits zero.
+**Called by:** `AuthProvider.refresh()`, `apiAuthService.getCurrentUser()`, `logout()` verification, `revalidatePermissions()`.
+**Frontend source:** `src/services/api/auth.ts`, `src/providers/auth-provider.tsx`.
+**Authentication:** cookie optional (both states are valid responses). **Query/body:** none.
+**Expected success response**
+```json
+{ "authenticated": true,
+  "user": { "id": "PH-0001", "modId": "PH-0001", "rank": "owner", "tokenVersion": 3,
+            "tokenExpiresAt": "…", "sessionExpiresAt": "…", "mustChangePassword": false },
+  "expiresAt": "…", "tokenVersion": 3, "impersonating": null }
+```
+or, preferably, with `user` = the **complete `StaffMember`** of §10.1 (saves a round-trip).
+| Field | Type | Required | Used by | If missing |
+| --- | --- | --- | --- | --- |
+| `authenticated` | boolean | **yes** | Auth status | `502`, app treats session as broken |
+| `user` | object \| null | **yes** | Identity | `null` while `authenticated:true` → `502` |
+| `user.id` | string | **yes** when authenticated | Everything | `502` |
+| `user.tokenVersion` | number | no (**required for countdown**) | Session metadata | no expiry UI |
+| `user.tokenExpiresAt` / `sessionExpiresAt` / top-level `expiresAt` | ISO | no (**required for countdown**) | Expiry warning, renew | no expiry UI |
+| `user.rank` or `user.role` | enum role | no | Session claim (profile is authoritative) | – |
+| `impersonating` | object \| null | no | Not used here (snapshot endpoint is authoritative) | – |
+**Expected errors:** `401` → signed out (no global session-expired event for this path); `401` with `account_disabled`/`account_terminated` → blocked screen. Any other shape → `502`.
+**Frontend behavior on error:** login screen shows "The backend session could not be checked. Try again." with a retry link; the dashboard unmounts to the unauthenticated state.
+**Notes:** `GET /auth/me` is never requested.
+---
+### `POST /auth/session/renew`
+**Purpose:** Extend the current session from the expiry dialog.
+**Called by:** `SessionGuard` → `useAuth().extendSession()` → `apiAuthService.extendSession`.
+**Auth:** S+C. **Body:** none.
+**Expected success response:** `{"ok": true, "user": {...}?, "expiresAt": "…"?, "tokenExpiresAt": "…"?, "sessionExpiresAt": "…"?, "tokenVersion": 4?}`
+| Field | Type | Required | Used by |
+| --- | --- | --- | --- |
+| `ok` | `true` | **yes** | Otherwise `502 "The backend did not confirm session renewal."` |
+| expiry fields | ISO | **yes, at least one** (here or from the follow-up `/auth/session`) | New countdown; otherwise "This session can no longer be extended." |
+| `tokenVersion` | number | **yes** (here or from session) | Session metadata |
+**Errors:** `401` → user is signed out and redirected to `/?reason=expired`. **Notes:** the frontend re-reads `/auth/session` immediately after renewal.
+---
+### `POST /auth/logout`
+**Purpose:** Revoke the server session and clear cookies.
+**Called by:** topbar menu, sidebar, blocked-access screen, session dialog.
+**Auth:** S+C. **Body:** none.
+**Expected success response:** `{"ok": true}` **plus** cookie clearing.
+**Required follow-up contract:** `GET /auth/session` must then return `{"authenticated": false, "user": null}`.
+**Errors:** `401` is accepted as success. Anything else → the UI stays signed-in and shows "The backend could not end this session."
+**Notes:** destructive/high-impact — a logout that does not revoke server-side is treated as a failure.
+---
+### `POST /auth/password`
+**Purpose:** Change own password (first-login gate and Settings).
+**Auth:** S+C. **Body:** `{"current":"string","next":"string"}` → `{"ok": true}`.
+**Errors:** `400/422` message shown inline; `401` → signed out.
+**Notes:** after success the frontend calls `GET /auth/session` again and expects `account.mustChangePassword` to be `false`, otherwise the gate re-appears.
+---
+### `GET /auth/sessions` · `POST /auth/sessions` · `PATCH /auth/sessions`
+**Purpose:** Own session list; revoke; administrative token rotation and account status.
+**Called by:** Settings → Security (list/revoke), Tools → Permissions & Tools → Sessions (rotate), Staff Management (status).
+**Frontend source:** `src/services/api/sessions.ts`, `src/services/api/auth.ts`.
+**GET** → `{"sessions": [SessionInfo]}` — each item **must** have a non-empty `id`.
+| Field | Type | Required | Used by |
+| --- | --- | --- | --- |
+| `id` | string | **yes** | List key, revoke target |
+| `device`, `location` | string | yes (rendered) | Row labels |
+| `issuedAt`, `lastActive`, `expiresAt` | ISO | yes (rendered) | Timestamps |
+| `current` | boolean | yes | "This device" badge; disables revoke |
+| `tokenVersion` | number | yes | Stale-session detection |
+| `ip` | string \| null | **only for `view:ip_details`** | IP column — must be **omitted** otherwise |
+**POST** `{"sessionId":"…"}` or `{"others":true}` → `{"ok": true}`.
+**PATCH** `{"staffId":"…","rotateToken":true}` → `{"ok":true,"tokenVersion":<number>}` (number required, else `502`).
+**PATCH** `{"staffId":"…","status":"active"|"disabled"|"terminated","reason":"…"}` → `{"ok":true}`; the frontend then calls `GET /staff/{id}` and requires the full profile.
+---
+### `GET /auth/login-history`
+**Purpose:** Own sign-in history (Settings → Security).
+**Response:** `{"records":[{"id":"…","at":"ISO","success":true,"action":"…","summary":"…","method":null,"device":null,"location":null}]}`
+| Field | Type | Required | Used by | If missing |
+| --- | --- | --- | --- | --- |
+| `id` | string | **yes** | Row key | `502` |
+| `at` | ISO string | **yes** | Timestamp | `502` |
+| `success` | boolean | **yes** | Success/failure badge | `502` |
+| `device`, `location` | string \| null | no | Rendered as "Not recorded" when null |
+| `action`, `summary` | string | typed but not rendered in this view | – | – |
+---
+### `POST /auth/impersonation` · `DELETE /auth/impersonation`
+**Purpose:** Start/stop viewing the portal as another staff member.
+**Called by:** directory/profile actions → `AuthProvider.startImpersonation/stopImpersonation`.
+**POST body:** `{"staffId":"PH-00xx","mode":"read_only"|"master"}`
+**POST response (strict):** `{"ok": true, "impersonating": {"id": "<same staffId>", …}}` — a mismatched id → `502 "The backend did not confirm impersonation of the requested account."`
+**Then:** `GET /staff/{staffId}` (full profile) **and** `GET /permissions/effective` must reflect the impersonation, otherwise the UI throws *"Impersonation started, but the backend access snapshot could not be verified."* and keeps protected content hidden.
+**DELETE response:** `{"ok": true}` then a fresh `/permissions/effective`.
+**Authorization expectations:** backend enforces rank ceiling; `master` mode is expected to require `view:master_impersonation`; code `impersonation_read_only` is understood by the error mapper (a read-only impersonator attempting a write).
+---
+### `GET /permissions/effective` ⚠️ **App-wide gate**
+**Purpose:** The single source of truth for what the signed-in (or impersonated) user may see and do.
+**Called by:** `AuthProvider` — on mount, **every 15 s**, on window `focus`, on `online`, on `visibilitychange`, after impersonation changes, and after any permission mutation. Has a 10 s client abort.
+**Auth:** S.
+**Expected success response**
+```json
+{
+  "user": { "id": "PH-0001", "rank": "owner", "accountStatus": "active", "tokenVersion": 3,
+            "tokenExpiresAt": "…", "sessionExpiresAt": "…" },
+  "impersonating": null,
+  "impersonationMode": null,
+  "impersonationId": null,
+  "invalidImpersonation": false,
+  "permissions": ["view:dashboard", "view:directory", "manage:staff"],
+  "revision": "opaque-string",
+  "catalog": [
+    { "id": "core", "label": "Core access", "description": "…",
+      "items": [ { "id": "view:dashboard", "label": "Dashboard", "description": "…", "kind": "view" } ] }
+  ]
+}
+```
+| Field | Type | Required | Used by | If missing/invalid |
+| --- | --- | --- | --- | --- |
+| `user` | object (non-array) | **yes** | Identity cross-check against `/auth/session` | `502` → access-blocked screen |
+| `user.id` | string | **yes** | Must equal `/auth/session` user id, else forced sign-out | forced sign-out |
+| `user.rank`, `user.accountStatus`, `user.tokenVersion`, expiry fields | – | no | Snapshot fingerprint, countdown | countdown disabled |
+| `impersonating` | object \| null | **yes** (may be null) | Impersonation banner; triggers `GET /staff/{id}` | `502` |
+| `impersonationMode` | `"read_only"`\|`"master"`\|null | **yes** | Read-only enforcement in UI | `502` |
+| `impersonationId` | string \| null | **yes** | Banner/indicator | `502` |
+| `invalidImpersonation` | boolean | **yes** | `true` ⇒ permission error state, content hidden | `502` |
+| `permissions` | string[] | **yes** | **`can()` — every gated page, button, column and tab** | `502` → nothing renders |
+| `revision` | string | **yes** | Change detection; remounts the tree when it changes | `502` |
+| `catalog` | array | **yes** | The Permissions manager UI and the read-only permissions panel | `502`; empty array ⇒ empty manager |
+**Errors:** `401` → immediate sign-out with "Your backend session expired."; any other failure → **the entire dashboard is replaced** by "Access could not be verified. Protected content is hidden." with Retry / Sign out.
+**Frontend behavior while checking:** `document.body.inert = true` masks the UI during each poll (focus is restored afterwards).
+**Notes:** permission strings must come from the frontend's catalog (§8.4). Unknown strings are simply never queried; missing strings silently remove features.
+---
+### `GET /permissions` · `PUT /permissions` · `DELETE /permissions`
+**Purpose:** Manage rank/user permission overrides (Tools → Permissions, owner-level).
+**Response (all three):** `{"overrides": [PermissionOverride], "revision": "string"}` — `revision` must be a **non-empty string**, every override needs a non-empty `id`.
+```json
+{ "overrides": [ { "id":"ovr-1", "scope":"rank"|"user", "target":"moderator"|"PH-0007",
+                   "permission":"view:audit", "effect":"allow"|"deny",
+                   "note":null, "updatedBy":"PH-0001", "updatedAt":"ISO" } ],
+  "revision": "r-42" }
+```
+**PUT body:** `{"scope","target","permission","effect","note"?}` — **header `If-Match: <revision>` is sent** (fetched first if unknown).
+**DELETE body:** `{"id":"ovr-1"}` or `{"reset":true,"confirm":"reset-permissions"}` — also with `If-Match`.
+**Errors:** `409` expected for a stale `If-Match` → "This change conflicts with newer data. Refresh and try again."; `403` → "You do not have permission to do that."
+**Notes:** after every override mutation the frontend re-reads `/permissions/effective`.
+---
+### `GET /permissions/targets`
+**Response:** `{"accounts":[{"id":"string","modId":"string","displayName":"string","role":"string"}]}` — **all four fields required on every row**, otherwise `502`.
+**Used by:** target picker in the Permissions manager.
+---
+### `GET /staff`
+**Purpose:** The staff roster — the most widely used read in the portal.
+**Called by:** Directory, Staff Management, Birthdays, Analytics, Standing, Moderation (author names), Tools (Staff Records / Staff History / Permissions targets, Training Builder), and the global `useStaffDirectory()` cache that resolves names/avatars for IDs **everywhere** (activity rows, audit rows, evaluations, calendar, documents, teams).
+**Response:** `{"staff": [StaffMember]}` — array required, each entry needs a non-empty `id`; **the full `StaffMember` shape of §10.1 is expected** (profile screens re-validate it).
+**Filtering/sorting/searching:** **100% client-side** (`query`, `role`, `status`, `includeTerminated`). The backend receives **no query parameters** and must return the complete permitted roster.
+**Errors:** failure ⇒ directory shows an error state; `useStaffDirectory` silently resolves to an empty map (names fall back to "Staff", avatars to initials).
+**Notes:** terminated accounts are expected to be included (the client filters them out unless `includeTerminated`), subject to backend permission projection.
+---
+### `GET /staff/{id}`
+**Purpose:** One complete staff profile (self or other).
+**Called by:** `/dashboard/profile`, `/dashboard/directory/{id}`, session bootstrap, impersonation start, and after `setStatus` / `setAccountStatus` / `add` mutations.
+**Path parameter:** `id` — the internal staff id, URL-encoded (`PH-0001` style ids are used throughout).
+**Response:** `{"staff": StaffMember}` (the session-bootstrap path also accepts a bare `StaffMember` object; **`{"staff": …}` satisfies both**).
+**Required fields:** the full §10.1 list — **any missing field makes the whole profile fail** with `502` ("The service did not return a complete staff profile…").
+**Errors:** `404` → "The requested item could not be found." The code explicitly warns that a 404 must not be taken as proof the member does not exist; the UI shows an error state, not an empty profile.
+**Notes:** the frontend also verifies `staff.id === requested id`.
+---
+### `PATCH /staff/{id}`
+**Purpose:** Update **own** profile from the profile editor.
+**Request body (only these keys are sent, all optional):**
+```json
+{ "displayName":"string", "pronouns":"string", "bio":"string", "timezone":"IANA",
+  "birthdayVisible": true, "avatar":"https://…|null", "banner":"https://…|null" }
+```
+**Response:** `{"staff": StaffMember}` with `id` equal to the path id (bare object also accepted).
+**Errors:** `403` (read-only impersonation / insufficient rights), `422` validation → message shown on the form.
+---
+### `POST /staff`
+**Purpose:** Create a staff account (Staff Management → Add staff).
+**Request body (`NewStaffInput`):**
+```json
+{ "displayName":"string", "username":"string", "discordUsername":"string",
+  "discordId":"15-20 digit snowflake", "email":"string?", "role":"junior_mod|moderator|senior_mod|admin|owner",
+  "pronouns":"string", "timezone":"IANA", "birthday":"MM-DD", "birthYear": 1999,
+  "staffSince":"MM-DD-YYYY", "tempPassword":"string",
+  "avatar":"string|null", "banner":"string|null", "mentorId":"string|null" }
+```
+**Response (strict):** `{"staff":"<new staff id>", "modId":"PH-00xx", "tempPassword":"<one-time>"}` — **all three must be non-empty strings**, otherwise `502 "The staff-creation service did not return the created identity and one-time credential."`
+**Then:** `GET /staff/{staff}` must return the complete profile. The returned `tempPassword` is shown once to the creating admin.
+**Notes:** the new account is expected to have `account.mustChangePassword = true`.
+---
+### `PATCH /staff/administration`
+**Purpose:** All privileged staff lifecycle actions. **Four distinct action bodies:**
+```jsonc
+{ "action":"role",     "staffId":"…", "role":"moderator", "note":"reason" }      // → {"staff": StaffMember}
+{ "action":"standing", "staffId":"…", "standing":"good", "score": null,
+  "reason":"required text", "notes":"" }                                          // → {"staff": StaffMember}
+{ "action":"leave",    "staffId":"…", "status":"on_leave", "note":"…" }           // → {"ok": true}, then GET /staff/{id}
+{ "action":"remove",   "staffId":"…", "note":"…" }                                // → {"ok": true}
+```
+**Called by:** Staff Management (role/standing/leave/remove), Mentorship (rank change).
+**Required response fields:** `staff` must be a complete `StaffMember` for `role`/`standing`; `{"ok":true}` is mandatory for `leave`/`remove` (a bare 200 → `502`).
+**Errors:** `403` rank-ceiling violations are expected to be enforced **server-side**; the UI also hides the controls, but that is not authorization.
+**Notes:** `standing` is a **manual decision** — the frontend always sends `score: null` and never derives standing from evaluation scores. `remove` is destructive and is behind a typed confirmation dialog.
+---
+### `GET /staff/history` · `POST` · `PATCH` · `DELETE /staff/history?id=`
+**Purpose:** Profile timeline events and the Staff History Manager.
+**GET query params (omitted when empty or `"all"`):** `staffId`, `type`, `q`, `includeArchived` (sent as `1`).
+**GET response:** `{"history": [HistoryEvent]}` (non-empty `id` per row).
+**POST body (`HistoryInput`):**
+```json
+{ "staffId":"…", "type":"<HistoryEventType>", "title":"…", "description":"…",
+  "icon":"<icon key>", "date":"ISO", "timeKnown": true,
+  "reference": null, "metadata": null }
+```
+→ `{"event": HistoryEvent}`
+**PATCH bodies:** `{"action":"edit","id":"…", …HistoryInput}` · `{"action":"archive","id":"…"}` · `{"action":"restore","id":"…"}` → `{"event": HistoryEvent}`
+**DELETE:** `?id=…` → `{"ok": true}` (permanent; confirmation dialog in UI).
+**Consumed fields:** `id`, `staffId`, `actorId`, `type`, `from`, `to`, `note`, `date`, `title`, `description`, `icon`, `timeKnown`, `reference`, `metadata`, `archivedAt`, `createdAt`, `updatedAt`.
+**Notes:** ordering is by **actual event date**, done client-side.
+---
+### `GET /records` · `POST /records` · `PATCH /records`
+**Purpose:** Member-visible records & warnings (profile Records tab, Mentorship warnings).
+**GET:** optional `?staffId=` → `{"records": [StaffRecord]}`.
+**POST:** `{"staffId","kind","severity"?,"title","body","reviewAt"?}` → `{"record":{"id":"…"}}`; the frontend then **re-lists** and looks the row up by id — if it is not found: `502 "The record was created but could not be reloaded."`
+**PATCH:** `{"action":"resolve","id","resolutionNote"}` or `{"action":"acknowledge","id"}` → `{"ok": true}`.
+**Warning projection:** `mentorshipService.listWarnings()` filters `kind === "warning"` and **requires `severity` ∈ `verbal|documented|final`** — any other value → `502 "The backend returned a warning without a valid severity."` It maps `title→reason`, `body→expectations`, `createdBy→issuedBy`, `reviewAt→reviewDate`, `recordId→recordId`.
+---
+### `GET /staff-records` · `POST` · `PATCH` · `DELETE /staff-records?id=`
+**Purpose:** Restricted internal records (Tools → Staff Records). Distinct from `/records`.
+**GET query:** `staffId`, `type`, `status`, `q` (values equal to `"all"` are dropped).
+**Response:** `{"records":[InternalStaffRecord]}`; mutations return `{"record": InternalStaffRecord}`; delete returns `{"ok": true}`.
+**POST/PATCH-edit body (`InternalRecordInput`):** `{staffId, type, title, severity, description, occurredAt, followUpAt, internalNotes}`.
+**PATCH actions:** `edit` (full input), `resolve` (`{action:"resolve",id,resolution}`), `archive`, `restore`.
+**Record types (closed set):** `verbal_warning, formal_warning, written_warning, final_warning, other_warning, task_assigned, task_completed, missed_task, overdue_task, performance_concern, performance_improvement, conduct_concern, policy_concern, attendance_concern, activity_concern, probation, suspension, demotion_restriction, administrative_action, recognition, other_record`.
+**Severity:** `low | moderate | high | critical`. **Status:** `open | resolved | archived`.
+**Notes:** the frontend expects every Team-Manager warning to be mirrored here (`sourceWarningId`, deterministic mirror id `pr-warn-<warningId>`).
+---
+### `GET /evaluations` · `POST /evaluations`
+**GET** (`?staffId=` optional) → `{"evaluations":[Evaluation]}`.
+**POST action bodies → `{"evaluation": Evaluation}`:**
+```jsonc
+{ "action":"assign", "staffId":"…", "evaluatorId":"…", "period":"Q4 2026", "dueAt":"ISO|null" }
+{ "action":"complete", "evaluationId":"…", "scores":{…}, "strengths":[], "improvements":[], "feedback":"notes text" }
+{ "action":"acknowledge", "evaluationId":"…" }
+```
+**Note the rename:** the UI field *notes* is transmitted as **`feedback`** on `complete`, while the `Evaluation` entity returns it as **`notes`**.
+**Required entity fields:** `id, staffId, evaluatorId, evaluationDate, period, status(completed|scheduled|in_progress), scores{moderation,communication,teamwork,activity,judgment}, overallScore, standing(null|…), strengths[], improvements[], notes, nextEvaluationDate, acknowledged, createdAt, updatedAt`.
+**`getById` has no endpoint:** it calls `GET /evaluations` (all) and filters client-side.
+**Notes:** evaluations must **not** change standing — standing is only changed via `/staff/administration`.
+---
+### `GET /training` · `POST /training`
+**GET** `?staffId=` → `{"progress":[TrainingProgressRecord]}` (`id, staffId, moduleId, status(not_started|in_progress|completed), score|null, startedAt|null, completedAt|null, assignedBy|null, dueDate|null`).
+**POST** `{"action":"start","moduleId":"…"}` / `{"action":"complete","moduleId":"…","score":85|null}` → `{"progress": TrainingProgressRecord}`.
+**Note:** the acting staff id is **never sent** — the backend must derive it from the session.
+---
+### `GET /training/catalog` · `POST` · `PATCH` · `DELETE`
+| Call | Query/body | Response |
+| --- | --- | --- |
+| Reader tracks | `?view=member` | `{"tracks":[TrainingTrack]}` |
+| Builder tracks | `?view=builder` | `{"tracks":[TrainingTrack]}` (incl. drafts/archived) |
+| One module | `?moduleId=…` | `{"module": {"module": TrainingModule, "track": TrainingTrack}}` or `{"module": null}` — both inner objects need non-empty `id`, else `502` |
+| Create/update | POST `{entity:"track"|"module", …TrainingTrackInput/TrainingModuleInput}` | `{"track":…}` / `{"module":…}` |
+| Status | PATCH `{entity:"track"|"module", id, status:"draft"|"published"|"archived"}` | `{"track"/"module":…}` |
+| Reorder tracks | PATCH `{entity:"track-order", ids:[…]}` | `{"tracks":[…]}` |
+| Reorder modules | PATCH `{entity:"module-order", trackId, ids:[…]}` | `{"modules":[…]}` |
+| Delete track | **DELETE with JSON body** `{entity:"track", id}` | `{"ok": true}` |
+**TrainingTrack required fields:** `id,title,icon,accent,description,requirement({kind:"everyone"}|{kind:"rank",role}),eligibleStaffIds[],status,order,metadata{},createdAt,createdBy,updatedAt,updatedBy,archivedAt,modules[]`.
+**TrainingModule required fields:** `id,trackId,order,title,description,instructions,type(lesson|article|quiz|assessment),durationMinutes,sections[{id,heading,body}],quiz[{id,prompt,options[],answerIndex,explanation}],passingScore,completionRule(read|quiz|manual),status,metadata{},createdAt,createdBy,updatedAt,updatedBy,archivedAt`.
+---
+### `GET /training/assignments` · `POST /training/assignments`
+| Call | Query | Response envelope |
+| --- | --- | --- |
+| Assignments | `?staffId&status&trackId` | `{"assignments":[TrainingAssignment]}` |
+| Log view | `?view=log[&staffId&status]` | `{"log":[TrainingAssignmentLogRow]}` |
+| Completions | `?view=completions[&staffId]` | `{"completions":[TrainingProgressSummaryRow]}` |
+| Member overview | `?view=member&staffId=…` | `{"overview": MemberTrainingOverview}` |
+`MemberTrainingOverview` **must** contain arrays `completed`, `required`, `assigned`, `locked` and a finite number `progress`, else `502`.
+**POST:** `{"action":"assign","staffId","trackId","moduleIds":[],"dueDate":null,"note":null}` → `{"assignments":[…]}`; `{"action":"unassign","assignmentId","reason"}` → `{"ok":true}`.
+**Note:** `log` and `completions` rows are **not** validated for `id` (they are composite rows), but every assignment in `assignments` needs a non-empty `id`.
+---
+### `GET /documents` (+ `?slug=`) · `POST` · `PATCH`
+**Reader reads:** `?type=handbook` / `?type=resource`; **manager reads** add `&scope=manage`; **single document** adds `&slug=<slug>`.
+**Responses:** `{"documents":[PortalDocument]}` or `{"document": PortalDocument | null}`.
+**POST body:** `{type,title,description?,slug?,category?,tags?,content?,sections?[{heading,body}]}` → `{"document": …}`.
+**PATCH bodies → `{"document": …}`:**
+`{id,action:"save", …SaveDraftInput}` · `{id,action:"publish",changeSummary?}` · `{id,action:"hide"|"show"}` · `{id,action:"archive"|"unarchive"}`.
+`SaveDraftInput`: `{title?,description?,slug?,category?,tags?,content?,sections?[{id?,heading,body}],baseDocumentUpdatedAt?,collaboratorDraftUpdatedAt?}` — the last two are **optimistic-concurrency guards**; the backend is expected to answer `409` on conflict.
+**Reader transformations (important):**
+* Handbook article = `publishedSections ?? sections`, `updatedAt = publishedAt ?? updatedAt`. Non-array sections → `502`.
+* Resource = `publishedContent ?? content`; **`category` must be one of `handbook|templates|guides|policies`** or `502`; `tags` must be an array or `502`; `readTime` is **computed on the client**, never sent.
+**Required `PortalDocument` fields:** see §10.9 — missing `publishedContent`/`publishedSections` must be **explicit `null`**, not absent, for reader fallback to behave.
+---
+### `PATCH /documents/order` · `GET|POST /documents/revisions` · `POST|PATCH|DELETE /documents/collaborators` · `GET|POST /documents/bookmarks`
+| Endpoint | Request | Response |
+| --- | --- | --- |
+| `PATCH /documents/order` | `{"type":"handbook"|"resource","order":["id", …]}` | `{"documents":[PortalDocument]}` |
+| `GET /documents/revisions?documentId=` | – | `{"revisions":[DocumentRevision]}` |
+| `GET /documents/revisions?documentId=&compare=<fromId>&to=<toId|current>` | – | `{"revisions":[…],"diff":{"from","to","lines":[{"kind":"added|removed|same","text"}],"stats":{"added","removed"}}}` |
+| `POST /documents/revisions` | `{"documentId","revisionId"}` | `{"document": …}` |
+| `POST /documents/collaborators` | `{"documentId","staffId"}` | `{"document": …}` |
+| `PATCH /documents/collaborators` | `{"action":"acknowledge","documentId"}` / `{"action":"accept"|"dismiss","documentId","staffId"}` | `{"document": …}` |
+| `DELETE /documents/collaborators` | **body** `{"documentId","staffId"}` | `{"document": …}` |
+| `GET /documents/bookmarks` | – | `{"bookmarks":["documentId", …]}` (array of **strings**) |
+| `POST /documents/bookmarks` | `{"documentId"}` | `{"bookmarks":[…]}` — the **full new list**, not a delta |
+**Note:** bookmarks never send a user id — the backend derives it from the session.
+---
+### `GET|POST|PATCH|DELETE /calendar-events`
+**GET** `[?scope=manage]` → `{"events":[CalendarEvent]}`. Reader scope must exclude archived events; manage scope includes them (`archivedAt`).
+**POST** `CalendarEventInput` `{title,type,description?,start(ISO),end?,allDay?,location?,relatedStaffId?}` → `{"event": CalendarEvent}`.
+**PATCH** `{id, …patch}` or `{id, action:"archive"|"restore"}` → `{"event": CalendarEvent}`.
+**DELETE** `?id=…` → `{"ok": true}` (permanent).
+**`getUpcoming(limit)` has no endpoint** — it lists all events and filters/slices client-side.
+**Required entity fields:** `id,title,type,start,end|null,allDay,description,location|null,relatedStaffId|null` (+`archivedAt` in manage scope).
+---
+### `GET /notifications` · `PATCH /notifications`
+**GET** → `{"notifications":[Notification]}` — **strict per-item validation; one bad row rejects the whole list** (`502`):
+| Field | Type | Rule |
+| --- | --- | --- |
+| `id` | string | non-empty |
+| `userId` | string | non-empty |
+| `type` | enum | **exactly one of** `evaluation, evaluation_reminder, announcement, training, birthday, promotion, request, warning, security, document, application, system` |
+| `title`, `body` | string | required (may be empty strings) |
+| `href` | string \| null | if a string it **must start with `/`**, must not start with `//`, must not contain `\` |
+| `read` | boolean | required |
+| `createdAt` | string | must be `Date.parse`-able |
+**PATCH** `{"action":"read","id":"…"}` / `{"action":"read-all"}` → `{"ok": true}`; the provider then **re-reads** the list (no optimistic update).
+**Polling:** none in production (`subscribeToChanges` is a no-op); the list refreshes on mount and after mutations.
+**On error:** previously loaded notifications stay on screen and an error banner appears — a failed read is **never** rendered as "no notifications".
+---
+### `GET /settings` · `PUT /settings`
+**GET** → a **flat object** (no envelope):
+```json
+{ "language":"en", "theme":"dark"|"light"|"system"|null,
+  "accentId":"violet"|null, "accentCustom":null, "paletteId":"midnight"|null, "paletteCustom":null,
+  "appearance": { /* AppearanceSettings — see §10.11 */ },
+  "notifications": { "announcements":true,"evaluations":true,"training":true,
+                     "birthdays":true,"requests":true,"security":true },
+  "updatedAt":"ISO" }
+```
+**Validation (any failure → `502`, and the user sees "Saved account settings could not be loaded"):**
+`language` must be a string; `appearance` must be an object; **`notifications` must contain all six boolean keys**; `theme` must be `null` or one of the three; `accentId/accentCustom/paletteId/paletteCustom` must be string or null; `updatedAt` string if present.
+Defaults applied client-side when `null`: theme `dark`, accent `violet`, palette `midnight`; `appearance` is merged over `DEFAULT_APPEARANCE`.
+**PUT** partial bodies → `{"ok": true}`:
+`{appearance}` · `{theme|accentId|accentCustom|paletteId|paletteCustom}` · `{notifications}` · `{language}` · reset = `{appearance: DEFAULT_APPEARANCE, theme:null, accentId:null, accentCustom:null, paletteId:null, paletteCustom:null}`.
+**Called by:** `ThemeProvider` on every authenticated page load, plus Settings and all appearance/background controls.
+---
+### `GET /backgrounds` · `POST /backgrounds` · `POST /media/sign`
+**GET** → `{"backgrounds":[SavedBackground]}`; **POST** `SavedBackgroundInput` `{name,kind:"image"|"gif"|"video",mediaUrl,fit:"cover"|"contain",position,effects{…}}` → `{"background": SavedBackground}`.
+**`PATCH`/`DELETE /backgrounds` and `/backgrounds/{id}` are never called** — the adapter throws `501` locally (see §13.5).
+**`POST /media/sign`** `{kind,size,mime}` → `{"url":"https://…","fields":{"key":"value", …}}`:
+* `url` must parse, must be **https**, with a hostname → else `502`.
+* every value in `fields` must be a string → else `502`.
+* The browser then POSTs `multipart/form-data` (`file` + all `fields`) **directly to `url`** and requires a JSON response containing **`secure_url`** matching `^https://…$`.
+* Error code **`media_storage_unavailable`** is understood and converted into a graceful "media storage unavailable" UI state. `401/403`/validation errors are **not** downgraded.
+**Client-side limits before signing:** image `jpeg|png|webp|avif` ≤4 MB · gif ≤25 MB · `video/mp4` ≤100 MB.
+---
+### `GET /audit`
+**Request:** `?limit=<1..800>` (default **800**).
+**Response:** `{"entries":[AuditEntry]}`.
+**Required fields:** `id, at(ISO), actorId|null, actorName, impersonating|null, action, targetType(enum|null), targetId|null, targetName|null, severity, summary, detail|null, ip|null`.
+**All filtering (actor, target, severity, action, text) and all statistics (totals, per-action, per-severity, per-actor, 14-day timeline) are computed in the browser** from that single response.
+**Writes:** the frontend **never** posts audit entries in production (`auditService.record()` throws locally). Audit must be written server-side.
+---
+### `GET|POST|PATCH|DELETE /changelogs`
+`GET` → `{"entries":[DevelopmentLogEntry]}` · `POST DevelopmentLogInput` → `{"entry": …}` · `PATCH {id, …patch}` → `{"entry": …}` · `DELETE ?id=` → `{"ok": true}`.
+**Entity fields:** `id,title,category|null,description,recordedAt|null,precision("time"|"date"|null),version|null,build|null,author|null,source|null,status(draft|published|archived),sections?[{category,items[]}],createdAt|null,updatedAt|null`.
+**Categories:** `added, changed, fixed, improved, security, deprecated, removed, infrastructure`.
+**Notes:** published entries are expected to be visible to everyone; drafts/archived only to `manage:changelog` holders.
+---
+### `GET|POST|PATCH /applications` (manager snapshot)
+**Every call — read *and* write — returns the whole snapshot:**
+```json
+{ "settings": { "open": true, "closedMessage":"…", "opensAt": null,
+                "activeFormId":"form-id|null", "updatedBy":"…|null", "updatedAt":"ISO" },
+  "forms": [ApplicationForm],
+  "statusHistory": [ApplicationStatusEvent],
+  "ok": true }
+```
+* `settings` must be an object, `forms` and `statusHistory` arrays, **each form and each history event needs a non-empty `id`**.
+* **For POST/PATCH the response must additionally contain `"ok": true`** — otherwise `502 "The applications service returned an unsupported or unconfirmed manager response."`
+**Write bodies:**
+`POST {action:"create-form", …ApplicationFormInput}` · `POST {action:"duplicate-form", id, versionLabel}`
+`PATCH {action:"settings", open?, closedMessage?, opensAt?, activeFormId?}` · `PATCH {action:"save-form", id, …ApplicationFormInput}` · `PATCH {action:"publish"|"archive"|"restore"|"activate", id}`
+`ApplicationFormInput = {versionLabel,title,description,questions[],settings{introMessage,confirmationMessage,allowMultipleSubmissions},updatedAt?}`
+**Question types:** `short_text, long_text, single_choice, select, multiple_choice, yes_no, date, number`.
+---
+### `GET|PATCH /applications/submissions`
+`GET [?q=<search>]` → `{"submissions":[ApplicationSubmission]}` (search is **server-side** here — the only server-side search in the portal).
+`PATCH {id, status?, applicantStaffId?}` → **`{"ok": true, "submissions":[…]}`** (full refreshed list).
+**Submission statuses:** `new, reviewing, shortlisted, declined, accepted, withdrawn`.
+**Entity fields:** `id, formId, formVersion, formSnapshot{id,historyKey,versionLabel,title,description,questions,settings,source,sourceMetadata}, source, sourceMetadata, applicantStaffId|null, applicantName, applicantEmail, answers{}, status, isDemo, submittedAt, updatedAt, updatedBy|null`.
+---
+### `GET|PUT /applications/privacy` · `GET /staff/{id}/applications`
+`GET /applications/privacy` → `{"showHistory": bool, "editable": bool}` (both **required booleans**).
+`PUT /applications/privacy {showHistory}` → `{"ok": true, "showHistory": bool, "editable": bool}`.
+`GET /staff/{id}/applications` → `{"applications":[ApplicationProfileHistoryItem]}` with
+`{submissionId, formId, formTitle, formVersion, formSource, formSourceMetadata, source, sourceMetadata, submittedAt, responseCount, status, isDemo, answers:[{questionId,prompt,type,answer}]}`.
+---
+### `GET /public/applications` (+ unused `POST`)
+**Expected success response (strict):**
+```json
+{ "open": true, "closedMessage": "string", "opensAt": "ISO|null",
+  "form": { "id","historyKey","versionLabel","title","description","questions":[],"settings":{} } }
+```
+`open` must be boolean, `closedMessage` a string, `opensAt` string-or-null, `form` object-or-null → otherwise `502` and the Tools card shows "Status unavailable".
+**Used by:** the Applications card on `/dashboard/tools` only.
+**`POST /public/applications`** (`{applicantName,applicantEmail,answers,companyWebsite?}` → `{"ok":true,"message":"…"}`) exists in the service layer but **is not invoked anywhere in this frontend**.
+⚠️ The repository notes record that the live route returns `{"items":[]}` — that shape is rejected (see §13.2).
+---
+### `GET|POST /admin/sessions`
+**GET** → `{"accounts":[AdminSessionAccount], "sessions":[AdminSessionRow], "canManage": bool, "canViewIp": bool}` — arrays required with non-empty `id`s, **both booleans required**, else `502`.
+`AdminSessionAccount`: `{id,modId,username,displayName,avatar|null,rank,status,tokenVersion,self,manageable}`
+`AdminSessionRow`: `{id,userId,device,location,issuedAt,lastActive,expiresAt,current,tokenVersion,stale,ip?}`
+**POST** `{"action":"revoke","sessionId"}` → `{"ok":true}` · `{"action":"revoke_account","staffId"}` → `{"ok":true,"revoked":<number>}` (number required).
+**Notes:** `canManage`/`canViewIp` drive which controls and columns render; `ip` must be **omitted** for callers without `view:ip_details`; `manageable:false` disables actions on higher-ranked accounts; revoking all sessions for an account must **not** kill the caller's own session.
+---
+### `GET /admin/login-history`
+**Index call (no params):** `{"accounts":[LoginHistoryAccount], "canViewIp": bool}` where account = `{id,modId,username,displayName,avatar|null,rank,status,records:<number>,lastAt:"ISO|null"}`.
+**Paged call:** `?staffId=…&limit=…&offset=…&outcome=success|failure&q=…&order=asc|desc` →
+```json
+{ "account": {"id","modId","username","displayName","avatar","rank","status"},
+  "records": [ {"id","at","action","severity","summary","detail","success","method","sessionId","ip?"} ],
+  "total": 120, "limit": 25, "offset": 0, "canViewIp": true }
+```
+`total`, `limit`, `offset` must be **numbers**, `canViewIp` a boolean, `account` an object, every record a non-empty `id` → otherwise `502`.
+**This is the only server-side paginated, sorted and filtered list in the portal.**
+---
+## 6. Feature → Endpoint Matrix
+| Feature (route) | Endpoint(s) | R/W | Current state | Backend required |
+| --- | --- | --- | --- | --- |
+| Login `/` | `POST /auth/login`, `GET /auth/session`, `GET /auth/discord` | R/W | **A** live | **Yes — blocker** |
+| Session / app shell (all pages) | `GET /auth/session`, `GET /permissions/effective`, `POST /auth/session/renew`, `POST /auth/logout` | R/W | **A** live | **Yes — blocker** |
+| First-login password gate | `POST /auth/password` | W | **A** live | Yes |
+| Dashboard home `/dashboard` | *(none — `dashboardService` is `unavailable`)* | – | **B** 501, page shows error state | Yes (new aggregate endpoint) |
+| Staff directory `/dashboard/directory` | `GET /staff` | R | **A** live | Yes |
+| Staff profile `/dashboard/profile`, `/directory/{id}` | `GET /staff/{id}`, `GET /evaluations?staffId`, `GET /training/catalog?view=member`, `GET /training?staffId`, `GET /staff/history?staffId`, `GET /records?staffId`, `GET /staff/{id}/applications`, *(+`settingsService.listLinks` → 501, `teamService.getForStaff` → 501)* | R/W | **A** + two **B/D** sections | Yes |
+| Profile edit | `PATCH /staff/{id}` | W | **A** live | Yes |
+| Staff management `/dashboard/management` | `GET /staff`, `POST /staff`, `PATCH /staff/administration`, `PATCH /auth/sessions`, `GET /training/catalog?view=member`, `POST /training/assignments` | R/W | **A** live | Yes |
+| Mentorship `/dashboard/mentorship` | `GET /records`, `POST /records`, `PATCH /records`, `PATCH /staff/administration`, `GET|POST /training/assignments`, `GET /training/catalog` + *(`teamService.*` → 501)* | R/W | **A** partially blocked by teams | Yes + teams |
+| Teams `/dashboard/teams`, Tools → Teams | *(all `teamService` → 501)* + `GET /training/*` | – | **B** page cannot load | Yes (teams API absent) |
+| Evaluations `/dashboard/evaluations` | `GET /evaluations`, `POST /evaluations` | R/W | **A** live | Yes |
+| Standing `/dashboard/standing` | `GET /staff`, `GET /evaluations?staffId` | R | **A** live | Yes |
+| Activity `/dashboard/activity` | *(`staffService.getActivity`, `getTeamAnalytics` → 501)*, `GET /evaluations?staffId` | R | **B** largely broken | Yes (activity feed + team analytics) |
+| Analytics `/dashboard/analytics` | *(`analyticsService.getMetrics` → 501)*, `GET /staff`, `GET /evaluations` | R | **B** | Yes (`PortalMetrics`) |
+| Announcements `/dashboard/announcements` | *(`announcementService` → 501)* | – | **B** | Yes |
+| Calendar `/dashboard/calendar`, Tools → Calendar | `GET|POST|PATCH|DELETE /calendar-events` | R/W | **A** live | Yes |
+| Birthdays `/dashboard/birthdays` | `GET /staff` | R | **A** live | Yes (via staff) |
+| Handbook `/dashboard/handbook[/slug]` | `GET /documents?type=handbook` | R | **A** live | Yes |
+| Resources `/dashboard/resources[/slug]` | `GET /documents?type=resource`, `GET|POST /documents/bookmarks` | R/W | **A** live | Yes |
+| Handbook/Resource/Article managers | `GET|POST|PATCH /documents`, `/documents/order`, `/documents/revisions`, `/documents/collaborators` | R/W | **A** live | Yes |
+| Moderation guide `/dashboard/moderation` | *(`moderationService` → 501)*, `GET /staff` | R | **B** | Yes |
+| Training `/dashboard/training[/moduleId]` | `GET /training/catalog`, `GET /training`, `POST /training` | R/W | **A** live | Yes |
+| Training builder (Tools) | `GET|POST|PATCH|DELETE /training/catalog`, `GET /staff` | R/W | **A** live | Yes |
+| Requests `/dashboard/requests` | *(`requestService` → 501)* | – | **B** | Yes |
+| Suggestions `/dashboard/suggestions` | *(`suggestionService` → 501)* | – | **B** | Yes |
+| Notifications (bell + page) | `GET /notifications`, `PATCH /notifications` | R/W | **A** live | Yes |
+| Settings `/dashboard/settings` | `GET|PUT /settings`, `GET /auth/sessions`, `POST /auth/sessions`, `GET /auth/login-history`, `POST /auth/password`, `GET|PUT /applications/privacy`, `PATCH /auth/sessions` | R/W | **A** live | Yes |
+| Appearance / backgrounds | `GET|POST /backgrounds`, `POST /media/sign`, `PUT /settings` | R/W | **A** live (update/delete → 501) | Yes (+ missing routes) |
+| Audit log `/dashboard/audit` | `GET /audit` | R | **A** live | Yes |
+| Changelog `/dashboard/changelog` | `GET|POST|PATCH|DELETE /changelogs` | R/W | **A** live | Yes |
+| Applications manager (Tools) | `/applications*`, `/public/applications` | R/W | **A** live (public DTO mismatch) | Yes |
+| Profile applications tab | `GET /staff/{id}/applications`, `GET /applications/privacy` | R | **A** live | Yes |
+| Staff Records tool | `/staff-records` (4 methods) | R/W | **A** live | Yes |
+| Staff History tool | `/staff/history` (4 methods) | R/W | **A** live | Yes |
+| Sessions & Tokens tool | `GET|POST /admin/sessions`, `PATCH /auth/sessions` | R/W | **A** live | Yes |
+| Login History tool | `GET /admin/login-history` | R | **A** live | Yes |
+| Permissions manager (Tools) | `GET|PUT|DELETE /permissions`, `GET /permissions/targets`, `GET /staff`, `PATCH /auth/sessions` | R/W | **A** live | Yes |
+| Impersonation | `POST|DELETE /auth/impersonation`, `GET /permissions/effective`, `GET /staff/{id}` | W | **A** live | Yes |
+| Global search (⌘K) | *(none in production — nav filtering only)* | – | **E** frontend-only | No |
+| Theme / accent / sidebar / density | `GET|PUT /settings` + localStorage cache | R/W | **A** + local cache | Yes |
+---
+## 7. Mock / Demo Data Inventory
+**Critical distinction:** mock services are selected **only** when `IS_PRODUCTION === false` (i.e. `NODE_ENV !== "production"` and `NEXT_PUBLIC_APP_ENV` ≠ `production`). A Vercel production build **never** runs them. They matter to the backend team only because they document the exact data shapes the UI was built against.
+| Feature | Current mock | Location | Production behaviour today | Backend replacement needed | Required data |
+| --- | --- | --- | --- | --- | --- |
+| Whole demo dataset | In-memory store persisted to `localStorage["ph.mock-store"]`, seed version 12 | `src/services/mock/store.ts` (670 LOC) | not used | – | – |
+| Demo identity | `PH-0001 / carlos / owner`, password `pridehaven` | `src/config/app.config.ts` (`demoUser`, `demoPassword`) | `demoPassword` is `""` in production | Real accounts | §10.1 |
+| Demo role switcher / impersonation | `localStorage["ph.demo-role"]`, `["ph.impersonation"]` | `src/services/mock/auth.ts`, `security.ts` | disabled; impersonation is server-side | `/auth/impersonation` + `/permissions/effective` | §3.9 |
+| Dashboard summary | `mockDashboardService` computes from fixtures | `src/services/mock/feed.ts` | **501** | **New endpoint** | `DashboardSummary` (§10.13) |
+| Announcements | `mockAnnouncementService` + `src/data/feed.ts` | `src/services/mock/feed.ts` | **501** | **New endpoints** | `Announcement` + `readBy[]` |
+| Requests | `mockRequestService` + `src/data/community.ts` | `src/services/mock/community.ts` | **501** | **New endpoints** | `StaffRequest` |
+| Suggestions & voting | `mockSuggestionService` | `src/services/mock/community.ts` | **501** | **New endpoints** | `Suggestion` + `votes[]` |
+| Teams / bulletins / commendations / evaluation schedules | `mockTeamService` (316 LOC) | `src/services/mock/teams.ts` | **501** | **New endpoints** | `Team`, `Commendation`, `EvaluationSchedule`, `TeamStats` |
+| Portal analytics | `mockAnalyticsService` | `src/services/mock/governance.ts` | **501** | **New endpoint** | `PortalMetrics` (§10.14) |
+| Moderation guide | `mockModerationService` + `src/data/knowledge.ts` | `src/services/mock/knowledge.ts` | **501** | **New endpoint** | `{procedures:[ModerationProcedure],punishments:[PunishmentGuideline]}` |
+| Global search | `mockSearchService` | `src/services/mock/knowledge.ts` | not called (guarded by `!IS_PRODUCTION`) | Optional | `SearchResult[]` |
+| Staff activity feed / team analytics | mock staff service | `src/services/mock/staff.ts` | **501** (`getActivity`, `getTeamAnalytics`) | **New endpoints** | `ActivityItem[]`, `TeamAnalytics` |
+| Generic image upload (avatar/banner/team art) | direct unsigned Cloudinary upload from the browser | `src/services/mock/settings.ts` | **501** (`uploadService`) | Signed upload like `/media/sign` | `{secure_url}` |
+| Profile links / relationships | `mockSettingsService` link store | `src/services/mock/settings.ts` | **501** (`listLinks` + mutations) | **New endpoints** | `ProfileLink` (§10.12) |
+| Documents seed | handbook/resource fixtures | `src/data/documents-seed.ts`, `src/services/mock/documents-seed.ts` | not used | `/documents` already live | `PortalDocument` |
+| Applications demo data | demo forms/submissions flagged `isDemo` | `src/data/applications-demo.ts` | not used | `/applications*` already live | `ApplicationForm`, `ApplicationSubmission` |
+| Training content | demo tracks/modules/quizzes | `src/data/training.ts` | not used | `/training/*` already live | `TrainingTrack`, `TrainingModule` |
+| Changelog legacy entries | static list | `src/data/changelog-legacy.ts` | not used | `/changelogs` already live | `DevelopmentLogEntry` |
+### Browser storage actually used **in production**
+| Key | Purpose | Backend relevance |
+| --- | --- | --- |
+| `ph.theme`, `ph.accent-id`, `ph.accent-custom`, `ph.accent-vars`, `ph.palette`, `ph.palette-custom` | Pre-paint theme (inline script in `<head>`) | Mirror of `GET /settings`; backend remains the source of truth |
+| `ph.appearance` + `ph.appearance-owner` | Per-account appearance cache (only restored for the same account id) | Mirror of `settings.appearance` |
+| `ph.language` | UI language | Mirror of `settings.language` |
+| `ph.sidebar-collapsed`, `ph.preferences` | Pure UI state | **None** |
+| `ph.impersonation` | Written only in demo; **removed on logout** in production | Production impersonation is cookie/server-side |
+| `ph.session` (legacy) | **Deleted on every production start** by `clearLegacyClientAuthStorage()` | Confirms: no token is ever stored client-side |
+---
+## 8. Authentication & Authorization Contract
+### 8.1 Sessions & cookies
+* The backend owns the session. Expected (and assumed by the frontend code and config): **`ph_session`** — `HttpOnly; Secure; SameSite=None; Path=/`; the frontend never reads it.
+* **`ph_csrf`** — `Secure; SameSite=None; Path=/`, **not** HttpOnly, intended to be echoed in `X-CSRF-Token`. ⚠️ see §13.1 — it cannot be read from the frontend origin.
+* `credentials: "include"` on **every** request, including `GET`s.
+* No `Authorization` header is ever set by the frontend (the header is only in the expected CORS allowlist).
+* No token, JWT, refresh token or session id is stored in `localStorage`/`sessionStorage` — legacy keys are actively deleted.
+### 8.2 Session lifecycle expected by the UI
+| Event | Frontend action | Backend requirement |
+| --- | --- | --- |
+| App mount | `GET /auth/session` | Return `{authenticated:false,user:null}` or the identity |
+| Authenticated | `GET /permissions/effective` (then every 15 s) | Must stay cheap; it is polled per user |
+| Expiry − 5 min | Warning dialog | Expiry must be published (`tokenExpiresAt`/`sessionExpiresAt`) |
+| "Extend session" | `POST /auth/session/renew` | `{ok:true}` + a **later** expiry |
+| Countdown hits 0 | `GET /auth/session` re-check | Either a renewed session or an unauthenticated response |
+| Any `401` (non-auth path) | Global sign-out event | – |
+| Admin rotates `tokenVersion` | Sessions with an older version must be rejected | Enforced server-side |
+| Logout | `POST /auth/logout` + verification read | Revoke + clear cookies |
+### 8.3 Account status
+`account.status ∈ active | disabled | terminated` plus `statusReason`, `statusSince`, `tokenVersion`, `mustChangePassword`.
+* `disabled`/`terminated` → full-screen blocked card (reason + since rendered).
+* `mustChangePassword: true` → the dashboard is replaced by the password gate; the backend is expected to reject other mutations with `password_change_required`.
+* `evaluatePermission()` also denies **everything** when status ≠ `active` (demo path), so a non-active account is expected to receive an empty `permissions` array in production.
+### 8.4 Permission model (the frontend's complete vocabulary)
+Ranks (`Role`), lowest → highest: **`junior_mod` → `moderator` → `senior_mod` → `admin` → `owner`**.
+Rank rules in the UI (the backend must enforce them independently): owners manage everyone; admins manage ranks strictly below `admin`; `assignableRoles(owner)` excludes `owner`.
+Owner-only in the frontend's own model: `manage:permissions`, `manage:admins`, `manage:portal`, `manage:teams`. Sensitive: `view:ip_details`, `view:login_history`, `view:master_impersonation`.
+**In production, permissions are NOT calculated by the frontend.** `can(p)` is exactly `permissions.includes(p)` from `/permissions/effective` (and `false` whenever the snapshot errored). The local role→permission defaults and override evaluation are **demo-only** code paths.
+The complete permission-key vocabulary the UI queries (103 keys):
+```
+view:dashboard view:profile view:directory view:birthdays view:calendar view:announcements
+view:notifications view:settings view:teams view:handbook view:resources view:moderation
+view:standing view:evaluations view:activity view:suggestions view:requests view:management
+view:mentorship view:analytics view:audit view:tools view:training view:training_builder
+view:team_training view:team_evaluations view:team_standings view:sensitive_info view:impersonation
+view:master_impersonation view:ip_details view:login_history view:sessions view:staff_records
+view:staff_history view:staff_applications view:staff_applications_bypass view:application_forms
+view:application_submissions view:handbook_manager view:resource_manager view:article_manager
+view:calendar_manager view:audit
+create:requests create:suggestions create:resources create:staff_records create:staff_history
+create:training_tracks create:training_modules create:application_forms
+edit:staff_records edit:staff_history edit:training_tracks edit:training_modules edit:application_forms
+archive:staff_records archive:staff_history archive:training_tracks archive:training_modules
+delete:staff_records delete:staff_history resolve:staff_records
+publish:handbook publish:own_resources publish:training_tracks publish:training_modules
+publish:application_forms restore:handbook_versions restore:resource_versions restore:application_versions
+assign:training unassign:training export:data
+manage:staff manage:admins manage:standing manage:evaluations manage:warnings manage:mentorship
+manage:teams manage:training manage:announcements manage:requests manage:suggestions
+manage:handbook manage:resources manage:other_authors_articles manage:changelog
+manage:calendar_events manage:permissions manage:sessions manage:account_status manage:portal
+manage:staff_records manage:animated_backgrounds manage:application_availability
+manage:application_versions manage:application_submissions
+team:change_rank team:edit_profile team:issue_warning team:commend team:post_bulletin
+team:assign_training team:schedule_evaluation team:publish_evaluation
+```
+**Catalog contract:** `/permissions/effective.catalog` must be `[{id,label,description,items:[{id,label,description,kind:"view"|"do"}]}]`. The frontend renders the manager **exclusively** from this payload in production — an empty array means an empty permissions manager.
+### 8.5 Impersonation authorization
+* Read-only impersonation: the frontend expects the **server** to return an intersection of permissions (actor ∩ target, view-only). Its demo logic (mirroring the expected server rule) drops every non-`view:` permission and always denies `view:impersonation`, `view:master_impersonation`, `view:ip_details`, `view:login_history`, `view:staff_records`, and limits `view:sensitive_info` to owners.
+* `master` mode expects full target permissions and is treated as `critical` severity for auditing.
+* `invalidImpersonation: true` ⇒ the frontend hides all protected content.
+---
+## 9. CORS Contract
+Every request is made by the **browser** from the frontend origin to the backend origin, with cookies. The backend must therefore satisfy:
+| Requirement | Value |
+| --- | --- |
+| Allowed origin (production) | **`https://staff-portal-dev-v1.vercel.app`** — echoed exactly; **a wildcard `*` is incompatible with `credentials: include`** |
+| Other origins used in development | `http://localhost:3000` (default `next dev`), Vercel **preview** deployments (`https://<project>-<hash>-<scope>.vercel.app`), and Arena sandbox previews `https://<port>-<id>.e2b.app` (allowlisted in `next.config.ts` for dev only) |
+| `Access-Control-Allow-Credentials` | **`true`** (required — every request sends cookies) |
+| `Access-Control-Allow-Methods` | `GET, POST, PUT, PATCH, DELETE, OPTIONS` (**all five verbs are used**; `PUT` only on `/permissions`, `/settings`, `/applications/privacy`) |
+| `Access-Control-Allow-Headers` | `Content-Type, Accept, X-Requested-With, X-CSRF-Token, If-Match` — **`If-Match` is required for `PUT`/`DELETE /permissions`** |
+| Preflight | Required: custom headers (`X-Requested-With`, `X-CSRF-Token`, `If-Match`) and `PATCH`/`PUT`/`DELETE` always trigger `OPTIONS`. Respond `204/200` **without** requiring credentials on the preflight itself |
+| `Vary` | `Origin` (and `Cookie` on session-dependent responses) so CDNs do not cross-serve |
+| Cookies | `Secure` + `SameSite=None` (cross-site) + `Path=/`; HTTPS everywhere |
+| Exposed headers | None required. `Retry-After` is read via `response.headers.get("Retry-After")` → must be **`Access-Control-Expose-Headers: Retry-After`** for `429` handling to show the retry delay |
+| Error responses | **CORS headers must also be present on 4xx/5xx**, otherwise the browser surfaces them as opaque network failures and the UI reports "Could not reach the Pride Haven service" instead of the real reason |
+| Origin rejection | If the backend rejects non-allowlisted origins with `403 {"code":"forbidden"}`, **a new frontend domain must be allowlisted before it can sign in** |
+**Things that will break the browser (not fixable from the frontend):**
+1. `Access-Control-Allow-Origin: *` with credentials → every request fails.
+2. Missing CORS headers on preflight or on error responses.
+3. Missing `Access-Control-Allow-Headers: X-CSRF-Token, X-Requested-With, If-Match`.
+4. Third-party cookie blocking (Safari ITP, Firefox TCP, Chrome 3P-cookie restrictions) — a `SameSite=None` cookie on a *different registrable domain* can be dropped by the browser even with perfect CORS. A same-site deployment (e.g. API under `staff-portal-dev-v1.vercel.app/api` or a shared parent domain) is the only structural fix.
+5. A redirect on a credentialed cross-origin request (e.g. `/api/auth/session` → `/api/auth/session/`) loses CORS unless every hop sends the headers.
+---
+## 10. Data Models Required by Frontend
+### 10.1 `StaffMember` — the most critical model (validated field-by-field in `src/services/api/auth.ts`)
+```jsonc
+{
+  "id": "string",                 // required
+  "modId": "string",              // required — e.g. "PH-0042"; used for ordering and display
+  "discordId": "string|null",     // rendered (not validated)
+  "discordUsername": "string|null", // searched in directory/management (not validated)
+  "username": "string",           // required
+  "displayName": "string",        // required
+  "email": "string",              // required
+  "avatar": "string|null",        // required key
+  "banner": "string|null",        // required key
+  "pronouns": "string",           // required
+  "role": "junior_mod|moderator|senior_mod|admin|owner",   // required
+  "status": "active|away|on_leave|inactive",               // required
+  "staffSince": "string",         // required (MM-DD-YYYY in the UI)
+  "birthday": "MM-DD",            // required
+  "birthYear": 1999,              // required: number|null
+  "birthdayVisible": true,        // required boolean
+  "timezone": "America/New_York", // required (IANA)
+  "bio": "string",                // required
+  "standing": "outstanding|good|satisfactory|needs_improvement|probation|unsatisfactory|null", // required key
+  "standingScore": 8.5,           // required: number|null
+  "standingHistory": [ { "date": "ISO", "score": 8.5 } ],  // required array
+  "statistics": {                 // required object, every number finite
+    "reportsHandled": 0, "ticketsHandled": 0, "moderations": 0,
+    "messages30d": 0, "voiceHours30d": 0, "activityScore": 0,
+    "activityTrend": [0,0,0,0,0,0,0,0],                    // required number[]
+    "actionMix": { "warnings":0, "mutes":0, "kicks":0, "bans":0 },  // all required
+    "avgResponseMinutes": 0,
+    "hourly": [ /* 24 numbers */ ]                         // required number[]
+  },
+  "trainingProgress": 0,          // required number (0–100)
+  "account": {                    // required object
+    "status": "active|disabled|terminated",
+    "statusReason": "string|null",
+    "statusSince": "ISO|null",
+    "tokenVersion": 1,
+    "mustChangePassword": false
+  },
+  "createdAt": "ISO",             // required
+  "updatedAt": "ISO",             // required
+  "effectivePermissions": ["view:dashboard"]  // optional; the frontend injects this itself from /permissions/effective
+}
+```
+**If any required field is missing, the profile, the directory row, the session bootstrap or the mutation that returned it fails with `502` and the UI shows an error state — it never renders a partial profile.**
+### 10.2 `SessionInfo` / `AdminSessionRow`
+`{id, userId?, device, location, issuedAt, lastActive, expiresAt, current, tokenVersion, ip?}` (+ `stale` for the admin row).
+### 10.3 `PermissionOverride`
+`{id, scope:"rank"|"user", target, permission, effect:"allow"|"deny", note|null, updatedBy|null, updatedAt}`
+### 10.4 `Evaluation`
+`{id, staffId, evaluatorId, evaluationDate, period, status, scores{moderation,communication,teamwork,activity,judgment}, overallScore, standing|null, strengths[], improvements[], notes, nextEvaluationDate, acknowledged, createdAt, updatedAt}`
+### 10.5 `StaffRecord` (member-visible) and `StaffWarning` (derived)
+`StaffRecord`: `{id, staffId, kind, severity|null, title, body, status, createdBy, createdAt, resolvedAt|null, resolutionNote|null, acknowledgedAt|null, reviewAt|null, recordId?}`
+`StaffWarning` (computed client-side from warning records): `{id, staffId, issuedBy, severity:"verbal"|"documented"|"final", reason, expectations, createdAt, acknowledgedAt, reviewDate, recordId}`
+### 10.6 `InternalStaffRecord`
+`{id, staffId, type, title, severity, description, occurredAt, createdBy, status, resolution|null, resolvedBy|null, resolvedAt|null, archivedAt|null, followUpAt|null, internalNotes, sourceWarningId?, createdAt, updatedAt}`
+### 10.7 `HistoryEvent`
+`{id, staffId, actorId|null, type, from|null, to|null, note, date, title?, description?, icon?, timeKnown?, reference?, metadata?, archivedAt?, createdAt?, updatedAt?}`
+### 10.8 `TrainingTrack`, `TrainingModule`, `TrainingProgressRecord`, `TrainingAssignment`, `MemberTrainingOverview`
+See §5 (`/training/catalog`, `/training/assignments`). `TrainingAssignment`: `{id, staffId, trackId, moduleIds[], assignedBy, assignedAt, dueDate|null, note|null, status, completedAt|null, unassignedBy|null, unassignedAt|null, unassignReason|null, events[]}`.
+### 10.9 `PortalDocument` / `DocumentRevision`
+`PortalDocument`: `{id, type, slug, title, description, content, sections[{id,heading,body}], publishedContent|null, publishedSections|null, category|null, tags[], authorId, status, hidden, position, version, hasDraft, publishedAt|null, lastReviewedAt|null, archivedAt|null, createdBy|null, updatedBy|null, createdAt, updatedAt, collaborators[{id,staffId,role,addedBy,createdAt,acknowledgedAt}], collaboratorDrafts[{id,staffId,payload{…},baseDocumentUpdatedAt,createdAt,updatedAt,conflicted}], relations[{id,documentId,relatedDocumentId,kind,note}]}`
+`DocumentRevision`: `{id, documentId, version, title, description, content, sections[], changeSummary, changedBy|null, changedByName|null, kind:"published"|"restored", restoredFromVersion|null, createdAt}`
+### 10.10 `CalendarEvent`, `Notification`, `AuditEntry`
+As specified in §5 (all fields listed there are consumed).
+### 10.11 `UserSettings` / `AppearanceSettings`
+`UserSettings`: `{language, appearance, notifications{announcements,evaluations,training,birthdays,requests,security}, theme, accentId, accentCustom, paletteId, paletteCustom, updatedAt}`
+`AppearanceSettings` (stored verbatim; merged over defaults — treat as an opaque JSON blob with these keys): `backgroundId, backgroundImage, backgroundFit, backgroundPosition, selectedBackgroundId, animatedBackground{enabled,source,mediaUrl,fit,position}, blur, opacity, saturation, speed, scrim, vignette, parallax, sidebarOrientation, effects, effectsIntensity, scrollbars, density, urlBar, reduceMotion, confirmDestructive, compactTables, timeFormat, weekStartsOn, autoMarkAnnouncementsRead, avatarShape, backToTop{enabled,position,icon,shape}`.
+### 10.12 `SavedBackground` / `ProfileLink`
+`SavedBackground`: `{id, name, kind:"image"|"gif"|"video", mediaUrl, fit, position, effects{…}, createdAt, updatedAt}`
+`ProfileLink` *(no endpoint yet)*: `{id, staffId|null, displayName, avatar|null, relationship:"partner"|"spouse"|"queerplatonic"|"best_friend"|"sibling"|"mentor"|"duo", since|null, note|null, confirmed}`
+### 10.13 Models for features that are currently 501 (needed when those endpoints are built)
+```text
+DashboardSummary  { staffOnline, staffTotal, evaluationsPending, evaluationsCompletedThisQuarter,
+                    trainingProgress, upcomingBirthdays, nextBirthday: StaffMember|null,
+                    activity: ActivityItem[], announcements: Announcement[], upcoming: CalendarEvent[] }
+ActivityItem      { id, staffId, type, message, href|null, createdAt }
+Announcement      { id, title, authorId, priority, content, pinned, readBy[], createdAt, updatedAt }
+StaffRequest      { id, staffId, type, title, description, status, startDate|null, endDate|null,
+                    reviewerId|null, reviewerNote|null, createdAt, updatedAt }
+Suggestion        { id, title, description, authorId, category, status, votes[], createdAt, updatedAt }
+Team              { id, name, slug, description, focus, avatar|null, banner|null, bannerPosition,
+                    color, mentorIds[], memberIds[], createdAt, createdBy, archived,
+                    bulletins[{id,authorId,body,createdAt,pinned}] }
+Commendation      { id, staffId, issuedBy, title, body, createdAt }
+EvaluationSchedule{ id, staffId, mentorId|null, year, quarter, scheduledFor, published, completed,
+                    evaluationId|null, missed, createdAt }
+ModerationProcedure { id, title, icon, summary, severity, steps[], tips[] }
+PunishmentGuideline { offense, first, second, third, notes }
+SearchResult      { type, id, title, subtitle, href }
+TeamAnalytics     { total, active, onLeave, needsAttention, averageScore, standingDistribution[],
+                    roleDistribution[], weeklyTeamActivity[], totals{reports,tickets,moderations},
+                    topReportHandlers[{staff,value}], trainingByTrack[{trackId,title,icon,completion}] }
+```
+### 10.14 `PortalMetrics` (analytics page, currently 501)
+Nested object with sections `team`, `standing`, `moderation`, `training`, `evaluations`, `requests`, `suggestions`, `engagement`, `security`, `portal` plus `generatedAt` — full field list in `src/services/types.ts` (`PortalMetrics`). Every chart reads it directly; no client aggregation.
+---
+## 11. Critical Integration Dependencies
+Failure of any of these breaks the portal as a whole, not just one page:
+1. **`GET /permissions/effective`** — no snapshot ⇒ **no dashboard at all** ("Access could not be verified"). Also polled every 15 s, so it must be fast and rate-limit-tolerant.
+2. **`GET /auth/session`** — wrong shape ⇒ nobody can sign in, and logout verification fails.
+3. **`POST /auth/login` + session cookie** — a cookie not accepted by the browser (CORS/SameSite/3P-cookie) ⇒ login appears to succeed then fails with "did not establish a valid session".
+4. **`GET /staff/{id}` returning a complete `StaffMember`** — required to finish *every* sign-in whenever the session payload is not a full profile.
+5. **`GET /staff`** — powers the global name/avatar resolution used by almost every list in the portal.
+6. **CORS + credentials + `X-CSRF-Token`/`X-Requested-With`/`If-Match` allowlist** — one missing header blocks whole verb classes.
+7. **`{"ok": true}` on mutations** — without it, writes that actually succeeded are reported to the user as failures (and vice versa: `{"ok": false}` in a 2xx is treated as `409`).
+8. **Expiry + `tokenVersion` publication** — otherwise session renewal UX silently disappears.
+---
+## 12. Non-Critical / Optional Dependencies
+* `GET /audit` — one page + one Tools card; failure is contained.
+* `/changelogs` — single page.
+* `/backgrounds`, `/media/sign` — cosmetic; already degrade gracefully (`media_storage_unavailable`).
+* `/admin/login-history`, `/admin/sessions` — admin tools only.
+* `/applications*` — Tools page + a profile tab.
+* `/documents/collaborators`, `/documents/revisions` — advanced editor features.
+* `POST /public/applications` — **no caller in this frontend**.
+* Global search — frontend-only in production; a `/search` endpoint is optional.
+---
+## 13. Broken or Suspicious Frontend Integrations
+*(Documented, not fixed.)*
+| # | Finding | Evidence | Consequence |
+| --- | --- | --- | --- |
+| **13.1** | **CSRF double-submit cannot work cross-origin.** `readCsrfToken()` reads `document.cookie` **on `staff-portal-dev-v1.vercel.app`**, but `ph_csrf` is set by `pride-portal-backend-v1-eta.vercel.app` and is host-scoped. `vercel.app` is on the Public Suffix List, so a shared `Domain=.vercel.app` cookie is impossible. | `src/services/api/client.ts` `readCsrfToken()` + `APP_CONFIG.auth.csrfCookieName` | `X-CSRF-Token` is **silently omitted** (no error). If the backend enforces it, **every POST/PUT/PATCH/DELETE fails with 403** while reads keep working |
+| **13.2** | **`/public/applications` DTO mismatch.** The frontend requires `{open, closedMessage, opensAt, form}`; the repo's integration notes record the live route returning `{"items":[]}`. | `src/services/api/applications.ts` `getPublic()` | Tools page shows "Status unavailable"; application status is never displayed |
+| **13.3** | **Mutations must return `{ok:true}` *and* the full payload** on `/applications` (snapshot), `/applications/submissions` (list), `/applications/privacy`. A correct REST response without `ok` is rejected as `502`. | `applications.ts` validators | Successful writes reported as failures |
+| **13.4** | **`If-Match` is only sent on `/permissions`** (PUT/DELETE), and the revision is cached in a module-level variable. No other endpoint uses optimistic concurrency, although `/documents` sends `baseDocumentUpdatedAt`/`collaboratorDraftUpdatedAt` in the body instead. | `services/api/permissions.ts`, `documents.ts` | Inconsistent concurrency contract; `If-Match` must be in the CORS allowlist or permission writes fail preflight |
+| **13.5** | **Background update/delete are hard-disabled in the frontend** (`throw ApiError 501`) because no route was found. The UI still exposes edit/remove controls that always error. | `services/api/backgrounds.ts` | Feature advertised but unusable until routes exist |
+| **13.6** | **`DELETE` requests with JSON bodies**: `DELETE /training/catalog` `{entity,id}` and `DELETE /documents/collaborators` `{documentId,staffId}`. Several servers/proxies drop DELETE bodies. | `training.ts`, `documents.ts` | Silent failures/400s if the backend reads only query params |
+| **13.7** | **Create-then-refetch-by-id races.** `POST /records` and `POST /staff` return only an id; the frontend immediately re-lists/re-reads and **fails** if the new row is not visible yet (`"The record was created but could not be reloaded"`). | `staff.ts` `apiRecordsService.create`, `apiStaffService.add` | Read-after-write consistency is a hard requirement (no eventual consistency / replica lag) |
+| **13.8** | **`evaluationService.getById` fetches every evaluation** and filters client-side; `auditService.list` always pulls up to **800** entries and filters/aggregates in the browser; `/staff` returns the whole roster for every filter. | `staff.ts`, `audit.ts` | Scales poorly; no server-side filtering contract exists |
+| **13.9** | **Field renames across the boundary**: evaluation *notes* → sent as **`feedback`**; standing *note* → sent as **`reason`**; warning `title`/`body` ⇄ `reason`/`expectations`; record `createdBy` → `issuedBy`; document `publishedAt` → surfaced as `updatedAt`; `readTime` is computed client-side and never transmitted. | `staff.ts`, `documents.ts` | Backend naming must match the **request** names exactly |
+| **13.10** | **`staffService.getById` requires `{staff:…}` while `fetchStaffIdentity` also accepts a bare object** — two different acceptance rules for the same endpoint. | `staff.ts` vs `auth.ts` | Returning a bare object breaks directory/profile reads but not login |
+| **13.11** | **Production is fail-closed on configuration**: with `NEXT_PUBLIC_API_URL` unset (the state the repo's notes record for the live deployment) every call throws `api_not_configured` **before** any request — the backend will see **zero traffic** while the UI shows "The production API URL is not configured." | `config/app.config.ts` `resolveApiBaseUrl` | Cannot be diagnosed from backend logs |
+| **13.12** | `src/app/api/**` (≈35 Next.js route handlers + Drizzle/Postgres schema and migrations) still ships in the repo and is **blocked in production** by middleware (`503 external_api_only`). | `src/middleware.ts` | Do **not** mirror these handlers as "the contract"; they are legacy dev code (though they are a useful reference implementation of the same shapes) |
+---
+## 14. Backend Implementation Checklist
+Each item references the contract section above.
+```text
+AUTHENTICATION & SESSION
+[ ] POST   /api/auth/login              §3.1  {username,password,remember} + session cookie
+[ ] GET    /api/auth/session            §3.2  {authenticated,user} (200 in BOTH states)
+[ ] POST   /api/auth/session/renew      §3.4  {ok:true} + later expiry + tokenVersion
+[ ] POST   /api/auth/logout             §3.5  {ok:true} + real revocation (verified by a follow-up session read)
+[ ] POST   /api/auth/password           §3.6  {current,next} -> {ok:true}; clears mustChangePassword
+[ ] GET    /api/auth/discord            §3.7  OAuth start + callback + redirect back to the frontend
+[ ] Publish tokenExpiresAt/sessionExpiresAt + tokenVersion            §3.4
+[ ] Error codes: invalid_credentials, account_disabled, account_terminated, token_expired,
+    token_version, rate_limited, password_change_required, impersonation_read_only, forbidden §3.8
+AUTHORIZATION
+[ ] GET    /api/permissions/effective   §5  permissions[] + revision + catalog[] + impersonation fields
+[ ] GET    /api/permissions             §5  {overrides,revision}
+[ ] PUT    /api/permissions             §5  + If-Match  (409 on stale)
+[ ] DELETE /api/permissions             §5  {id} | {reset,confirm} + If-Match
+[ ] GET    /api/permissions/targets     §5  {accounts:[{id,modId,displayName,role}]}
+[ ] Enforce rank ceilings + owner-only keys server-side                §8.4
+[ ] POST   /api/auth/impersonation      §5  {ok:true,impersonating:{id}}
+[ ] DELETE /api/auth/impersonation      §5  {ok:true}
+STAFF
+[ ] GET    /api/staff                   §5  {staff:[StaffMember]} (full roster, no query params)
+[ ] GET    /api/staff/{id}              §5  {staff:StaffMember} (complete — §10.1)
+[ ] PATCH  /api/staff/{id}              §5  own-profile patch
+[ ] POST   /api/staff                   §5  {staff,modId,tempPassword}
+[ ] PATCH  /api/staff/administration    §5  role | standing | leave | remove
+[ ] GET/POST/PATCH/DELETE /api/staff/history            §5
+[ ] GET/POST/PATCH /api/records                          §5
+[ ] GET/POST/PATCH/DELETE /api/staff-records             §5
+PERFORMANCE & TRAINING
+[ ] GET/POST /api/evaluations                            §5 (assign|complete|acknowledge)
+[ ] GET/POST /api/training                               §5
+[ ] GET/POST/PATCH/DELETE /api/training/catalog          §5 (DELETE carries a body)
+[ ] GET/POST /api/training/assignments                   §5 (+views: log, completions, member)
+CONTENT
+[ ] GET/POST/PATCH /api/documents                        §5 (?type, ?scope=manage, ?slug)
+[ ] PATCH  /api/documents/order                          §5
+[ ] GET/POST /api/documents/revisions                    §5 (+compare diff)
+[ ] POST/PATCH/DELETE /api/documents/collaborators       §5 (DELETE carries a body)
+[ ] GET/POST /api/documents/bookmarks                    §5
+[ ] GET/POST/PATCH/DELETE /api/changelogs                §5
+OPERATIONS
+[ ] GET/POST/PATCH/DELETE /api/calendar-events           §5
+[ ] GET/PATCH /api/notifications                         §5 (strict item validation)
+[ ] GET/PUT   /api/settings                              §5 (flat object, 6 notification booleans)
+[ ] GET/POST  /api/backgrounds                           §5
+[ ] POST      /api/media/sign                            §5 ({url,fields} -> {secure_url})
+[ ] GET       /api/audit                                 §5 (?limit<=800)
+[ ] GET/POST/PATCH /api/applications                     §5 (snapshot + ok:true on writes)
+[ ] GET/PATCH /api/applications/submissions              §5 (?q server-side search)
+[ ] GET/PUT   /api/applications/privacy                  §5
+[ ] GET       /api/staff/{id}/applications               §5
+[ ] GET       /api/public/applications                   §5 ({open,closedMessage,opensAt,form}) — currently mismatched
+[ ] GET/POST  /api/admin/sessions                        §5
+[ ] GET       /api/auth/sessions, POST, PATCH            §5
+[ ] GET       /api/auth/login-history                    §5
+[ ] GET       /api/admin/login-history                   §5 (only server-paginated list)
+NOT YET BUILT ON EITHER SIDE (frontend UI exists, service throws 501)
+[ ] Dashboard summary aggregate            §10.13 DashboardSummary
+[ ] Announcements (list/create/read/read-all + readBy)   §10.13
+[ ] Requests (listMine/listAll/create/updateStatus)      §10.13
+[ ] Suggestions + voting                                  §10.13
+[ ] Teams, bulletins, commendations, evaluation schedules, missed sweep §10.13
+[ ] Staff activity feed + team analytics                  §10.13
+[ ] Portal analytics (PortalMetrics)                      §10.14
+[ ] Moderation guide (procedures + punishments)           §10.13
+[ ] Profile links / relationships                         §10.12
+[ ] Generic image upload signing (avatars, banners, team art)
+[ ] Background update/delete routes                       §13.5
+[ ] (Optional) global search                              §10.13 SearchResult
+CROSS-CUTTING
+[ ] CORS: exact-origin echo + credentials:true + methods GET,POST,PUT,PATCH,DELETE,OPTIONS §9
+[ ] CORS headers: Content-Type, Accept, X-Requested-With, X-CSRF-Token, If-Match           §9
+[ ] Expose-Headers: Retry-After (429 handling)                                              §9
+[ ] CORS headers on 4xx/5xx responses too                                                   §9
+[ ] Decide CSRF strategy that works cross-site (see §13.1) — or move the API same-site
+[ ] Every mutation returns {"ok": true} (and never {"ok": false} with a 2xx)                §2
+[ ] Read-after-write consistency for create→refetch flows                                   §13.7
+[ ] Error bodies: {"code": "...", "error": "..."} (+ reason/since for blocked accounts)      §2
+```
+---
+## 15. Prioritized Findings
+### BLOCKER — the portal cannot function
+| Finding | Technical reason |
+| --- | --- |
+| `GET /permissions/effective` missing/malformed | `AuthProvider` renders **nothing but** the "Access could not be verified" screen when `permissionSnapshot` is null or `permissionError` is set. Every `can()` returns `false`, so even allowed pages render the "restricted" empty state. |
+| `GET /auth/session` not returning `{authenticated, user}` with a 200 in both states | Session validation throws `502`; login completes then immediately fails ("did not establish a valid session"); logout verification fails. |
+| Session cookie not accepted cross-site (CORS/`SameSite`/third-party-cookie policy) | Every request carries `credentials:"include"`; without the cookie every protected call is `401`, which triggers the global sign-out event. |
+| `GET /staff/{id}` not returning a complete `StaffMember` | Sign-in cannot complete whenever the session payload is a thin identity; `502 "did not return a complete staff profile"`. |
+| CSRF header unreachable (§13.1) **if the backend enforces it** | The browser cannot read the backend's `ph_csrf` cookie from the frontend origin, so the header is omitted on **all** mutations → every write 403s while reads succeed. |
+| `NEXT_PUBLIC_API_URL` unset on the frontend deployment | `resolveApiBaseUrl` returns `""` → `api_not_configured` thrown before any fetch; the backend receives no traffic at all. (Frontend/ops action, listed here because it blocks all integration testing.) |
+### HIGH — major dashboard areas incomplete
+| Finding | Technical reason |
+| --- | --- |
+| No dashboard-summary endpoint | `/dashboard` is the landing page after login; `dashboardService` throws `501`, so the first screen after sign-in is an error state. |
+| Teams API absent | `teamService` is `unavailable`: breaks `/dashboard/teams`, Tools → Teams, the Mentorship console (schedules, commendations, missed sweep) and the profile Team section. |
+| Announcements, Requests, Suggestions absent | Three full navigation entries plus the dashboard feed render error states; mutation UIs exist and always fail. |
+| Activity feed + team analytics absent | `/dashboard/activity` and parts of Analytics cannot render. |
+| `{ok:true}` contract not met on mutations | Successful writes are reported as failures (`502 "The backend did not confirm this change."`), and `{ok:false}` in a 2xx becomes a `409` conflict toast. |
+| Expiry/`tokenVersion` not published | No countdown, no expiry warning, no "Extend session" — users are dropped to the login screen without warning on expiry. |
+| `/public/applications` shape mismatch (§13.2) | The Applications status card never shows real state. |
+### MEDIUM — partially working features
+| Finding | Technical reason |
+| --- | --- |
+| Portal analytics (`PortalMetrics`) missing | One page (`/dashboard/analytics`) degrades to an error state; the rest of the portal is unaffected. |
+| Moderation guide missing | One reference page is unavailable. |
+| Profile links/connections missing | A profile section always shows "Connections unavailable"; the rest of the profile renders. |
+| Background update/delete routes missing (§13.5) | Library entries can be created but never edited or removed. |
+| Generic upload signing missing | Avatar/banner/team-art pickers can only accept pasted https URLs. |
+| DELETE-with-body endpoints (§13.6) | Two destructive operations may silently no-op behind proxies that strip DELETE bodies. |
+| Read-after-write races (§13.7) | Record/staff creation can report a false failure under replica lag even though the write succeeded. |
+| No server-side filtering for `/staff`, `/audit`, `/evaluations` (§13.8) | Works at current team size; becomes a payload/latency problem as data grows. |
+### LOW — minor or optional
+| Finding | Technical reason |
+| --- | --- |
+| Global search endpoint | Production already falls back to client-side navigation filtering; no UI breakage. |
+| `POST /public/applications` | Implemented in the frontend service layer but never invoked by this app. |
+| `Retry-After` exposure | Only affects the precision of the "too many requests" message. |
+| `/evaluations/templates`, `/documents/{id}`, `/auth/me` | Referenced in legacy local handlers/docs but **never called** by the production frontend. |
+---
+## Appendix A — Frontend file map (for cross-referencing)
+| Area | Files |
+| --- | --- |
+| HTTP transport | `src/services/api/client.ts` |
+| Service registry (api/mock/unavailable switch) | `src/services/index.ts`, `src/services/unavailable.ts` |
+| Auth + sessions | `src/services/api/auth.ts`, `src/services/api/sessions.ts`, `src/providers/auth-provider.tsx`, `src/components/layout/session-guard.tsx`, `src/components/layout/password-gate.tsx`, `src/app/login-client.tsx` |
+| Permissions | `src/services/api/permissions.ts`, `src/lib/permissions.ts`, `src/config/permissions.catalog.ts`, `src/components/domain/require-permission.tsx` |
+| Staff / governance | `src/services/api/staff.ts`, `src/services/api/staff-governance.ts`, `src/lib/staff-governance.ts` |
+| Documents | `src/services/api/documents.ts`, `src/lib/documents.ts` |
+| Training | `src/services/api/training.ts`, `src/lib/training.ts` |
+| Applications | `src/services/api/applications.ts`, `src/lib/applications.ts` |
+| Calendar / notifications / settings / backgrounds / audit | `src/services/api/{calendar,notifications,settings,backgrounds,audit}.ts` |
+| Types (all DTOs) | `src/lib/types.ts`, `src/services/types.ts` |
+| Configuration | `src/config/app.config.ts`, `next.config.ts`, `vercel.json`, `.env.example` |
+| Production gate for legacy routes | `src/middleware.ts` |
+| Repo's own integration notes (secondary, not code) | `FRONTEND_BACKEND_INTEGRATION.md`, `DEPLOYMENT.md`, `PRODUCTION_READINESS_REPORT.md`, `artifacts/backend-contract-report.json` (contains only failed probes) |
+## Appendix B — Verification status of this audit
+* Derived **entirely from frontend source code** on commit `17b80b96`.
+* The backend was **not** reachable from the audit environment (egress blocked: `curl` to `pride-portal-backend-v1-eta.vercel.app` returns no response), matching the committed probe artifact whose every entry is `"networkError": "fetch failed"`.
+* Therefore **no claim in this document asserts that the backend implements anything**. Statements such as "the backend is expected to…" describe what the frontend code requires.
+* Claims attributed to `FRONTEND_BACKEND_INTEGRATION.md` (e.g. observed `405`/`404` route inventory, cookie attributes) are repository documentation from an earlier CI run and are explicitly labelled as such — they were **not** reproducible here.
+
