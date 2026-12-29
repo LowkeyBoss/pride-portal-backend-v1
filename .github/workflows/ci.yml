@@ -60,7 +60,7 @@ jobs:
           set +e
           npm test 2>&1 | tee /tmp/pride-vitest.log
           status=${PIPESTATUS[0]}
-          summary=$(node -e 'const fs=require("node:fs"); const text=fs.readFileSync("/tmp/pride-vitest.log","utf8").replace(/\x1b\[[0-9;]*m/g,""); const lines=text.split(/\r?\n/).filter((line)=>/Test Files|Tests\s+/.test(line)); process.stdout.write(lines.slice(-2).join(" | "));')
+          summary=$(node -e 'const fs=require("node:fs"); const text=fs.readFileSync("/tmp/pride-vitest.log","utf8").replace(/\x1b\[[0-9;]*m/g,""); const lines=text.split(/\r?\n/).filter((line)=>/^\s*Test Files\s+|^\s*Tests\s+/.test(line)); process.stdout.write(lines.slice(-2).join(" | "));')
           echo "::notice::Vitest ${summary:-summary unavailable}"
           exit "$status"
 
@@ -228,7 +228,20 @@ jobs:
           REPORT_JSON: /dev/null
           REPORT_MD: /dev/null
         shell: bash
-        run: node scripts/browser-e2e.mjs >/dev/null 2>&1
+        run: |
+          set +e
+          # Keep response details suppressed; forward only safe count and ID lines.
+          node scripts/browser-e2e.mjs 2>&1 | awk '
+            /^::notice::Chrome browser assertions:/ &&
+              $0 ~ /^::notice::Chrome browser assertions: [0-9]+ passed, [0-9]+ failed, [0-9]+ info$/ {
+              print
+              summary = 1
+            }
+            /^\[FAIL\] [A-Z][0-9]+ / { print }
+            END { if (!summary) print "Chrome browser assertion summary unavailable" }
+          '
+          status=${PIPESTATUS[0]}
+          exit "$status"
 
   bootstrap-browser:
     name: Private bootstrap browser flow (disposable MongoDB only)
