@@ -54,7 +54,9 @@ jobs:
 
       - name: Test
         shell: bash
-        run: npm test >/dev/null 2>&1
+        # Keep the disposable-test output: it provides the full counts and
+        # actionable failure diagnostics. CI only uses synthetic loopback data.
+        run: npm test
 
       - name: Start disposable standalone MongoDB
         run: |
