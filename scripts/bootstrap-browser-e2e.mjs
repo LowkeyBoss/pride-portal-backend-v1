@@ -119,6 +119,7 @@ try {
   await page.getByRole("button", { name: "Unlock private console" }).click();
   const invalidResponse = await invalidResponsePromise;
   const invalidDetails = await responseDetails(invalidResponse);
+  await page.getByRole("alert").waitFor();
   required("B2", "an invalid authenticator code is refused without unlocking the plan",
     invalidDetails.status === 401 && await unlockInput.isVisible());
 
@@ -156,9 +157,13 @@ try {
   check("B5", "Chrome stores the bootstrap access cookie as HttpOnly and SameSite=Strict",
     Boolean(accessCookie && accessCookie.httpOnly && accessCookie.sameSite === "Strict" &&
       accessCookie.path === "/api/bootstrap"));
-  const rawCookie = accessResponse.headers()["set-cookie"] || "";
+  const rawCookie = accessResponse.headersArray()
+    .filter((header) => header.name.toLowerCase() === "set-cookie")
+    .map((header) => header.value)
+    .join("; ");
   check("B6", "the access cookie has no Domain attribute and is not JavaScript-readable",
-    !rawCookie || (!/Domain=/i.test(rawCookie) && /HttpOnly/i.test(rawCookie) && /SameSite=Strict/i.test(rawCookie)));
+    Boolean(rawCookie) && !/Domain=/i.test(rawCookie) &&
+      /HttpOnly/i.test(rawCookie) && /SameSite=Strict/i.test(rawCookie));
 
   stage = "credential entry";
   await page.getByLabel("Username", { exact: true }).fill(username);

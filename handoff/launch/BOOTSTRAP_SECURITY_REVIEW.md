@@ -45,12 +45,11 @@ Production security certification or approval.
 
 ## Residual risks / blockers
 
-- Real-browser and disposable-MongoDB behavior is not yet established in this
-  sandbox. The two integration files compile but were skipped because the
-  MongoDB binary download is blocked. CI must execute them against its existing
-  disposable loopback replica set; local execution using a supplied disposable
-  loopback replica set is also supported and refuses standalone, remote, or
-  Production targets.
+- CI run `52501461460` passed the disposable MongoDB-backed test job and the
+  complete private bootstrap browser flow. The sandbox itself still cannot
+  download the MongoDB memory-server binary, so no local database-backed run is
+  claimed. Local execution using a supplied disposable loopback replica set is
+  supported and refuses standalone, remote, or Production targets.
 - The route inventory is static; deployed proxy authentication/network
   restrictions, cookie behavior across the actual browser topology, and secret
   provisioning still require operational verification.
@@ -69,6 +68,6 @@ Production security certification or approval.
 **Not approved for Production execution.** Keep `BOOTSTRAP_ENABLED` and
 `BOOTSTRAP_EXECUTION_ENABLED` unset in Production. No Production MongoDB access,
 Production secrets, Vercel modification, deployment, or PR merge is authorized
-by this review. A merge-ready PR still needs actual full-suite and real-browser
-verification, plus the operator configuration/runbook review in
-`docs/bootstrap.md`.
+by this review. The successful CI run is verification evidence, not Production
+approval; operator configuration/runbook review and any required deployment-time
+verification remain separate.

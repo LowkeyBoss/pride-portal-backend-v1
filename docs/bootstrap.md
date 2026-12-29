@@ -208,22 +208,30 @@ Verified in this sandbox on 2026-12-29:
 
 - `npm run typecheck` — passed.
 - `npm run lint` — passed.
-- Focused Vitest security/catalog/route suites — 30 tests passed across six
+- Focused Vitest security/catalog/route suites — 30 tests passed across five
   files, including RFC TOTP, target/cookie binding, validation, index
   reconciliation, route inventory, and disabled-route behavior.
 - `npm run build` — passed; `/bootstrap` and all three API routes are present.
 - Production-mode HTTP smoke checks with no bootstrap configuration — the page
   rendered the disabled message and all three API operations returned `404`.
 
-**Disposable-database verification is still pending locally.** The sandbox cannot
-download the `mongodb-memory-server` binary because `fastdl.mongodb.org` is
-blocked. `src/bootstrap.integration.test.ts` and
-`src/bootstrap-recovery.integration.test.ts` therefore did not execute a real
-MongoDB transaction in this sandbox. They use the repository's disposable
-loopback `TEST_MONGODB_URI` replica-set harness when available, with synthetic
-identities only, and fail in CI if that database cannot be prepared. A real
-disposable-database run (and the full suite) remains required before claiming
-completion. They are not evidence of Production readiness.
+**CI disposable-database and browser verification passed on 2026-12-29.**
+Workflow run `52501461460` at commit `077a8d7` completed successfully with all
+four jobs green: lint/typecheck/test/build, HTTP E2E over a production build and
+real MongoDB, the existing real-browser E2E job, and the private bootstrap
+browser flow job. The bootstrap job used the disposable loopback MongoDB 7
+replica set and synthetic MFA/identity values; its complete browser assertion
+sequence passed. These are CI results, not a claim about the deployed backend or
+Production readiness.
+
+**Local disposable-database verification remains unavailable in this sandbox.**
+The sandbox cannot download the `mongodb-memory-server` binary because
+`fastdl.mongodb.org` is blocked, so no local MongoDB transaction is claimed.
+`src/bootstrap.integration.test.ts` and `src/bootstrap-recovery.integration.test.ts`
+use the repository's disposable loopback `TEST_MONGODB_URI` replica-set harness
+when available, with synthetic identities only, and fail in CI if that database
+cannot be prepared. The CI result above is the evidence for the disposable run;
+it is not evidence of Production readiness.
 
 ## Review checklist for the pull request
 

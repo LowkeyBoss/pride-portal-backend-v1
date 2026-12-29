@@ -17,10 +17,11 @@ The feature branch contains a disabled-by-default private browser initialization
 planner and Owner workflow. It is **not approved for Production execution** and
 does not alter the historical live-deployment evidence below. See
 [`docs/bootstrap.md`](./docs/bootstrap.md) for configuration, exact browser
-steps, residual test blockers, and the separate security review. Production
-routes remain disabled until MFA and durable execution are tested and explicitly
-approved; no Production MongoDB, Vercel, or deployment operation is authorized
-by this document.
+steps, CI verification evidence, residual operational blockers, and the separate
+security review. The disposable CI browser flow passed, but Production routes
+remain disabled until MFA and durable execution are explicitly approved; no
+Production MongoDB, Vercel, or deployment operation is authorized by this
+document.
 
 ---
 
