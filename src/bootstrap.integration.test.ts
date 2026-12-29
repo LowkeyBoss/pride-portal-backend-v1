@@ -11,6 +11,7 @@ import {
   API,
   call,
   describeResult,
+  loginAs,
   parseSetCookies,
   randomPassword,
   startTestDatabase,
@@ -106,15 +107,62 @@ async function execute(
 }
 
 describe.runIf(mongoReady)("private MongoDB bootstrap workflow", () => {
-  it("plans read-only, creates one synthetic Owner, and reports later drift", async () => {
+  it("plans read-only, preserves fixtures, creates one synthetic Owner, and reports later drift", async () => {
     const database = await rawDb();
+    // Start with a partial, realistic disposable catalog. These fixtures are
+    // synthetic and must survive every planning/execution operation unchanged.
+    await database.createCollection("staffAccounts");
+    await database.collection("staffAccounts").createIndex(
+      { username: 1 },
+      { name: "username_uq", unique: true },
+    );
+    await database.collection<Document & { _id: string }>("staffAccounts").insertOne({
+      _id: "existing-staff-fixture",
+      username: "taken-user",
+      staffCode: "PH-0001",
+      rank: "junior_mod",
+      status: "active",
+      archivedAt: null,
+      passwordHash: "synthetic-fixture-not-used-for-login",
+    });
+    await database.createCollection("test");
+    await database.collection<Document & { _id: string }>("test").insertOne({ _id: "preserved-fixture", value: 42 });
+    await database.collection("test").createIndex({ value: 1 }, { name: "preserved_idx" });
+    await database.createCollection("loginEvents");
+    await database.collection<Document & { _id: string }>("loginEvents").insertOne({
+      _id: "preserved-login-fixture",
+      staffId: null,
+      identifier: "synthetic@example.test",
+      success: false,
+      reason: "unknown_account",
+      createdAt: new Date(),
+    });
+
     const cookies = await unlock();
     const beforePlan = await snapshot(database);
     const initial = await plan(cookies);
     expect(initial.status, describeResult(initial)).toBe(200);
     expect(initial.body.readOnly).toBe(true);
     expect(initial.body.canInitialize).toBe(true);
+    const initialIndexes = initial.body.indexes as {
+      missing: unknown[];
+      existing: unknown[];
+      preserved: unknown[];
+    };
     expect((initial.body.missingCollections as string[]).length).toBeGreaterThan(0);
+    expect(initialIndexes.missing.length).toBeGreaterThan(0);
+    expect(initialIndexes.existing).toEqual(expect.arrayContaining([
+      expect.objectContaining({ collection: "staffAccounts", name: "username_uq", kind: "existing" }),
+    ]));
+    expect(initial.body.preservedCollections).toEqual(["test"]);
+    expect(initial.body.unexpectedCollections).not.toEqual(expect.arrayContaining([
+      expect.objectContaining({ name: "test" }),
+    ]));
+    expect(initial.body.documentCounts).toMatchObject({ test: 1, loginEvents: 1 });
+    expect(initialIndexes.preserved).toEqual(expect.arrayContaining([
+      expect.objectContaining({ collection: "test", name: "preserved_idx", kind: "preserved" }),
+    ]));
+    expect((initial.body.transactionSupport as { supported: boolean }).supported).toBe(true);
     expect(initial.body.owners).toMatchObject({ activeCount: 0, archivedCount: 0 });
     expect(await snapshot(database)).toEqual(beforePlan);
 
@@ -132,7 +180,19 @@ describe.runIf(mongoReady)("private MongoDB bootstrap workflow", () => {
       mfaCode: generateTotp(TEST_SECRET),
     });
     expect(weak.status).toBe(400);
-    expect(await database.collection("staffAccounts").countDocuments({})).toBe(0);
+    expect(await database.collection("staffAccounts").countDocuments({ rank: "owner" })).toBe(0);
+
+    const duplicate = await execute(cookies, {
+      ...identity,
+      username: "taken-user",
+      password,
+      confirmPassword: password,
+      planDigest: initial.body.planDigest,
+      mfaCode: generateTotp(TEST_SECRET),
+    });
+    expect(duplicate.status).toBe(409);
+    expect(await database.collection("bootstrapRuns").countDocuments({})).toBe(0);
+    expect(await database.collection("staffAccounts").countDocuments({ rank: "owner" })).toBe(0);
 
     const created = await execute(cookies, {
       ...identity,
@@ -151,6 +211,13 @@ describe.runIf(mongoReady)("private MongoDB bootstrap workflow", () => {
     expect(owner!.mustChangePassword).toBe(true);
     expect(await verifyPassword(password, owner!.passwordHash)).toBe(true);
     expect(await database.collection("staffAccounts").countDocuments({ rank: "owner", archivedAt: null })).toBe(1);
+    expect(await database.collection<Document & { _id: string }>("test").findOne({ _id: "preserved-fixture" })).toMatchObject({ value: 42 });
+    expect(await database.collection("test").indexExists("preserved_idx")).toBe(true);
+    expect(await database.collection<Document & { _id: string }>("loginEvents").findOne({ _id: "preserved-login-fixture" })).toMatchObject({
+      identifier: "synthetic@example.test",
+      success: false,
+    });
+    expect(await database.collection("staffAccounts").indexExists("username_uq")).toBe(true);
     const createdRun = created.body.run as { id: string; status: string };
     const run = await database.collection<Document & { _id: string }>("bootstrapRuns").findOne({ _id: createdRun.id });
     expect(run).toMatchObject({ status: "completed", passwordHash: null });
@@ -170,6 +237,30 @@ describe.runIf(mongoReady)("private MongoDB bootstrap workflow", () => {
     expect(completedPlan.body.run).toMatchObject({ status: "completed" });
     expect(completedPlan.text).not.toContain("passwordHash");
 
+    // The created identity must use the ordinary login and password-change
+    // flow, not a bootstrap-only authentication path.
+    const firstLogin = await loginAs(identity.username, password, { origin: API });
+    expect(firstLogin.status).toBe(200);
+    expect(firstLogin.body.mustChangePassword).toBe(true);
+    const nextPassword = randomPassword();
+    const { POST: changePassword } = await import("@/app/api/auth/password/route");
+    const changed = await call(changePassword, "POST", "/api/auth/password", {
+      origin: API,
+      cookies: firstLogin.cookies,
+      csrf: firstLogin.csrf,
+      body: { current: password, next: nextPassword },
+    });
+    expect(changed.status, describeResult(changed)).toBe(200);
+    const oldPasswordLogin = await loginAs(identity.username, password, { origin: API });
+    expect(oldPasswordLogin.status).toBe(401);
+    const newPasswordLogin = await loginAs(identity.username, nextPassword, { origin: API });
+    expect(newPasswordLogin.status).toBe(200);
+    expect(newPasswordLogin.body.mustChangePassword).toBe(false);
+    expect(await database.collection<Document & { _id: string }>("loginEvents").findOne({ _id: "preserved-login-fixture" })).toBeTruthy();
+    const afterLogin = await plan(cookies);
+    expect(afterLogin.status, describeResult(afterLogin)).toBe(200);
+    expect(afterLogin.body.planDigest).toBe(completedPlan.body.planDigest);
+
     // Add only disposable fixtures, then prove reconciliation is still read-only.
     await database.collection<Document & { _id: string }>("unexpected_fixture").insertOne({ _id: "fixture", value: 1 });
     await database.collection("staffAccounts").dropIndex("rank_idx");
@@ -188,5 +279,29 @@ describe.runIf(mongoReady)("private MongoDB bootstrap workflow", () => {
       expect.objectContaining({ name: "unexpected_fixture", documentCount: 1 }),
     ]));
     expect(await snapshot(database)).toEqual(beforeDriftPlan);
+
+    // Owner history is inventory, not permission to replace or resurrect an
+    // identity. This archived synthetic record must be visible and blocking.
+    await database.collection<Document & { _id: string }>("staffAccounts").insertOne({
+      _id: "archived-owner-fixture",
+      username: "archived-owner-fixture",
+      staffCode: "PH-9999",
+      rank: "owner",
+      status: "disabled",
+      archivedAt: new Date(),
+    });
+    await database.collection("staffAccounts").updateOne(
+      { rank: "owner", archivedAt: null },
+      { $set: { status: "disabled" } },
+    );
+    const ownerState = await plan(cookies);
+    expect(ownerState.status, describeResult(ownerState)).toBe(200);
+    expect(ownerState.body.owners).toMatchObject({
+      totalCount: 2,
+      activeStatusCount: 0,
+      inactiveCount: 1,
+      archivedCount: 1,
+    });
+    expect(ownerState.body.blockingReasons).toContain("owner_accounts_present");
   });
 });

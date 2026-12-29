@@ -89,13 +89,21 @@ export function validateMfaCode(body: Record<string, unknown>): string {
   return value.trim();
 }
 
-export function readOptionalPlanDigest(body: Record<string, unknown>): string | null {
-  const value = body.planDigest;
+function readOptionalDigest(body: Record<string, unknown>, key: "planDigest" | "originalPlanDigest"): string | null {
+  const value = body[key];
   if (value === undefined) return null;
   if (typeof value !== "string" || !/^[a-fA-F0-9]{64}$/.test(value)) {
-    bad("`planDigest` is invalid.");
+    bad(`\`${key}\` is invalid.`);
   }
   return value.toLowerCase();
+}
+
+export function readOptionalPlanDigest(body: Record<string, unknown>): string | null {
+  return readOptionalDigest(body, "planDigest");
+}
+
+export function readOptionalOriginalPlanDigest(body: Record<string, unknown>): string | null {
+  return readOptionalDigest(body, "originalPlanDigest");
 }
 
 export function readOptionalRunId(body: Record<string, unknown>): string | null {

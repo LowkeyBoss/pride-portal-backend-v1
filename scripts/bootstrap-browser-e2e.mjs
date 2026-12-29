@@ -146,8 +146,21 @@ try {
   }
   required("B3", "a valid authenticator code unlocks private access", accessDetails.status === 200);
   await page.locator(".plan-summary").waitFor();
-  check("B4", "the unlocked view contains a read-only reconciliation plan",
-    await page.getByRole("heading", { name: "2. Read-only reconciliation plan", exact: true }).isVisible());
+  const planInventory = await page.locator(".plan-details").innerText();
+  const inventoryComplete = [
+    "Existing collections",
+    "Preserved collections",
+    "Missing collections",
+    "Existing application indexes",
+    "Missing indexes",
+    "Conflicting indexes",
+    "Unexpected collections",
+    "Document counts",
+    "Owner account details",
+  ].every((label) => planInventory.includes(label));
+  check("B4", "the unlocked view contains the complete read-only review inventory",
+    await page.getByRole("heading", { name: "2. Read-only reconciliation plan", exact: true }).isVisible() &&
+      inventoryComplete && (await page.locator(".plan-summary").innerText()).includes("Current plan digest"));
 
   // Look at the cookie jar rather than cookies(API): a Path=/api/bootstrap
   // cookie is not returned for the root URL, and Secure cookies may be hidden.

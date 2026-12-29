@@ -208,14 +208,55 @@ export const INDEX_DEFINITIONS: readonly IndexDef[] = [
 
 type Db = ReturnType<MongoClient["db"]>;
 
+export type TransactionSupport = {
+  supported: boolean;
+  status: "supported" | "standalone" | "not_primary" | "unavailable";
+};
+
+/**
+ * Inspect transaction capability without performing a write. A standalone
+ * server has no replica-set name; a replica-set secondary is not a writable
+ * primary. Mongos is transaction-capable and is handled separately.
+ */
+export async function getTransactionSupport(db: Db): Promise<TransactionSupport> {
+  try {
+    const hello = await db.command({ hello: 1 });
+    if (hello.msg === "isdbgrid") return { supported: true, status: "supported" };
+    if (typeof hello.setName === "string" && hello.setName.length > 0) {
+      return hello.isWritablePrimary === true
+        ? { supported: true, status: "supported" }
+        : { supported: false, status: "not_primary" };
+    }
+    return { supported: false, status: "standalone" };
+  } catch {
+    // Driver messages can contain connection values; never expose them here.
+    return { supported: false, status: "unavailable" };
+  }
+}
+
+/** Refuse execution before internal or application schema writes when unsafe. */
+export async function assertTransactionSupport(db: Db): Promise<void> {
+  const support = await getTransactionSupport(db);
+  if (support.supported) return;
+  const message = support.status === "standalone"
+    ? "Bootstrap requires a replica set or another transaction-capable MongoDB deployment; no schema changes were made."
+    : support.status === "not_primary"
+      ? "Bootstrap requires a writable MongoDB primary; no schema changes were made."
+      : "Bootstrap transaction support could not be verified; no schema changes were made.";
+  throw new ApiError("service_unavailable", message);
+}
+
 /**
  * Create the expected indexes without consulting the warm-instance cache.
- * Bootstrap reconciliation uses this after it has reviewed a read-only plan;
- * ordinary requests continue to use ensureIndexes() below.
+ * Bootstrap reconciliation passes only the missing definitions after it has
+ * reviewed a read-only plan; ordinary requests continue to use all definitions.
  */
-export async function ensureCatalogIndexes(db: Db): Promise<void> {
+export async function ensureCatalogIndexes(
+  db: Db,
+  definitions: readonly IndexDef[] = INDEX_DEFINITIONS,
+): Promise<void> {
   const byCollection = new Map<CollectionName, IndexDef[]>();
-  for (const def of INDEX_DEFINITIONS) {
+  for (const def of definitions) {
     const list = byCollection.get(def.collection) ?? [];
     list.push(def);
     byCollection.set(def.collection, list);

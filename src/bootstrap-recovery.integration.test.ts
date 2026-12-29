@@ -6,7 +6,7 @@ import { getMongoClient } from "@/db/mongo";
 import { getCatalogDigest } from "@/db/initialization";
 import { bootstrapRunId } from "@/lib/bootstrap-execution";
 import { getBootstrapTarget } from "@/lib/bootstrap-target";
-import { generateTotp } from "@/lib/bootstrap-mfa";
+import { generateTotp, verifyTotp } from "@/lib/bootstrap-mfa";
 import { hashPassword, verifyPassword } from "@/lib/password-hasher.js";
 import {
   API,
@@ -132,14 +132,81 @@ describe.runIf(mongoReady)("durable bootstrap recovery", () => {
     const refreshed = await plan(cookies);
     expect(refreshed.status, describeResult(refreshed)).toBe(200);
     expect(refreshed.body.run).toMatchObject({ id: runId, status: "prepared" });
+
+    // Simulate an interruption after only part of the catalog was created.
+    // The original digest remains bound to the run; the refreshed digest must
+    // describe this new, still-safe partial state.
+    await database.createCollection("staffAccounts");
+    await database.collection("staffAccounts").createIndex(
+      { username: 1 },
+      { name: "username_uq", unique: true },
+    );
+    const partial = await plan(cookies);
+    expect(partial.status, describeResult(partial)).toBe(200);
+    expect(partial.body.planDigest).not.toBe(initial.body.planDigest);
+    expect(partial.body.blockingReasons).toEqual([]);
+
+    const missingDigests = await execute(cookies, {
+      runId,
+      planDigest: partial.body.planDigest,
+      mfaCode: generateTotp(TEST_SECRET),
+    });
+    expect(missingDigests.status).toBe(400);
+    const wrongOriginal = await execute(cookies, {
+      runId,
+      planDigest: partial.body.planDigest,
+      originalPlanDigest: "0".repeat(64),
+      mfaCode: generateTotp(TEST_SECRET),
+    });
+    expect(wrongOriginal.status).toBe(409);
+
+    // A second non-blocking schema/data change makes the previous current
+    // digest stale. It must not silently authorize the interrupted run.
+    await database.createCollection("documents");
+    await database.collection<Document & { _id: string }>("documents").insertOne({ _id: "interrupted-document", slug: "interrupted" });
+    const changed = await plan(cookies);
+    expect(changed.status, describeResult(changed)).toBe(200);
+    const stalePlanAttempt = await execute(cookies, {
+      runId,
+      planDigest: partial.body.planDigest,
+      originalPlanDigest: initial.body.planDigest,
+      mfaCode: generateTotp(TEST_SECRET),
+    });
+    expect(stalePlanAttempt.status).toBe(409);
+    expect(await database.collection("staffAccounts").countDocuments({ rank: "owner" })).toBe(0);
+
+    // Simulate a worker that died after claiming its lease. An expired lease
+    // may be claimed, but a replayed MFA step may not.
+    const runs = database.collection<Document & { _id: string }>("bootstrapRuns");
+    await runs.updateOne(
+      { _id: runId },
+      { $set: { status: "running", leaseHash: "expired-test-lease", leaseExpiresAt: new Date(Date.now() - 1_000) } },
+    );
+    const replayCode = generateTotp(TEST_SECRET);
+    const replayStep = verifyTotp(TEST_SECRET, replayCode).step;
+    expect(replayStep).not.toBeNull();
+    await runs.updateOne({ _id: runId }, { $set: { mfaStep: replayStep } });
+    const replay = await execute(cookies, {
+      runId,
+      planDigest: changed.body.planDigest,
+      originalPlanDigest: initial.body.planDigest,
+      mfaCode: replayCode,
+    });
+    expect(replay.status).toBe(409);
+    await runs.updateOne({ _id: runId }, { $set: { mfaStep: null } });
+
+    const latest = await plan(cookies);
+    expect(latest.status, describeResult(latest)).toBe(200);
     const resumed = await execute(cookies, {
       runId,
-      planDigest: refreshed.body.planDigest,
+      planDigest: latest.body.planDigest,
+      originalPlanDigest: initial.body.planDigest,
       mfaCode: generateTotp(TEST_SECRET),
     });
     expect(resumed.status, describeResult(resumed)).toBe(200);
     expect(resumed.body.status).toBe("completed");
     expect(resumed.text).not.toContain(password);
+    expect(await database.collection<Document & { _id: string }>("documents").findOne({ _id: "interrupted-document" })).toMatchObject({ slug: "interrupted" });
 
     const owner = await database.collection("staffAccounts").findOne({ username: identity.username });
     expect(owner).toBeTruthy();

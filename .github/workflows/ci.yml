@@ -56,6 +56,25 @@ jobs:
         shell: bash
         run: npm test >/dev/null 2>&1
 
+      - name: Start disposable standalone MongoDB
+        run: |
+          docker run -d --name mongo-standalone -p 127.0.0.1:27018:27017 mongo:7 --bind_ip_all
+          for i in $(seq 1 40); do
+            if docker exec mongo-standalone mongosh --quiet --eval 'db.runCommand({ping:1}).ok' >/dev/null 2>&1; then
+              echo "Standalone MongoDB is ready"
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs mongo-standalone | tail -50
+          exit 1
+
+      - name: Verify standalone transaction refusal
+        env:
+          TEST_MONGODB_URI: mongodb://127.0.0.1:27018/?directConnection=true
+          TEST_MONGODB_DB: pridehaven-standalone-test
+          REQUIRE_STANDALONE_TEST: "true"
+        run: npx vitest run src/bootstrap-standalone.integration.test.ts
 
       - name: Build
         run: npm run build

@@ -2,10 +2,26 @@
 
 import { useState, type FormEvent } from "react";
 
+type IndexSummary = {
+  name: string;
+  key: Record<string, unknown>;
+  [option: string]: unknown;
+};
+
+type IndexIssue = {
+  collection: string;
+  name: string;
+  kind: "existing" | "missing" | "conflicting" | "unexpected" | "preserved";
+  reason: string;
+  expected?: IndexSummary;
+  actual?: IndexSummary;
+};
+
 type RunSummary = {
   id: string;
   status: "prepared" | "running" | "completed" | "failed";
   username: string;
+  planDigest: string;
   createdAt: string;
   updatedAt: string;
   completedAt: string | null;
@@ -15,14 +31,30 @@ type RunSummary = {
 type Plan = {
   planDigest: string;
   canInitialize: boolean;
+  expectedCollections: string[];
+  actualCollections: string[];
+  preservedCollections: string[];
+  internalCollections: string[];
+  internalDocumentCounts: Record<string, number>;
   missingCollections: string[];
   unexpectedCollections: { name: string; documentCount: number }[];
+  documentCounts: Record<string, number>;
+  transactionSupport: { supported: boolean; status: string };
   indexes: {
-    missing: { collection: string; name: string }[];
-    conflicting: { collection: string; name: string }[];
-    unexpected: { collection: string; name: string }[];
+    existing: IndexIssue[];
+    missing: IndexIssue[];
+    conflicting: IndexIssue[];
+    unexpected: IndexIssue[];
+    preserved: IndexIssue[];
   };
-  owners: { activeCount: number; archivedCount: number };
+  owners: {
+    activeCount: number;
+    activeStatusCount: number;
+    inactiveCount: number;
+    archivedCount: number;
+    totalCount: number;
+    accounts: { id: string; username: string; status: string; archived: boolean }[];
+  };
   actions: string[];
   blockingReasons: string[];
   run: RunSummary | null;
@@ -45,6 +77,18 @@ async function responseJson(res: Response): Promise<Record<string, unknown>> {
 
 function errorMessage(data: Record<string, unknown>, fallback: string): string {
   return typeof data.error === "string" ? data.error : fallback;
+}
+
+function indexLabel(issue: IndexIssue): string {
+  return `${issue.collection} / ${issue.name}`;
+}
+
+function indexComparison(issue: IndexIssue): string {
+  return JSON.stringify({ expected: issue.expected ?? null, actual: issue.actual ?? null });
+}
+
+function Empty({ children }: { children: string }) {
+  return <p className="muted">{children}</p>;
 }
 
 export default function BootstrapConsole({ planning, execution }: Props) {
@@ -121,8 +165,16 @@ export default function BootstrapConsole({ planning, execution }: Props) {
     setBusy(true);
     setError("");
     setNotice("");
+    let completed = false;
     const body = resume
-      ? { runId: plan.run?.id, mfaCode: executeMfaCode }
+      ? {
+          runId: plan.run?.id,
+          // The original digest binds the durable run; the current digest
+          // binds this attempt to the freshly reviewed database state.
+          originalPlanDigest: plan.run?.planDigest,
+          planDigest: plan.planDigest,
+          mfaCode: executeMfaCode,
+        }
       : {
           username,
           displayName,
@@ -142,18 +194,29 @@ export default function BootstrapConsole({ planning, execution }: Props) {
       const data = await responseJson(res);
       if (!res.ok) throw new Error(errorMessage(data, "Owner initialization did not complete."));
       const result = data as unknown as { owner: { id: string; staffCode: string; username: string } };
+      if (!result.owner || typeof result.owner.id !== "string") {
+        throw new Error("The server returned an ambiguous initialization result; review the plan.");
+      }
       setOwner(result.owner);
       setNotice("Owner initialization completed. The first login must change the temporary password.");
-      await loadPlan();
+      completed = true;
     } catch (err) {
       setError(err instanceof Error ? err.message : "Owner initialization did not complete.");
-      // Do not leave credentials in component state after a failed attempt.
-      setPassword("");
-      setConfirmation("");
     } finally {
+      // Never leave passwords in component state. Always re-read the durable
+      // plan: a lost response may have committed a run or an Owner.
       setPassword("");
       setConfirmation("");
       setExecuteMfaCode("");
+      try {
+        await loadPlan();
+      } catch {
+        if (completed) {
+          setNotice("Owner initialization completed, but the plan refresh failed. Verify the existing Owner before any retry.");
+        } else {
+          setNotice("The result is ambiguous. Refresh the plan and review the durable run before retrying.");
+        }
+      }
       setBusy(false);
     }
   }
@@ -199,17 +262,119 @@ export default function BootstrapConsole({ planning, execution }: Props) {
             </button>
           </div>
           {!plan ? <p>Loading plan…</p> : (
-            <div className="plan-summary">
-              <p><strong>Status:</strong> {plan.canInitialize ? "Ready for review" : "Review required"}</p>
-              <p><strong>Missing collections:</strong> {plan.missingCollections.length}</p>
-              <p><strong>Missing indexes:</strong> {plan.indexes.missing.length}</p>
-              <p><strong>Conflicting indexes:</strong> {plan.indexes.conflicting.length}</p>
-              <p><strong>Unexpected collections:</strong> {plan.unexpectedCollections.length}</p>
-              <p><strong>Existing Owners:</strong> {plan.owners.activeCount + plan.owners.archivedCount}</p>
-              {plan.blockingReasons.length > 0 && <p><strong>Blocking reasons:</strong> {plan.blockingReasons.join(", ")}</p>}
-              {plan.actions.length > 0 && <p><strong>Proposed actions:</strong> {plan.actions.join(", ")}</p>}
-              {plan.run && <p><strong>Durable run:</strong> {plan.run.status} ({plan.run.username})</p>}
-            </div>
+            <>
+              <div className="plan-summary">
+                <p><strong>Status:</strong> {plan.canInitialize ? "Safe to proceed after review" : "Initialization blocked"}</p>
+                <p><strong>Transactions:</strong> {plan.transactionSupport.supported ? "supported" : `unavailable (${plan.transactionSupport.status})`}</p>
+                <p><strong>Missing collections:</strong> {plan.missingCollections.length}</p>
+                <p><strong>Missing indexes:</strong> {plan.indexes.missing.length}</p>
+                <p><strong>Conflicting indexes:</strong> {plan.indexes.conflicting.length}</p>
+                <p><strong>Unexpected collections:</strong> {plan.unexpectedCollections.length}</p>
+                <p><strong>Existing Owners:</strong> {plan.owners.totalCount}</p>
+                <p><strong>Active Owners:</strong> {plan.owners.activeStatusCount}</p>
+                <p><strong>Inactive/non-active Owners:</strong> {plan.owners.inactiveCount}</p>
+                <p><strong>Archived Owners:</strong> {plan.owners.archivedCount}</p>
+                {plan.blockingReasons.length > 0 && <p><strong>Blocking reasons:</strong> {plan.blockingReasons.join(", ")}</p>}
+                {plan.actions.length > 0 && <p><strong>Proposed actions:</strong> {plan.actions.join(", ")}</p>}
+                {plan.run && <p><strong>Durable run:</strong> {plan.run.status} ({plan.run.username})</p>}
+                {plan.run && <p><strong>Original plan digest:</strong> <code>{plan.run.planDigest}</code></p>}
+                <p><strong>Current plan digest:</strong> <code>{plan.planDigest}</code></p>
+              </div>
+
+              <div className="plan-details">
+                <section>
+                  <h3>Existing collections</h3>
+                  {plan.actualCollections.length === 0 ? <Empty>No application collections exist.</Empty> : (
+                    <ul>{plan.actualCollections.map((name) => (
+                      <li key={name}>
+                        <code>{name}</code>
+                        {plan.preservedCollections.includes(name) ? " — preserved; not application schema" : ""}
+                      </li>
+                    ))}</ul>
+                  )}
+                </section>
+                <section>
+                  <h3>Preserved collections</h3>
+                  {plan.preservedCollections.length === 0 ? <Empty>None.</Empty> : (
+                    <ul>{plan.preservedCollections.map((name) => (
+                      <li key={name}>
+                        <code>{name}</code> — {plan.documentCounts[name] ?? 0} documents; preserved and not modified.
+                      </li>
+                    ))}</ul>
+                  )}
+                  {plan.indexes.preserved.length > 0 && (
+                    <ul>{plan.indexes.preserved.map((issue) => <li key={`${issue.collection}/${issue.name}`}>Preserved index: <code>{indexLabel(issue)}</code></li>)}</ul>
+                  )}
+                </section>
+                <section>
+                  <h3>Missing collections</h3>
+                  {plan.missingCollections.length === 0 ? <Empty>None.</Empty> : (
+                    <ul>{plan.missingCollections.map((name) => <li key={name}><code>{name}</code></li>)}</ul>
+                  )}
+                </section>
+                <section>
+                  <h3>Existing application indexes</h3>
+                  {plan.indexes.existing.length === 0 ? <Empty>No matching catalog indexes.</Empty> : (
+                    <ul>{plan.indexes.existing.map((issue) => <li key={`${issue.collection}/${issue.name}`}><code>{indexLabel(issue)}</code></li>)}</ul>
+                  )}
+                </section>
+                <section>
+                  <h3>Missing indexes</h3>
+                  {plan.indexes.missing.length === 0 ? <Empty>None.</Empty> : (
+                    <ul>{plan.indexes.missing.map((issue) => <li key={`${issue.collection}/${issue.name}`}><code>{indexLabel(issue)}</code></li>)}</ul>
+                  )}
+                </section>
+                <section>
+                  <h3>Conflicting indexes</h3>
+                  {plan.indexes.conflicting.length === 0 ? <Empty>None.</Empty> : (
+                    <ul>{plan.indexes.conflicting.map((issue) => (
+                      <li key={`${issue.collection}/${issue.name}`}>
+                        <code>{indexLabel(issue)}</code> — {issue.reason}
+                        <pre>{indexComparison(issue)}</pre>
+                      </li>
+                    ))}</ul>
+                  )}
+                </section>
+                <section>
+                  <h3>Unexpected collections</h3>
+                  {plan.unexpectedCollections.length === 0 ? <Empty>None. The preserved test collection is listed separately.</Empty> : (
+                    <ul>{plan.unexpectedCollections.map((collection) => (
+                      <li key={collection.name}><code>{collection.name}</code> — {collection.documentCount} documents</li>
+                    ))}</ul>
+                  )}
+                </section>
+                <section>
+                  <h3>Unexpected application indexes</h3>
+                  {plan.indexes.unexpected.length === 0 ? <Empty>None.</Empty> : (
+                    <ul>{plan.indexes.unexpected.map((issue) => (
+                      <li key={`${issue.collection}/${issue.name}`}><code>{indexLabel(issue)}</code> — {issue.reason}<pre>{indexComparison(issue)}</pre></li>
+                    ))}</ul>
+                  )}
+                </section>
+                <section>
+                  <h3>Document counts</h3>
+                  <table>
+                    <thead><tr><th>Collection</th><th>Documents</th></tr></thead>
+                    <tbody>{Object.entries(plan.documentCounts).map(([name, count]) => (
+                      <tr key={name}><td><code>{name}</code>{plan.preservedCollections.includes(name) ? " (preserved)" : ""}</td><td>{count}</td></tr>
+                    ))}</tbody>
+                  </table>
+                  {plan.internalCollections.length > 0 && (
+                    <><h4>Bootstrap internal collections (counts only)</h4><ul>{plan.internalCollections.map((name) => (
+                      <li key={name}><code>{name}</code> — {plan.internalDocumentCounts[name] ?? 0} documents</li>
+                    ))}</ul></>
+                  )}
+                </section>
+                <section>
+                  <h3>Owner account details</h3>
+                  {plan.owners.accounts.length === 0 ? <Empty>No Owner records, including archived or inactive records.</Empty> : (
+                    <ul>{plan.owners.accounts.map((account) => (
+                      <li key={account.id}><code>{account.username || account.id}</code> — status: {account.status || "unknown"}; {account.archived ? "archived" : "non-archived"}</li>
+                    ))}</ul>
+                  )}
+                </section>
+              </div>
+            </>
           )}
 
           {execution && plan && plan.run?.status === "completed" && (
@@ -217,8 +382,8 @@ export default function BootstrapConsole({ planning, execution }: Props) {
           )}
           {execution && plan && plan.run && plan.run.status !== "completed" && (
             <form onSubmit={(event) => void execute(true, event)} className="bootstrap-form" autoComplete="off">
-              <h2>3. Resume durable run</h2>
-              <p>The server retained the recovery state. Enter a fresh MFA code; the password is not requested again.</p>
+              <h3>3. Resume durable run</h3>
+              <p>The server retained the recovery state. Enter a fresh MFA code; the password is not requested again. Refresh the plan first so both digests are current.</p>
               <label>
                 Fresh six-digit authenticator code
                 <input
@@ -230,13 +395,13 @@ export default function BootstrapConsole({ planning, execution }: Props) {
                   required
                 />
               </label>
-              <button type="submit" disabled={busy}>Resume run</button>
+              <button type="submit" disabled={busy || plan.blockingReasons.length > 0}>Resume run</button>
             </form>
           )}
           {execution && plan && !plan.run && (
             <form onSubmit={(event) => void execute(false, event)} className="bootstrap-form" autoComplete="off">
-              <h2>3. Create the initial Owner</h2>
-              <p>Review the plan first. Creation is refused if an Owner, unexpected data, or a conflicting index exists.</p>
+              <h3>3. Create the initial Owner</h3>
+              <p>Review the plan first. Creation is refused if an Owner, unexpected data, a conflicting index, or unavailable transaction support exists.</p>
               <label>Username<input value={username} onChange={(event) => setUsername(event.target.value)} required maxLength={64} autoComplete="off" /></label>
               <label>Display name<input value={displayName} onChange={(event) => setDisplayName(event.target.value)} required maxLength={120} autoComplete="off" /></label>
               <label>Email<input type="email" value={email} onChange={(event) => setEmail(event.target.value)} required maxLength={254} autoComplete="off" /></label>

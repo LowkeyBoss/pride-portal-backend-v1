@@ -1,18 +1,27 @@
 /**
  * Read-only initialization planner and catalog reconciliation.
  *
- * This module deliberately uses only list/count/find operations. It must never
- * call getDb(), ensureIndexes(), createCollection(), or any write helper: the
- * normal data-access entrypoint initializes indexes as a side effect, which
- * would make a planning request unsafe.
+ * This module deliberately uses only read operations. It must never call
+ * getDb(), ensureIndexes(), createCollection(), or any write helper: the normal
+ * data-access entrypoint initializes indexes as a side effect, which would make
+ * a planning request unsafe.
  */
 import { createHash } from "node:crypto";
 import type { Db, Document } from "mongodb";
 import { ApiError } from "@/lib/errors";
 import type { BootstrapTarget } from "@/lib/bootstrap-types";
 import { BOOTSTRAP_INTERNAL_COLLECTIONS } from "@/lib/bootstrap-types";
-import { APPLICATION_COLLECTION_NAMES, type CollectionName } from "./collections";
-import { INDEX_DEFINITIONS, type IndexDef } from "./mongo";
+import { APPLICATION_COLLECTION_NAMES } from "./collections";
+import {
+  getTransactionSupport,
+  INDEX_DEFINITIONS,
+  type IndexDef,
+  type TransactionSupport,
+} from "./mongo";
+
+/** The sole non-application collection that bootstrap must preserve. */
+export const PRESERVED_COLLECTION_NAMES = ["test"] as const;
+const PRESERVED = new Set<string>(PRESERVED_COLLECTION_NAMES);
 
 export type IndexSummary = {
   name: string;
@@ -23,7 +32,7 @@ export type IndexSummary = {
 export type IndexIssue = {
   collection: string;
   name: string;
-  kind: "missing" | "conflicting" | "unexpected";
+  kind: "existing" | "missing" | "conflicting" | "unexpected" | "preserved";
   reason: string;
   expected?: IndexSummary;
   actual?: IndexSummary;
@@ -43,22 +52,35 @@ export type InitializationPlan = {
   catalogDigest: string;
   planDigest: string;
   expectedCollections: string[];
+  /** All non-system, non-internal collections, including preserved `test`. */
   actualCollections: string[];
+  /** Only the explicitly preserved collection(s), never a broad ignore list. */
+  preservedCollections: string[];
   internalCollections: string[];
+  internalDocumentCounts: Record<string, number>;
   missingCollections: string[];
   unexpectedCollections: { name: string; documentCount: number }[];
   documentCounts: Record<string, number>;
+  transactionSupport: TransactionSupport;
   indexes: {
     expectedCount: number;
     actualCount: number;
     matched: number;
+    /** Expected catalog indexes whose definitions exactly match. */
+    existing: IndexIssue[];
     missing: IndexIssue[];
     conflicting: IndexIssue[];
     unexpected: IndexIssue[];
+    /** Metadata only for the preserved collection; never reconciliation input. */
+    preserved: IndexIssue[];
   };
   owners: {
+    /** Legacy field: all non-archived Owner records. */
     activeCount: number;
+    activeStatusCount: number;
+    inactiveCount: number;
     archivedCount: number;
+    totalCount: number;
     accounts: OwnerSummary[];
   };
   actions: string[];
@@ -183,6 +205,7 @@ export function reconcileIndexes(
   expected: readonly IndexDef[],
   actualByCollection: ReadonlyMap<string, readonly Document[]>,
 ): InitializationPlan["indexes"] & { expectedSummaries: Map<string, IndexSummary> } {
+  const existing: IndexIssue[] = [];
   const missing: IndexIssue[] = [];
   const conflicting: IndexIssue[] = [];
   const unexpected: IndexIssue[] = [];
@@ -220,6 +243,14 @@ export function reconcileIndexes(
       });
     } else {
       matched++;
+      existing.push({
+        collection: def.collection,
+        name: wanted.name,
+        kind: "existing",
+        reason: "Index matches the application catalog.",
+        expected: wanted,
+        actual: found,
+      });
     }
   }
 
@@ -241,11 +272,21 @@ export function reconcileIndexes(
     expectedCount: expected.length,
     actualCount,
     matched,
+    existing,
     missing,
     conflicting,
     unexpected,
+    preserved: [],
     expectedSummaries,
   };
+}
+
+/** Return only the original catalog definitions for indexes missing in a plan. */
+export function missingIndexDefinitions(plan: InitializationPlan): IndexDef[] {
+  const missing = new Set(plan.indexes.missing.map((issue) => `${issue.collection}:${issue.name}`));
+  return INDEX_DEFINITIONS.filter((def) =>
+    missing.has(`${def.collection}:${expectedSummary(def).name}`),
+  );
 }
 
 /**
@@ -255,34 +296,62 @@ export function reconcileIndexes(
  */
 export async function planInitialization(db: Db, target: BootstrapTarget): Promise<InitializationPlan> {
   try {
+    const transactionSupport = await getTransactionSupport(db);
     const allNames = await collectionNames(db);
     const internalCollections = allNames.filter((name) => INTERNAL.has(name));
     const actualCollections = allNames.filter((name) =>
       !name.startsWith("system.") && !INTERNAL.has(name),
     );
+    const preservedCollections = actualCollections.filter((name) => PRESERVED.has(name));
     const expected = [...APPLICATION_COLLECTION_NAMES];
     const expectedSet = new Set<string>(expected);
     const actualSet = new Set(actualCollections);
     const missingCollections = expected.filter((name) => !actualSet.has(name));
     const unexpectedCollections: { name: string; documentCount: number }[] = [];
     const documentCounts: Record<string, number> = {};
+    const internalDocumentCounts: Record<string, number> = {};
 
-    for (const name of [...new Set([...expected, ...actualCollections])].sort()) {
+    for (const name of [...new Set([...expected, ...actualCollections, ...internalCollections])].sort()) {
+      if (INTERNAL.has(name)) {
+        internalDocumentCounts[name] = await countFor(db, name);
+        continue;
+      }
       if (!actualSet.has(name)) {
         documentCounts[name] = 0;
         continue;
       }
       const count = await countFor(db, name);
       documentCounts[name] = count;
-      if (!expectedSet.has(name)) unexpectedCollections.push({ name, documentCount: count });
+      // `test` is visible in the inventory but is never an application
+      // collection or a source of unexpected-data blocking reasons.
+      if (!expectedSet.has(name) && !PRESERVED.has(name)) {
+        unexpectedCollections.push({ name, documentCount: count });
+      }
     }
 
     const actualByCollection = new Map<string, Document[]>();
+    const preservedIndexes: IndexIssue[] = [];
     for (const name of actualCollections) {
-      actualByCollection.set(name, await indexesFor(db, name));
+      const rows = await indexesFor(db, name);
+      if (PRESERVED.has(name)) {
+        // Read metadata for operator review only. Do not reconcile, create, or
+        // drop indexes on the preserved collection.
+        for (const index of rows) {
+          preservedIndexes.push({
+            collection: name,
+            name: String(index.name),
+            kind: "preserved",
+            reason: "Preserved collection; its indexes were not reconciled or changed.",
+            actual: summary(index),
+          });
+        }
+      } else {
+        actualByCollection.set(name, rows);
+      }
     }
     const reconciliation = reconcileIndexes(INDEX_DEFINITIONS, actualByCollection);
     const { expectedSummaries: _expectedSummaries, ...indexes } = reconciliation;
+    indexes.preserved = preservedIndexes;
 
     let ownerRows: Document[] = [];
     if (actualSet.has("staffAccounts")) {
@@ -297,7 +366,11 @@ export async function planInitialization(db: Db, target: BootstrapTarget): Promi
       status: typeof row.status === "string" ? row.status : "",
       archived: row.archivedAt !== null && row.archivedAt !== undefined,
     })).sort((a, b) => a.id.localeCompare(b.id));
+    // Keep activeCount backward-compatible as the non-archived count, while
+    // exposing explicit active/inactive/archived counts for the operator UI.
     const activeCount = owners.filter((owner) => !owner.archived).length;
+    const activeStatusCount = owners.filter((owner) => !owner.archived && owner.status === "active").length;
+    const inactiveCount = owners.filter((owner) => !owner.archived && owner.status !== "active").length;
     const archivedCount = owners.length - activeCount;
 
     const blockingReasons: string[] = [];
@@ -311,6 +384,11 @@ export async function planInitialization(db: Db, target: BootstrapTarget): Promi
     }
     if (indexes.conflicting.length > 0) blockingReasons.push("conflicting_indexes");
     if (indexes.unexpected.length > 0) blockingReasons.push("unexpected_indexes");
+    if (!transactionSupport.supported) {
+      blockingReasons.push(transactionSupport.status === "unavailable"
+        ? "transactions_unavailable"
+        : "transactions_unsupported");
+    }
 
     const actions = [
       ...missingCollections.map((name) => `create_collection:${name}`),
@@ -324,10 +402,22 @@ export async function planInitialization(db: Db, target: BootstrapTarget): Promi
       actualCollections,
       actualIndexes: [...actualByCollection.entries()].map(([collection, rows]) => ({
         collection,
-        indexes: rows.filter((row) => row.name !== "_id_").map(summary),
+        indexes: rows
+          .filter((row) => row.name !== "_id_")
+          .map(summary)
+          .sort((a, b) => a.name.localeCompare(b.name)),
+      })),
+      preserved: preservedCollections.map((name) => ({
+        name,
+        documentCount: documentCounts[name],
+        indexes: preservedIndexes
+          .filter((issue) => issue.collection === name)
+          .map((issue) => issue.actual)
+          .sort((a, b) => String(a?.name ?? "").localeCompare(String(b?.name ?? ""))),
       })),
       documentCounts: digestCounts,
       owners,
+      transactionSupport,
     });
 
     return {
@@ -338,12 +428,22 @@ export async function planInitialization(db: Db, target: BootstrapTarget): Promi
       planDigest,
       expectedCollections: expected,
       actualCollections,
+      preservedCollections,
       internalCollections,
+      internalDocumentCounts,
       missingCollections,
       unexpectedCollections,
       documentCounts,
+      transactionSupport,
       indexes,
-      owners: { activeCount, archivedCount, accounts: owners },
+      owners: {
+        activeCount,
+        activeStatusCount,
+        inactiveCount,
+        archivedCount,
+        totalCount: owners.length,
+        accounts: owners,
+      },
       actions,
       blockingReasons,
       canInitialize: blockingReasons.length === 0,

@@ -9,14 +9,16 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { Db, Document } from "mongodb";
 import {
+  assertTransactionSupport,
   ensureCatalogIndexes,
   getMongoClient,
   isDupKeyError,
   isTransactionsUnsupported,
 } from "@/db/mongo";
-import { APPLICATION_COLLECTION_NAMES, type StaffAccountDoc } from "@/db/collections";
+import type { StaffAccountDoc } from "@/db/collections";
 import {
   getCatalogDigest,
+  missingIndexDefinitions,
   planInitialization,
   type InitializationPlan,
 } from "@/db/initialization";
@@ -35,6 +37,7 @@ import {
   verifyTotp,
 } from "@/lib/bootstrap-mfa";
 import {
+  readOptionalOriginalPlanDigest,
   readOptionalPasswordPair,
   readOptionalPlanDigest,
   readOptionalRunId,
@@ -139,13 +142,19 @@ function dateString(value: unknown): string {
 
 /** Explicit allow-list: passwordHash, identityDigest, leases and MFA state never leave. */
 function runSummary(run: RunDocument): BootstrapRunSummary {
-  if (!RUN_STATUSES.has(run.status) || typeof run.username !== "string") {
+  if (
+    !RUN_STATUSES.has(run.status) ||
+    typeof run.username !== "string" ||
+    typeof run.planDigest !== "string" ||
+    !/^[a-f0-9]{64}$/.test(run.planDigest)
+  ) {
     throw new ApiError("service_unavailable", "Bootstrap run state is invalid.");
   }
   return {
     id: run._id,
     status: run.status,
     username: run.username,
+    planDigest: run.planDigest,
     createdAt: dateString(run.createdAt),
     updatedAt: dateString(run.updatedAt),
     completedAt: run.completedAt ? dateString(run.completedAt) : null,
@@ -282,6 +291,9 @@ export async function createBootstrapAccess(req: Request): Promise<{ token: stri
   const body = await readJson(req);
   const code = validateMfaCode(body);
   const db = await getBootstrapDb(target);
+  // Access throttling and its internal indexes are writes too. Check the
+  // deployment before creating them so a standalone target is never modified.
+  await assertTransactionSupport(db);
   await ensureBootstrapInternalIndexes(db);
   await enforceBootstrapRateLimit(db, req, "access");
   await verifyRequestTotp(code);
@@ -303,14 +315,9 @@ export async function getBootstrapPlan(
   return { ...plan, run: run ? runSummary(run) : null };
 }
 
-async function ensureApplicationCatalog(db: Db): Promise<void> {
-  const rows = await db.listCollections({}, { nameOnly: true }).toArray();
-  const existing = new Set(rows.map((row) => row.name).filter((name): name is string => typeof name === "string"));
-  // Collections without indexes are lazy in the normal DAL. Bootstrap creates
-  // the complete expected catalog explicitly, but never touches an unlisted
-  // collection (including the existing test collection).
-  for (const name of APPLICATION_COLLECTION_NAMES) {
-    if (existing.has(name)) continue;
+/** Create only collections identified as missing by the reviewed plan. */
+async function createMissingCollections(db: Db, plan: InitializationPlan): Promise<void> {
+  for (const name of plan.missingCollections) {
     try {
       await db.createCollection(name);
     } catch (err) {
@@ -320,7 +327,12 @@ async function ensureApplicationCatalog(db: Db): Promise<void> {
       if (code !== 48) throw err; // NamespaceExists: another initializer won the race.
     }
   }
-  await ensureCatalogIndexes(db);
+}
+
+/** Reuse the normal index initializer with only the missing definitions. */
+async function createMissingIndexes(db: Db, plan: InitializationPlan): Promise<void> {
+  const missing = missingIndexDefinitions(plan);
+  if (missing.length > 0) await ensureCatalogIndexes(db, missing);
 }
 
 async function releaseRun(db: Db, runId: string, leaseHash: string): Promise<void> {
@@ -486,6 +498,10 @@ async function executeDatabase({
   const code = validateMfaCode(body);
   const suppliedRunId = readOptionalRunId(body);
   const suppliedPlanDigest = readOptionalPlanDigest(body);
+  const suppliedOriginalPlanDigest = readOptionalOriginalPlanDigest(body);
+  // This is a read-only hello check and must precede every schema write,
+  // including the application catalog and its indexes.
+  await assertTransactionSupport(db);
   await ensureBootstrapInternalIndexes(db);
   await enforceBootstrapRateLimit(db, req, "execute");
   const mfa = await verifyRequestTotp(code);
@@ -530,7 +546,19 @@ async function executeDatabase({
     if (plan.blockingReasons.length > 0) {
       throw new ApiError("conflict", "The database changed; review a fresh plan before resuming.");
     }
-    if (suppliedPlanDigest && suppliedPlanDigest !== plan.planDigest) {
+    if (!suppliedPlanDigest || !suppliedOriginalPlanDigest) {
+      throw new ApiError(
+        "bad_request",
+        "Both planDigest and originalPlanDigest are required when resuming a bootstrap run.",
+      );
+    }
+    // The original digest binds the durable run to the identity/review that
+    // created it. The current digest binds this attempt to the freshly reviewed
+    // database state, including any partial schema changes from an interruption.
+    if (suppliedOriginalPlanDigest !== run.planDigest) {
+      throw new ApiError("conflict", "The original bootstrap plan does not match this durable run.");
+    }
+    if (suppliedPlanDigest !== plan.planDigest) {
       throw new ApiError("conflict", "The reviewed plan is stale; refresh it before resuming.");
     }
   } else {
@@ -542,6 +570,18 @@ async function executeDatabase({
   const identity: OwnerIdentityInput = run
     ? { username: run.username, displayName: run.displayName, email: run.email }
     : suppliedIdentity!;
+  if (!run) {
+    // Refuse an ordinary duplicate before creating a durable run bound to the
+    // rejected identity. The transaction below remains the final race guard.
+    const accounts = db.collection<StaffAccountDoc>("staffAccounts");
+    const [duplicate, existingOwner] = await Promise.all([
+      accounts.findOne({ username: identity.username }, { projection: { _id: 1 } }),
+      accounts.findOne({ rank: "owner" }, { projection: { _id: 1 } }),
+    ]);
+    if (duplicate || existingOwner) {
+      throw new ApiError("conflict", "An Owner or username already exists; no changes were made.");
+    }
+  }
   const expectedIdentityDigest = run?.identityDigest ?? identityDigest(identity);
   if (run && run.identityDigest !== expectedIdentityDigest) {
     throw new ApiError("conflict", "The durable run identity is invalid.");
@@ -550,6 +590,7 @@ async function executeDatabase({
   const now = new Date();
 
   if (!run) {
+    const candidateOwnerId = `staff_${randomBytes(12).toString("hex")}`;
     const candidate: RunDocument = {
       _id: runId,
       version: 1,
@@ -561,7 +602,7 @@ async function executeDatabase({
       username: identity.username,
       displayName: identity.displayName,
       email: identity.email,
-      ownerId: `staff_${randomBytes(12).toString("hex")}`,
+      ownerId: candidateOwnerId,
       staffCode: null,
       passwordHash,
       mfaStep: null,
@@ -587,6 +628,23 @@ async function executeDatabase({
       { upsert: true, returnDocument: "after" },
     );
     if (!run) throw new ApiError("service_unavailable", "The durable bootstrap run could not be created.");
+    if (run.ownerId !== candidateOwnerId) {
+      // A concurrent creator won the deterministic run ID. It is an existing
+      // recovery run, not a new preparation, so the same two digest bindings
+      // are mandatory rather than being bypassed by the upsert path.
+      if (!suppliedPlanDigest || !suppliedOriginalPlanDigest) {
+        throw new ApiError(
+          "bad_request",
+          "Both planDigest and originalPlanDigest are required when resuming a bootstrap run.",
+        );
+      }
+      if (suppliedOriginalPlanDigest !== run.planDigest) {
+        throw new ApiError("conflict", "The original bootstrap plan does not match this durable run.");
+      }
+      if (suppliedPlanDigest !== plan.planDigest) {
+        throw new ApiError("conflict", "The reviewed plan is stale; refresh it before resuming.");
+      }
+    }
     if (
       run.targetFingerprint !== target.fingerprint ||
       run.catalogDigest !== catalogDigest ||
@@ -645,7 +703,24 @@ async function executeDatabase({
       throw new ApiError("conflict", "Another bootstrap attempt holds the run lease.");
     }
 
-    await ensureApplicationCatalog(db);
+    // Re-read immediately before the first schema write. A non-blocking change
+    // must not silently reuse the plan that was reviewed earlier.
+    await assertTransactionSupport(db);
+    const schemaPlan = await planInitialization(db, target);
+    if (schemaPlan.planDigest !== plan.planDigest || schemaPlan.blockingReasons.length > 0) {
+      throw new ApiError("conflict", "The database changed before initialization; refresh the plan and retry.");
+    }
+    await createMissingCollections(db, schemaPlan);
+
+    // Collection creation changes the plan digest by design. Re-read it and
+    // stop on any new conflict before creating only the remaining indexes.
+    const indexPlan = await planInitialization(db, target);
+    if (indexPlan.blockingReasons.length > 0) {
+      throw new ApiError("conflict", "The database changed during initialization; no Owner was inserted.");
+    }
+    await assertTransactionSupport(db);
+    await createMissingIndexes(db, indexPlan);
+
     const afterCatalog = await planInitialization(db, target);
     if (afterCatalog.blockingReasons.length > 0) {
       throw new ApiError("conflict", "The database changed during initialization; no Owner was inserted.");

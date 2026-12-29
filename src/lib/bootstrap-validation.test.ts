@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  readOptionalOriginalPlanDigest,
   readOptionalPasswordPair,
   readOptionalPlanDigest,
   validateMfaCode,
@@ -35,6 +36,8 @@ describe("Owner credential validation", () => {
     expect(validateMfaCode({ mfaCode: " 123456 " })).toBe("123456");
     expect(() => validateMfaCode({ mfaCode: 123456 })).toThrow();
     expect(readOptionalPlanDigest({ planDigest: "a".repeat(64) })).toBe("a".repeat(64));
+    expect(readOptionalOriginalPlanDigest({ originalPlanDigest: "B".repeat(64) })).toBe("b".repeat(64));
     expect(() => readOptionalPlanDigest({ planDigest: "not-a-digest" })).toThrow();
+    expect(() => readOptionalOriginalPlanDigest({ originalPlanDigest: "not-a-digest" })).toThrow();
   });
 });
