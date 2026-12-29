@@ -123,7 +123,13 @@ jobs:
           REPORT_JSON: /dev/null
           REPORT_MD: /dev/null
         shell: bash
-        run: node scripts/live-verify.mjs >/dev/null 2>&1
+        run: |
+          set -o pipefail
+          # Only emit assertion identifiers. Never forward free-form verifier output.
+          node scripts/live-verify.mjs 2>/dev/null | awk '
+            $1 == "[FAIL]" && $2 ~ /^[A-Z][0-9]+[a-z]?$/ { print "HTTP E2E failed assertion: " $2; failures++ }
+            END { print "HTTP E2E reported assertion failures: " failures+0 }
+          '
 
 
   browser:
