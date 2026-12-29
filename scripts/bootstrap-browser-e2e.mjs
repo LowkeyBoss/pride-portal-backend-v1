@@ -119,7 +119,7 @@ try {
   await page.getByRole("button", { name: "Unlock private console" }).click();
   const invalidResponse = await invalidResponsePromise;
   const invalidDetails = await responseDetails(invalidResponse);
-  check("B2", "an invalid authenticator code is refused without unlocking the plan",
+  required("B2", "an invalid authenticator code is refused without unlocking the plan",
     invalidDetails.status === 401 && await unlockInput.isVisible());
 
   stage = "valid MFA";
@@ -147,9 +147,11 @@ try {
   required("B3", "a valid authenticator code unlocks private access", accessDetails.status === 200);
   await page.locator(".plan-summary").waitFor();
   check("B4", "the unlocked view contains a read-only reconciliation plan",
-    await page.getByText("Read-only reconciliation plan", { exact: true }).isVisible());
+    await page.getByRole("heading", { name: "2. Read-only reconciliation plan", exact: true }).isVisible());
 
-  const accessCookies = await context.cookies(API);
+  // Look at the cookie jar rather than cookies(API): a Path=/api/bootstrap
+  // cookie is not returned for the root URL, and Secure cookies may be hidden.
+  const accessCookies = await context.cookies();
   const accessCookie = accessCookies.find((cookie) => cookie.name === "ph_bootstrap_access");
   check("B5", "Chrome stores the bootstrap access cookie as HttpOnly and SameSite=Strict",
     Boolean(accessCookie && accessCookie.httpOnly && accessCookie.sameSite === "Strict" &&
@@ -168,7 +170,8 @@ try {
   check("B7", "the temporary credential uses a password input rather than a visible text field",
     await passwordInput.getAttribute("type") === "password");
   const executeMfaInput = page.getByLabel("Fresh six-digit authenticator code", { exact: true });
-  await enterCode(executeMfaInput, totp());
+  const expectedExecuteCode = totp();
+  await enterCode(executeMfaInput, expectedExecuteCode);
   const createButton = page.getByRole("button", { name: "Create Owner", exact: true });
   await page.waitForFunction(() => {
     const button = [...document.querySelectorAll("button")].find((item) => item.textContent === "Create Owner");
@@ -180,8 +183,21 @@ try {
     response.url().endsWith("/api/bootstrap/execute") && response.request().method() === "POST");
   await createButton.click();
   const createResponse = await createResponsePromise;
+  const createDetails = await responseDetails(createResponse);
+  if (createDetails.status !== 200) {
+    let requestKind = "missing";
+    try {
+      const raw = createResponse.request().postData();
+      const parsed = raw ? JSON.parse(raw) : null;
+      if (parsed?.mfaCode === expectedExecuteCode) requestKind = "expected";
+      else requestKind = "other";
+    } catch {
+      requestKind = "unparseable";
+    }
+    console.error(`::error::Bootstrap execute HTTP ${createDetails.status} code ${createDetails.code} requestKind=${requestKind}`);
+  }
   required("B8", "the browser creates one synthetic Owner from the reviewed plan",
-    createResponse.status() === 200);
+    createDetails.status === 200);
   await page.getByText(/Owner initialization completed/).waitFor();
   const browserState = await page.evaluate(() => ({
     url: location.href,
