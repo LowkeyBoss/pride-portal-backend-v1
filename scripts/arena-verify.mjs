@@ -21,9 +21,11 @@
  * "Arena Test"; re-enables anything it disables; never deletes data it did not
  * create. Credentials are never written into a report or printed.
  */
+import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 
-const BASE = (process.env.API_URL || "http://127.0.0.1:3000").replace(/\/+$/, "");
+import { localTestOrigin } from "./local-test-origin.mjs";
+const BASE = localTestOrigin(process.env.API_URL || "http://127.0.0.1:3000");
 const ORIGIN = (process.env.ORIGIN || "https://staff-portal-dev-v1.vercel.app").replace(/\/+$/, "");
 const HOSTILE = (process.env.HOSTILE_ORIGIN || "https://evil.example.invalid").replace(/\/+$/, "");
 const OWNER_USERNAME = (process.env.OWNER_USERNAME || process.env.SEED_OWNER_USERNAME || "owner").trim();
@@ -48,19 +50,12 @@ const ACCOUNTS = {
 
 const results = [];
 let section = "setup";
-function check(id, title, ok, detail = "", severity = "critical") {
-  results.push({ id, section, title, status: ok ? "PASS" : "FAIL", detail: String(detail).slice(0, 400), severity });
-  console.log(`  [${ok ? "PASS" : "FAIL"}] ${id} ${title}${detail ? ` — ${String(detail).slice(0, 200)}` : ""}`);
-  return ok;
+function safeResult(id,title,status,severity){
+  results.push({id,section,title,status,severity,detail:""});console.log(`[${status}] ${id} ${title}`);
 }
-function info(id, title, value, severity = "info") {
-  results.push({ id, section, title, status: "INFO", detail: String(value).slice(0, 400), severity });
-  console.log(`  [info] ${id} ${title}: ${String(value).slice(0, 200)}`);
-}
-function blocked(id, title, why) {
-  results.push({ id, section, title, status: "BLOCKED", detail: String(why).slice(0, 400), severity: "info" });
-  console.log(`  [BLOCKED] ${id} ${title} — ${String(why).slice(0, 200)}`);
-}
+function check(id,title,ok,_detail,severity="critical"){safeResult(id,title,ok?"PASS":"FAIL",severity);return ok;}
+function info(id,title,_value,severity="info"){safeResult(id,title,"INFO",severity);}
+function blocked(id,title){safeResult(id,title,"BLOCKED","info");}
 function begin(name) {
   section = name;
   console.log(`\n## ${name}`);
@@ -271,37 +266,45 @@ async function phase10Auth() {
   }
   // 8. mustChangePassword gate (on a freshly created account, not the owner)
   const gateUser = `arena.test.gate${Date.now().toString(36).slice(-5)}`;
+  // The issuing client supplies the password; the API never returns it.
+  const credential = () => {
+    let value;
+    do {
+      value = randomBytes(24).toString("base64url");
+    } while (!/[a-z]/i.test(value) || !/[0-9]/.test(value));
+    return value;
+  };
+  const temporary = credential();
+  const replacement = credential();
   const created = await http("POST", "/api/staff", {
     session: sessions.owner,
     body: {
       displayName: "Arena Test Password Gate",
       username: gateUser,
-      discordUsername: `${gateUser}@arena.test`,
-      discordId: `7${String(Date.now()).padEnd(14, "0").slice(0, 17)}`,
-      email: `${gateUser}@example.invalid`,
       role: "junior_mod",
       pronouns: "they/them",
       timezone: "UTC",
       birthday: "07-01",
       birthYear: 2000,
       staffSince: "01-01-2026",
-      tempPassword: `Gate1-${gateUser.slice(-4)}x`,
+      tempPassword: temporary,
     },
   });
-  check("A20", "Owner can create a staff account (POST /staff returns staff/modId/tempPassword)", created.status === 201 && created.json?.staff && created.json?.modId, `HTTP ${created.status} ${created.text.slice(0, 120)}`);
+  check("A20", "Owner can create local staff without a credential echo",
+    created.status === 201 && typeof created.json?.staff === "string" && typeof created.json.modId === "string" &&
+    !("tempPassword" in created.json), `HTTP ${created.status}`);
   if (created.status === 201) {
-    const gateLogin = await loginWithCookies(gateUser, created.json.tempPassword);
-    check("A21", "the new account's first login reports mustChangePassword=true", gateLogin.ok && gateLogin.body.mustChangePassword === true, `HTTP ${gateLogin.status}`);
+    const gateLogin = await loginWithCookies(gateUser, temporary);
+    check("A21", "the new account's first login reports mustChangePassword=true", gateLogin.ok && gateLogin.body.mustChangePassword === true, `HTTP ${gateLogin.ok ? 200 : gateLogin.status}`);
     const gated = await http("POST", "/api/changelogs", { session: gateLogin.session, body: { title: "should be blocked", description: "x" } });
     check("A22", "mutations are refused while a password change is required", gated.status >= 400 && gated.json?.code === "password_change_required", `HTTP ${gated.status} ${gated.json?.code ?? ""}`);
     const readOnly = await http("GET", "/api/staff", { session: gateLogin.session });
     // `requireActor` gates READS as well as mutations while the password change is
-  // outstanding (the repo's own test asserts 403 for GET /staff and the dashboard
-  // summary), so an unrotated account must not be able to browse the directory.
-  check("A23", "reads are refused too while the password gate is set", readOnly.status === 403 && readOnly.json?.code === "password_change_required", `HTTP ${readOnly.status} ${readOnly.json?.code ?? ""}`);
-    const rotated = await http("POST", "/api/auth/password", { session: gateLogin.session, body: { current: created.json.tempPassword, next: "Rotated-Password-99" } });
-    check("A24", "the password change clears the gate", rotated.status === 200, `HTTP ${rotated.status} ${rotated.text.slice(0, 120)}`);
-    const gateSession = (await loginWithCookies(gateUser, "Rotated-Password-99")).session;
+    // outstanding, so an unrotated account must not be able to browse the directory.
+    check("A23", "reads are refused too while the password gate is set", readOnly.status === 403 && readOnly.json?.code === "password_change_required", `HTTP ${readOnly.status} ${readOnly.json?.code ?? ""}`);
+    const rotated = await http("POST", "/api/auth/password", { session: gateLogin.session, body: { current: temporary, next: replacement } });
+    check("A24", "the password change clears the gate", rotated.status === 200, `HTTP ${rotated.status}`);
+    const gateSession = (await loginWithCookies(gateUser, replacement)).session;
     // A junior mod has no `create:changelog`, so the mutation used to prove the
     // gate lifted is one the account's own rank may perform: its self-service
     // profile edit. (Expecting 201 from a changelog write here tested the
@@ -751,7 +754,7 @@ let fatalError = null;
 try {
   await main();
 } catch (err) {
-  fatalError = String(err?.message ?? err);
+  fatalError = "Verification aborted";
   results.push({ id: "FATAL", section: "run", title: "verification run completed", status: "FAIL", detail: fatalError, severity: "critical" });
 }
 

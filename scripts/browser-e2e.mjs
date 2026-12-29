@@ -30,7 +30,8 @@ import path from "node:path";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { chromium } from "playwright-core";
 
-const API = (process.env.API_URL || "http://127.0.0.1:3000").replace(/\/+$/, "");
+import { localTestOrigin } from "./local-test-origin.mjs";
+const API = localTestOrigin(process.env.API_URL || "http://127.0.0.1:3000");
 const USERNAME = process.env.BROWSER_USERNAME || "";
 const PASSWORD = process.env.BROWSER_PASSWORD || "";
 const NEW_PASSWORD = process.env.BROWSER_NEW_PASSWORD || "";
@@ -47,10 +48,10 @@ if (!USERNAME || !PASSWORD || !NEW_PASSWORD) {
 /* ------------------------------- reporting ------------------------------ */
 
 const results = [];
-function record(id, title, status, detail = "") {
-  results.push({ id, title, status, detail });
-  const icon = { PASS: "PASS", FAIL: "FAIL", INFO: "info" }[status];
-  console.log(`  [${icon}] ${id} ${title}${detail ? ` — ${detail}` : ""}`);
+function record(id, title, status) {
+  // Keep status evidence, never upstream bodies, cookie jars or browser diagnostics.
+  results.push({ id, title, status, detail: "" });
+  console.log(`[${status}] ${id} ${title}`);
 }
 const check = (id, title, ok, detail = "") => {
   record(id, title, ok ? "PASS" : "FAIL", ok ? "" : detail);

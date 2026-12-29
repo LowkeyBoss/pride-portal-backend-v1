@@ -1,26 +1,14 @@
 #!/usr/bin/env node
-/**
- * REAL-BROWSER check of the deployed frontend against the deployed backend.
- *
- * Unlike scripts/live-verify.mjs (an HTTP client) this drives headless Chrome
- * through Playwright, so CORS, preflights, SameSite/Secure cookie storage and
- * redirects are enforced by an actual browser engine.
- *
- *   FRONTEND_URL=https://staff-portal-dev-v1.vercel.app \
- *   API_URL=https://pride-portal-backend-v1-eta.vercel.app \
- *   BROWSER_USERNAME=... BROWSER_PASSWORD=... BROWSER_NEW_PASSWORD=... \
- *   node scripts/arena-browser-frontend.mjs
- *
- * Every check degrades to BLOCKED (never a fake PASS) when the deployment or a
- * browser is unavailable. Passwords are never written to the report; screenshots
- * are written next to it and contain no credential text (the form is filled with
- * masked input, and the password is cleared before the shot where possible).
+/** Historical black-box browser checks, restricted to literal loopback origins.
+ * New integration runs should use scripts/phase-3c/verify.mjs. No screenshots,
+ * authentication headers, page bodies or raw browser diagnostics are reported.
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
-const FRONTEND = (process.env.FRONTEND_URL || "https://staff-portal-dev-v1.vercel.app").replace(/\/+$/, "");
-const API = (process.env.API_URL || "").replace(/\/+$/, "");
+import { localTestOrigin } from "./local-test-origin.mjs";
+const FRONTEND = localTestOrigin(process.env.FRONTEND_URL || "http://127.0.0.1:4000");
+const API = process.env.API_URL ? localTestOrigin(process.env.API_URL) : FRONTEND;
 const USERNAME = process.env.BROWSER_USERNAME || "";
 const PASSWORD = process.env.BROWSER_PASSWORD || "";
 const NEW_PASSWORD = process.env.BROWSER_NEW_PASSWORD || "";
@@ -28,22 +16,15 @@ const OUT_DIR = process.env.OUT_DIR || "arena-artifacts/browser";
 const KEEP_OPEN = process.env.BROWSER_SLOW === "1";
 
 const results = [];
-function record(id, title, status, detail = "") {
-  results.push({ id, title, status, detail: String(detail).slice(0, 500) });
-  console.log(`  [${status}] ${id} ${title}${detail ? ` — ${String(detail).slice(0, 220)}` : ""}`);
+function record(id, title, status) {
+  // Keep status evidence, never upstream bodies, cookie jars or browser diagnostics.
+  results.push({ id, title, status, detail: "" });
+  console.log(`[${status}] ${id} ${title}`);
 }
 const check = (id, title, ok, detail = "") => (record(id, title, ok ? "PASS" : "FAIL", detail), ok);
 const blocked = (id, title, why) => record(id, title, "BLOCKED", why);
 
 mkdirSync(OUT_DIR, { recursive: true });
-const shot = async (page, name) => {
-  try {
-    await page.screenshot({ path: path.join(OUT_DIR, `${name}.png`), fullPage: true });
-    return `${name}.png`;
-  } catch {
-    return null;
-  }
-};
 
 let chromium;
 try {
@@ -59,6 +40,7 @@ if (chromium) {
   });
   if (browser) {
     const context = await browser.newContext({ viewport: { width: 1280, height: 1400 } });
+    await context.route('**/*', route => [FRONTEND, API].includes(new URL(route.request().url()).origin) ? route.continue() : route.abort());
     const page = await context.newPage();
     const consoleErrors = [];
     const failedRequests = [];
@@ -81,7 +63,7 @@ if (chromium) {
       check("B2", "the deployed frontend responds", status >= 200 && status < 400, `HTTP ${status} from ${FRONTEND}`);
       await page.waitForTimeout(KEEP_OPEN ? 8000 : 2500);
       const bodyText = await page.evaluate(() => document.body?.innerText ?? "").catch(() => "");
-      await shot(page, "01-landing");
+
       const apiConfigured = !/api_not_configured|not configured|backend is not configured/i.test(bodyText);
       check("B3", "the frontend build has NEXT_PUBLIC_API_URL configured", apiConfigured, bodyText.slice(0, 200).replace(/\s+/g, " "));
 
@@ -96,11 +78,11 @@ if (chromium) {
       } else {
         await user.fill(USERNAME);
         await pass.fill(PASSWORD);
-        await shot(page, "02-filled");
+
         const responses = [];
         page.on("response", (r) => {
           const u = new URL(r.url());
-          if (u.pathname.startsWith("/api/")) responses.push({ url: `${u.host}${u.pathname}`, status: r.status(), headers: r.headers() });
+          if (u.pathname.startsWith("/api/")) responses.push({ url: `${u.host}${u.pathname}`, status: r.status() });
         });
         await Promise.all([
           page.waitForNavigation({ waitUntil: "domcontentloaded", timeout: 20_000 }).catch(() => null),
@@ -108,7 +90,7 @@ if (chromium) {
         ]);
         await page.waitForTimeout(KEEP_OPEN ? 8000 : 4000);
         const after = await page.evaluate(() => ({ url: location.href, text: document.body?.innerText ?? "" })).catch(() => ({ url: "", text: "" }));
-        await shot(page, "03-after-login");
+
         const loginCall = responses.find((r) => r.url.includes("/api/auth/login"));
         check("B6", "the browser issued POST /auth/login to the configured backend", Boolean(loginCall), loginCall ? `${loginCall.url} -> ${loginCall.status}` : `calls=${responses.map((r) => r.url).join(",") || "none"}`);
         check("B7", "login was accepted (HTTP 2xx)", (loginCall?.status ?? 0) >= 200 && loginCall.status < 300, `HTTP ${loginCall?.status ?? "(no call)"}`);
@@ -125,7 +107,7 @@ if (chromium) {
             await page.keyboard.press("Enter").catch(() => {});
             await page.waitForTimeout(3000);
             const gate = await page.evaluate(() => ({ url: location.href, text: document.body?.innerText ?? "" })).catch(() => ({ url: "", text: "" }));
-            await shot(page, "04-after-password-change");
+
             check("B9", "the forced password-change gate accepts a new password", /dashboard/i.test(gate.url + gate.text), gate.url || gate.text.slice(0, 120));
           } else {
             record("B9", "forced password-change gate", "INFO", "no gate was shown (the account had already rotated its password)");
@@ -144,7 +126,7 @@ if (chromium) {
         await page.goto(`${FRONTEND}/`, { waitUntil: "domcontentloaded", timeout: 30_000 }).catch(() => null);
         await page.waitForTimeout(1500);
         const postLogout = await page.evaluate(() => ({ url: location.href, text: document.body?.innerText ?? "" })).catch(() => ({ url: "", text: "" }));
-        await shot(page, "05-reload");
+
         record("B14", "session survives a reload (cookie persistence)", "INFO", /dashboard/i.test(postLogout.url) ? "still authenticated after reload" : "returned to the login screen after reload");
       }
     }

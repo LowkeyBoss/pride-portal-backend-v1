@@ -2,7 +2,7 @@
 /**
  * Black-box verification of a RUNNING Pride Portal backend over real HTTP.
  *
- *   node scripts/live-verify.mjs                      # production, unauthenticated checks
+ *   node scripts/live-verify.mjs                      # loopback, unauthenticated checks
  *   BASE_URL=http://127.0.0.1:3000 node scripts/live-verify.mjs
  *   LIVE_USERNAME=... LIVE_PASSWORD=... node scripts/live-verify.mjs   # + authenticated sequence
  *
@@ -36,8 +36,9 @@
  */
 import { writeFileSync } from "node:fs";
 
-const BASE = (process.env.BASE_URL || "https://pride-portal-backend-v1-eta.vercel.app").replace(/\/+$/, "");
-const ORIGIN = (process.env.FRONTEND_ORIGIN || "https://staff-portal-dev-v1.vercel.app").replace(/\/+$/, "");
+import { localTestOrigin } from "./local-test-origin.mjs";
+const BASE = localTestOrigin(process.env.BASE_URL || "http://127.0.0.1:3000");
+const ORIGIN = (process.env.FRONTEND_ORIGIN || "https://portal.example.invalid").replace(/\/+$/, "");
 const USERNAME = process.env.LIVE_USERNAME || "";
 const PASSWORD = process.env.LIVE_PASSWORD || "";
 const MUTATE = process.env.LIVE_MUTATE === "1";
@@ -53,10 +54,10 @@ const EVIL = "https://evil.example";
 
 const results = [];
 let section = "";
-function record(id, title, status, detail = "", severity = "critical") {
-  results.push({ id, section, title, status, detail, severity });
-  const icon = { PASS: "PASS", FAIL: "FAIL", SKIP: "skip", INFO: "info" }[status];
-  console.log(`  [${icon}] ${id} ${title}${detail ? ` — ${detail}` : ""}`);
+function record(id, title, status, _detail, severity = "critical") {
+  // Keep status evidence, never upstream bodies, cookie jars or browser diagnostics.
+  results.push({ id, title, status, detail: "", section, severity });
+  console.log(`[${status}] ${id} ${title}`);
 }
 function check(id, title, ok, detail = "", severity = "critical") {
   record(id, title, ok ? "PASS" : "FAIL", ok ? "" : detail, severity);
