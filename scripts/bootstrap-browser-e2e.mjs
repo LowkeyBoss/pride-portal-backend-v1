@@ -112,11 +112,15 @@ try {
   stage = "invalid MFA";
   const unlockInput = page.getByLabel("Six-digit authenticator code", { exact: true });
   const validCode = totp();
-  await enterCode(unlockInput, validCode === "000000" ? "000001" : "000000");
+  const invalidCode = validCode === "000000" ? "000001" : "000000";
+  await enterCode(unlockInput, invalidCode);
+  const invalidResponsePromise = page.waitForResponse((response) =>
+    response.url().endsWith("/api/bootstrap/access") && response.request().method() === "POST");
   await page.getByRole("button", { name: "Unlock private console" }).click();
-  await page.getByRole("alert").waitFor();
+  const invalidResponse = await invalidResponsePromise;
+  const invalidDetails = await responseDetails(invalidResponse);
   check("B2", "an invalid authenticator code is refused without unlocking the plan",
-    await unlockInput.isVisible());
+    invalidDetails.status === 401 && await unlockInput.isVisible());
 
   stage = "valid MFA";
   const accessResponsePromise = page.waitForResponse((response) =>
@@ -127,14 +131,18 @@ try {
   const accessResponse = await accessResponsePromise;
   const accessDetails = await responseDetails(accessResponse);
   if (accessDetails.status !== 200) {
-    let requestMatches = false;
+    let requestKind = "missing";
     try {
-      requestMatches = accessResponse.request().postDataJSON()?.mfaCode === expectedAccessCode;
+      const raw = accessResponse.request().postData();
+      const parsed = raw ? JSON.parse(raw) : null;
+      if (parsed?.mfaCode === expectedAccessCode) requestKind = "expected";
+      else if (parsed?.mfaCode === invalidCode) requestKind = "invalid";
+      else requestKind = "other";
     } catch {
-      // A missing/invalid request body is also a safe boolean diagnostic.
+      requestKind = "unparseable";
     }
     const inputMatches = await unlockInput.inputValue() === expectedAccessCode;
-    console.error(`::error::Bootstrap access HTTP ${accessDetails.status} code ${accessDetails.code} requestMatches=${requestMatches} inputMatches=${inputMatches}`);
+    console.error(`::error::Bootstrap access HTTP ${accessDetails.status} code ${accessDetails.code} requestKind=${requestKind} inputMatches=${inputMatches}`);
   }
   required("B3", "a valid authenticator code unlocks private access", accessDetails.status === 200);
   await page.locator(".plan-summary").waitFor();
