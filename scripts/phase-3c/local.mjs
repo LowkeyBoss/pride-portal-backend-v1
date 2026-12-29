@@ -87,11 +87,11 @@ export function preflight(frontend, allowBase = false) {
     );
   const git = (...args) =>
     execFileSync("git", ["-C", B, ...args], { env: safeEnv(), stdio: "pipe" });
-  git("merge-base", "--is-ancestor", baseline.backend, "HEAD");
+  git("merge-base", "--is-ancestor", baseline.reconstructedBackend, "HEAD");
   git(
     "diff",
     "--exit-code",
-    baseline.backend,
+    baseline.reconstructedBackend,
     "--",
     "src",
     "package.json",
@@ -127,8 +127,8 @@ export function preflight(frontend, allowBase = false) {
     sum.update(n + "\0" + hash(fs.readFileSync(path.join(f, n))) + "\n");
   const digest = sum.digest("hex");
   assert(
-    digest === baseline.phase3cFrontendDigest ||
-      (allowBase && digest === baseline.frontendDigest),
+    digest === baseline.launchFrontendDigest ||
+      (allowBase && [baseline.frontendDigest, baseline.phase3cFrontendDigest].includes(digest)),
     "Frontend differs from reconstructed pin",
   );
   if (!allowBase) {

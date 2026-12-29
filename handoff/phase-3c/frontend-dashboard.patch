@@ -1,0 +1,123 @@
+diff --git a/src/app/(portal)/dashboard/page.tsx b/src/app/(portal)/dashboard/page.tsx
+index 49fe869..c6534d5 100644
+--- a/src/app/(portal)/dashboard/page.tsx
++++ b/src/app/(portal)/dashboard/page.tsx
+@@ -4,6 +4,7 @@ import Link from "next/link";
+ import { ArrowRight, Award, BookOpen, Cake, ClipboardList, GraduationCap, Inbox, Shield, Users } from "lucide-react";
+ import { standingMeta, standingScoreLabel } from "@/lib/permissions";
+ import { daysUntilBirthday, formatDate, formatRelative, getGreeting, pluralize } from "@/lib/utils";
++import { LiveStaffPanel } from "@/components/dashboard/live-staff-panel";
+ import { IS_DEMO } from "@/config/app.config";
+ import { dashboardService } from "@/services";
+ import { useAsync } from "@/hooks/use-async";
+@@ -30,7 +31,7 @@ export default function DashboardPage() {
+ function Dashboard() {
+   const user = useCurrentUser();
+   const { get } = useStaffDirectory();
+-  const { data, loading, error, reload } = useAsync(() => dashboardService.getSummary(user.id), [user.id], { key: `dashboard:${user.id}` });
++  const { data, loading, error, reload } = useAsync(() => dashboardService.getSummary(user.id), [user.id], { key: `dashboard:${user.id}`, enabled: IS_DEMO });
+   const standing = standingMeta(user.standing);
+   const score = user.standingScore;
+ 
+@@ -47,13 +48,13 @@ function Dashboard() {
+         {IS_DEMO && <DemoBanner className="sm:max-w-sm" />}
+       </header>
+ 
+-      {loading ? (
++      {!IS_DEMO ? <LiveStaffPanel key={user.id} actorId={user.id} /> : loading ? (
+         <SkeletonStats />
+       ) : error || !data ? (
+         <ErrorState onRetry={reload} />
+       ) : (
+         <div className="stagger grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
+-          <StatCard label="Staff Online" value={data.staffOnline} icon={Users} tone="success" hint={`of ${data.staffTotal} staff members`} delta={{ value: 2, label: " today" }} />
++          <StatCard label="Staff Online" value={data.staffOnline} icon={Users} tone="success" hint={`of ${data.staffTotal} staff members`}  />
+           <StatCard label="Evaluations" value={data.evaluationsPending} icon={ClipboardList} tone="accent" hint={`${data.evaluationsCompletedThisQuarter} completed this quarter`} />
+           <StatCard label="Training Progress" value={`${data.trainingProgress}%`} icon={GraduationCap} tone="info" hint={data.trainingProgress >= 100 ? "All modules complete" : "Keep going; you're close"} />
+           <StatCard label="Upcoming Birthdays" value={data.upcomingBirthdays} icon={Cake} tone="pink" hint={data.nextBirthday ? `${data.nextBirthday.displayName.split(" ")[0]} ${daysUntilBirthday(data.nextBirthday.birthday) === 0 ? "today " : `in ${pluralize(daysUntilBirthday(data.nextBirthday.birthday), "day")}`}` : "Next 30 days"} />
+@@ -90,7 +91,7 @@ function Dashboard() {
+                   );
+                 })}
+               </ul>
+-            ) : null}
++            ) : <p className="text-sm text-muted">Summary unavailable.</p>}
+           </Card>
+ 
+           <section>
+@@ -106,7 +107,7 @@ function Dashboard() {
+                   <AnnouncementCard key={a.id} announcement={a} author={get(a.authorId)} read={a.readBy.includes(user.id)} compact />
+                 ))}
+               </div>
+-            ) : null}
++            ) : <p className="text-sm text-muted">Summary unavailable.</p>}
+           </section>
+         </div>
+ 
+@@ -148,7 +149,7 @@ function Dashboard() {
+                   );
+                 })}
+               </ul>
+-            ) : null}
++            ) : <p className="text-sm text-muted">Summary unavailable.</p>}
+           </Card>
+ 
+           <Card padding="sm" className="p-4">
+diff --git a/src/components/dashboard/live-staff-panel.tsx b/src/components/dashboard/live-staff-panel.tsx
+new file mode 100644
+index 0000000..654ca81
+--- /dev/null
++++ b/src/components/dashboard/live-staff-panel.tsx
+@@ -0,0 +1,14 @@
++'use client';
++import { Users } from 'lucide-react';
++import { useAsync } from '@/hooks/use-async';
++import { loadStaffTotal } from '@/services/api/dashboard-panels';
++import { StatCard } from '@/components/ui/card';
++import { ErrorState } from '@/components/ui/feedback';
++
++export function LiveStaffPanel({actorId}: {actorId: string}) {
++  const {data, loading, error, reload} = useAsync(loadStaffTotal, [actorId]);
++  return <section aria-label="Staff directory summary" aria-busy={loading}>
++    {loading ? <p role="status">Loading staff total…</p> : error || data === null ? <ErrorState onRetry={reload} /> :
++      <StatCard label="Staff accounts" value={data} icon={Users} hint="Non-archived accounts, including inactive staff" />}
++  </section>;
++}
+diff --git a/src/services/api/dashboard-panels.ts b/src/services/api/dashboard-panels.ts
+new file mode 100644
+index 0000000..a7638c3
+--- /dev/null
++++ b/src/services/api/dashboard-panels.ts
+@@ -0,0 +1,18 @@
++import { apiRequest } from './client';
++
++type ObjectMap = Record<string, unknown>;
++const object = (v: unknown): ObjectMap | null => v !== null && typeof v === 'object' && !Array.isArray(v) ? v as ObjectMap : null;
++
++/** Only consume fields with known semantics. Never treat a missing/failed panel as zero. */
++export function readStaffTotal(payload: unknown): number {
++  const staff = object(object(object(payload)?.panels)?.staff);
++  const total = object(staff?.data)?.total;
++  if (staff?.name !== 'staff' || staff.ok !== true || typeof total !== 'number' || !Number.isSafeInteger(total) || total < 0) {
++    throw new Error('Staff total is unavailable.');
++  }
++  return total;
++}
++
++export async function loadStaffTotal(): Promise<number> {
++  return readStaffTotal(await apiRequest<unknown>('/dashboard/summary', { cache: 'no-store' }));
++}
+diff --git a/tests/dashboard-panels.test.mjs b/tests/dashboard-panels.test.mjs
+new file mode 100644
+index 0000000..23b43d0
+--- /dev/null
++++ b/tests/dashboard-panels.test.mjs
+@@ -0,0 +1,9 @@
++import assert from 'node:assert/strict';
++import test from 'node:test';
++import {loader} from './helpers/load-ts.mjs';
++test('directory total distinguishes a successful zero from denied, malformed or failed summary data',()=>{
++ const {readStaffTotal}=loader({stubs:{'./client':{}}})('src/services/api/dashboard-panels');
++ const panel=(ok,data)=>({panels:{staff:{name:'staff',ok,data}}});
++ for(const total of [0,5]) assert.equal(readStaffTotal(panel(true,{total,active:1})),total);
++ for(const payload of [null,{},panel(false,{total:5}),panel(true,null),panel(true,{active:4}),panel(true,{total:-1}),panel(true,{total:'5'})]) assert.throws(()=>readStaffTotal(payload));
++});

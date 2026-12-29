@@ -1,0 +1,18 @@
+{
+  "src/config/app.config.ts": {
+    "before": "59fc89a132f74d389665d8541edb246b0fae73078e1a463dd7a3d3fd2a3a3818",
+    "after": "d11ba2db2460e2c1635b8bb90e2e4c8e5e1ebff2bf6d8a19495628251f707bd1"
+  },
+  "src/server/token.ts": {
+    "before": "3a3b5bdd0ace3e93153b16fa49f46b58fe4db8a68d9da80f6ef904d4d1bbb95a",
+    "after": "8c69dea60a1040f118a6099f14ac5fe259b04e2ef1740bdcf7071e4f550f5c60"
+  },
+  "tests/profile-applications.behavior.test.mjs": {
+    "before": "a2c4bddbcfb6500c058e43f6f4d191e74c7d31c49248daa4d64646ba7de3f7ea",
+    "after": "21918da6ae4b0147ddcf22a9a707b0f30d1084d265932a8874f340dd91205673"
+  },
+  "tests/public-background-boundary.behavior.test.mjs": {
+    "before": "b0f1ea8244c20c0633270b1a1ce96d6dc561ba1bb3327080ec2b26aa28e654ba",
+    "after": "caed7d7e40477de700985703e39547483a083a6438745938e44265092f45002c"
+  }
+}

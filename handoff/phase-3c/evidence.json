@@ -1,0 +1,135 @@
+{
+  "scope": "Local disposable development only; not hosted/production acceptance",
+  "status": "local integration verification passed",
+  "backend": {
+    "repository": "LowkeyBoss/pride-portal-backend-v1",
+    "branch": "arena/2ed9d5cb-pride-portal-backend-v1",
+    "head": "146dbdc3846375bb3b513ab6ebf2265b29b07e0a",
+    "uncommitted": true
+  },
+  "frontend": {
+    "repository": "LowkeyBoss/staff-portal-dev-v1",
+    "revision": "17b80b96a7df3da76c0e03c99d4c3ae2027c129a",
+    "layers": "five accepted layers, then separate Phase 3C dashboard and tooling/config overlay",
+    "dashboardPatchSha256": "c3dffa340b9e747600d242997addd9950adc33ba8a6f255cc177aca62ed0d0e3"
+  },
+  "changedWorkingPaths": [
+    ".env.example",
+    ".github/workflows/arena-verify.yml",
+    ".github/workflows/ci.yml",
+    ".github/workflows/live-verify.yml",
+    "README.md",
+    "docs/phase-3c/api-contract-matrix.md",
+    "docs/phase-3c/backend.env.example",
+    "docs/phase-3c/frontend.env.example",
+    "docs/phase-3c/integration-plan.md",
+    "docs/phase-3c/local-development.md",
+    "handoff/phase-3c/baseline.json",
+    "handoff/phase-3c/evidence.json",
+    "handoff/phase-3c/frontend-dashboard.patch",
+    "handoff/phase-3c/verification.md",
+    "scripts/arena-browser-frontend.mjs",
+    "scripts/arena-verify.mjs",
+    "scripts/browser-e2e.mjs",
+    "scripts/inspect-test-db.mjs",
+    "scripts/live-verify.mjs",
+    "scripts/local-test-origin.mjs",
+    "scripts/phase-3c/frontend-workflows.mjs",
+    "scripts/phase-3c/local.mjs",
+    "scripts/phase-3c/local.test.mjs",
+    "scripts/phase-3c/verify.mjs",
+    "scripts/provision-frontend-data.mjs",
+    "scripts/seed-test-data.mjs"
+  ],
+  "unchangedPhase3b": true,
+  "patchChecksumsPassed": 5,
+  "tests": {
+    "backend": {
+      "passed": 346,
+      "failed": 0,
+      "skipped": 0,
+      "database": "private MongoDB"
+    },
+    "frontend": {
+      "passed": 315,
+      "failed": 0,
+      "skipped": 0,
+      "database": "separate socket-only PostgreSQL"
+    },
+    "noServiceSafetyChecks": 8,
+    "focusedSeedScriptGuardsPassed": 11,
+    "lintTypecheckProductionBuild": {
+      "backend": "passed",
+      "frontend": "passed"
+    }
+  },
+  "integrationCommands": {
+    "readiness": "passed",
+    "contracts": "passed",
+    "five-ranks": "passed",
+    "failures-and-restart": "passed"
+  },
+  "finalBrowserRun": {
+    "engine": "Chromium 143.0.7499.0",
+    "ranks": [
+      "owner",
+      "admin",
+      "senior_mod",
+      "moderator",
+      "junior_mod"
+    ],
+    "staffAccounts": 5,
+    "ownerAccounts": 1,
+    "creationAudits": 4,
+    "passwordChangeAudits": 5,
+    "activeSessionsAfterChecks": 0,
+    "uncaughtPageErrors": 0,
+    "restrictedThirdPartyCookies": "split session withheld; same-origin gateway authenticated",
+    "responsiveSmoke": "390x844 profile; no horizontal overflow; Tab focus",
+    "assistiveTechnologyLimit": "semantic browser tree and named controls; no human screen-reader sign-off"
+  },
+  "migration": {
+    "dry": {
+      "scanned": 52,
+      "held": 10,
+      "eligible": 41,
+      "written": 0
+    },
+    "apply": {
+      "scanned": 52,
+      "held": 10,
+      "eligible": 41,
+      "written": 41
+    },
+    "repeat": {
+      "scanned": 52,
+      "held": 10,
+      "eligible": 0,
+      "written": 0
+    },
+    "unchangedSource": true,
+    "unchangedDryRun": true,
+    "identicalRepeat": true
+  },
+  "offlineSecurityScans": {
+    "backend": {
+      "sourcePaths": 229,
+      "sourceAndBuildPaths": 1154,
+      "formerValueOrPrivateKeyHits": [],
+      "candidateCount": 110,
+      "flaggedArtifactPaths": []
+    },
+    "frontend": {
+      "sourcePaths": 358,
+      "sourceAndBuildPaths": 2060,
+      "formerValueOrPrivateKeyHits": [],
+      "candidateCount": 15,
+      "flaggedArtifactPaths": []
+    }
+  },
+  "historicalExposure": "not erased; owner remediation reported, not independently verified in hosted environments",
+  "publishedChanges": false,
+  "remoteVerificationWorkflowsRun": false,
+  "teardown": "Verified: no mongod/postgres, app supervisor exited, no control socket or run/PG directories; owned transient control and tmp data (including abandoned earlier test files), NSS trust trial and raw logs discarded. Reconstructable frontend source/build and test tools retained.",
+  "fullPortalFeatureAcceptance": false
+}

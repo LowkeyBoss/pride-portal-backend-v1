@@ -1,0 +1,35 @@
+--- a/src/middleware.ts
++++ b/src/middleware.ts
+@@ -11,6 +11,14 @@
+ export function middleware(request: NextRequest) {
+   if (!IS_PRODUCTION) return NextResponse.next();
+   if (request.nextUrl.pathname.startsWith("/api/")) {
++    // Only the canonical production frontend proxies credentials. Never accept
++    // an upstream URL, host, or protocol from the request or a query parameter.
++    if (process.env.VERCEL_ENV === "production" && request.nextUrl.origin === "https://staff-portal-dev-v1.vercel.app") {
++      const upstream = new URL("https://pride-portal-backend-v1-eta.vercel.app");
++      upstream.pathname = request.nextUrl.pathname;
++      upstream.search = request.nextUrl.search;
++      return NextResponse.rewrite(upstream, { headers: { "Cache-Control": "private, no-store" } });
++    }
+     return NextResponse.json(
+       { code: "external_api_only", error: "Use the configured Pride Haven production API." },
+       { status: 503, headers: { "Cache-Control": "no-store" } },
+--- /dev/null
++++ b/tests/release-gateway.test.mjs
+@@ -0,0 +1,15 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import {loader} from './helpers/load-ts.mjs';
++const portal='https://staff-portal-dev-v1.vercel.app';
++function apply(env,url){
++ const stubs={'next/server':{NextResponse:{rewrite:(target,init)=>({target,init}),json:(_,init)=>({status:init.status}),next:()=>({next:true})}},'@/config/app.config':{IS_PRODUCTION:true}};
++ return loader({env:{VERCEL_ENV:env},stubs})('src/middleware').middleware({nextUrl:new URL(url)});
++}
++test('production API rewrite pins upstream and preserves the path/query without caching',()=>{
++ const r=apply('production',portal+'/api/auth/session?target=https://example.invalid');
++ assert.equal(r.target.origin,'https://pride-portal-backend-v1-eta.vercel.app');assert.equal(r.target.pathname,'/api/auth/session');assert.equal(r.target.search,'?target=https://example.invalid');assert.match(r.init.headers['Cache-Control'],/no-store/);
++});
++test('preview or unexpected frontend hosts cannot forward credentials; page requests still pass',()=>{
++ assert.equal(apply('preview',portal+'/api/auth/session').status,503);assert.equal(apply('production','https://example.invalid/api/auth/session').status,503);assert.deepEqual(apply('production',portal+'/dashboard'),{next:true});
++});

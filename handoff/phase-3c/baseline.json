@@ -35,5 +35,7 @@
     "scripts/browser-verification.mjs": "6d687d4d768ce9146dff99ef40dee0a21d0159adea137466550c8dc85d3311a2",
     "scripts/seed.mjs": "6d687d4d768ce9146dff99ef40dee0a21d0159adea137466550c8dc85d3311a2",
     "scripts/seed-documents.mjs": "6d687d4d768ce9146dff99ef40dee0a21d0159adea137466550c8dc85d3311a2"
-  }
+  },
+  "reconstructedBackend": "9f9120d8bfd19fb9a727acff86be75f0dd1e44a0",
+  "launchFrontendDigest": "a7d7fad598d38e75ffb443bb80cfbb87af3f4493b0552e315e124170c78627bf"
 }
