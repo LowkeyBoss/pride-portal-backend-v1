@@ -26,8 +26,8 @@ export type BootstrapRunSummary = {
   id: string;
   status: BootstrapRunStatus;
   username: string;
-  /** Original reviewed plan digest, required again for incomplete recovery. */
-  planDigest: string;
+  /** Original reviewed plan digest; null identifies an unsafe legacy run. */
+  planDigest: string | null;
   createdAt: string;
   updatedAt: string;
   completedAt: string | null;

@@ -2,248 +2,168 @@
 
 ## Status and scope
 
-This is an implementation and review package for a **disabled-by-default**,
-private browser workflow. It is not a Production approval, a deployment, or a
-claim of Production readiness.
+This is an implementation and review package for a **disabled-by-default**, private browser workflow. It is not a Production approval, deployment, live database inventory, or claim of Production readiness.
 
-No Production MongoDB was accessed, no Production secret was retrieved, no
-Vercel configuration was changed, and nothing was deployed while preparing this
-branch. `scripts/seed.mjs` and its hosted-target/credential protections are
-unchanged. The workflow was designed for disposable databases and synthetic
-identities during verification.
+No Production MongoDB was accessed or changed while preparing this revision, no Production secret was retrieved, and no Vercel configuration was changed or deployed. `scripts/seed.mjs` and its explicit-target and hosted-environment safeguards are unchanged. All verification uses disposable databases and synthetic identities.
 
-The three API routes are present in the reviewed route inventory but return the
-normal `404` when the feature gate is not explicitly configured. The `/bootstrap`
-page remains available as a disabled-status page, renders a disabled message,
-and does not contact MongoDB in that state.
+The three API routes return the normal `404` when their feature gates are not explicitly configured. The `/bootstrap` page remains available as a disabled-status page and does not contact MongoDB in that state.
+
+## What the two reported login attempts can and cannot explain
+
+This is a **code-derived explanation, not a verified live finding**:
+
+- `POST /api/auth/login` calls the MongoDB-backed rate limiter and account lookup. The ordinary DAL's `getDb()` calls `ensureIndexes()` once per warm server instance; collection access can therefore initialize the application catalog and indexes.
+- The login route calls `logAttempt()` for unknown accounts, bad passwords, inactive accounts, and successful logins. Each ordinary attempt can insert one `loginEvents` document. Two attempts can therefore produce two events.
+- `/api/health` only obtains the client and pings MongoDB; it does not initialize application indexes.
+- Index creation is cached per warm instance, so two attempts can initialize schema on different instances or race on the same catalog. Exact existing indexes are idempotent; this code does not drop or recreate them.
+
+Only a separately authorized, read-only Atlas inventory can establish the actual collection/index before-and-after state and the two events' identifiers, reasons, and timestamps. That inventory was not available in this revision's sandbox. Do not treat the hypothesis above as proof about Production.
 
 ## Components
 
 | Area | Implementation |
 | --- | --- |
-| Application catalog | `src/db/collections.ts` exports the runtime collection catalog used by the typed DAL and planner. |
-| Index catalog | `src/db/mongo.ts` exports the expected index definitions. Runtime index creation remains cached; planning does not call it. |
-| Read-only planner | `src/db/initialization.ts` lists collections/indexes, counts documents, and reads Owner metadata without writes. |
-| Reconciliation | The planner reports missing collections/indexes, conflicting definitions, unexpected collections/indexes/data, and existing active or archived Owners. |
-| MFA | `src/lib/bootstrap-mfa.ts` implements RFC 6238 TOTP verification and target-bound, expiring HMAC access tokens. |
+| Application catalog | `src/db/collections.ts` exports the runtime collection catalog shared by the typed DAL and planner. |
+| Index catalog | `src/db/mongo.ts` exports the expected index definitions and transaction-support inspection. Runtime index creation remains cached; planning does not call it. |
+| Read-only planner | `src/db/initialization.ts` lists collections/indexes, counts documents, reads projected Owner metadata, and reports transaction capability and a canonical plan digest without schema writes. |
+| Reconciliation | The planner reports exact/missing/conflicting/unexpected indexes, missing collections, unexpected collections/data, Owner states, and proposed missing-only actions. |
+| MFA | `src/lib/bootstrap-mfa.ts` implements RFC 6238 TOTP verification and target-bound, expiring HMAC access tokens. There is deliberately no secret-returning enrollment endpoint. |
 | Private browser access | `src/lib/bootstrap-target.ts` binds targets and requests, checks origin/non-simple mutation headers, and issues a host-only HttpOnly SameSite=Strict cookie. |
-| Durable execution | `src/lib/bootstrap-execution.ts` persists prepared/running/completed/failed runs, leases, MFA step replay protection, and recovery state. |
-| Owner creation | `src/lib/bootstrap-execution.ts` creates the catalog/indexes and inserts one Owner in a mandatory MongoDB transaction. |
-| Browser console | `src/app/bootstrap/page.tsx` and `BootstrapConsole.tsx` provide same-origin MFA, plan review, password entry, and run recovery. |
+| Durable execution | `src/lib/bootstrap-execution.ts` persists prepared/running/completed/failed runs, leases, MFA-step replay protection, recovery state, and original/current plan digests. |
+| Owner creation | `src/lib/bootstrap-execution.ts` performs read-only duplicate/Owner prechecks, creates only missing catalog objects, and inserts one Owner in a mandatory MongoDB transaction. |
+| Browser console | `src/app/bootstrap/page.tsx` and `BootstrapConsole.tsx` provide same-origin MFA, detailed plan review, user-supplied credentials, and run recovery. |
 | Routes | `POST /api/bootstrap/access`, `GET /api/bootstrap/plan`, and `POST /api/bootstrap/execute`. |
 
 ## Safety model
 
-### Read-only planning
+### Read-only planning and inventory
 
-`planInitialization()` uses only `listCollections`, `listIndexes`,
-`countDocuments`, and a projected Owner query. It deliberately does **not** use
-`getDb()`, because the normal DAL calls `ensureIndexes()` as a side effect. A
-plan request therefore cannot create a collection or index. Unexpected driver
-failures are converted to safe errors rather than logged with database values.
+`planInitialization()` uses read operations (`hello`, `listCollections`, `listIndexes`, `countDocuments`, and a projected Owner query). It deliberately does **not** use `getDb()`, because the normal DAL calls `ensureIndexes()` as a side effect. A plan request therefore cannot create an application collection or index. Unexpected driver failures are converted to safe errors rather than logged with database values.
 
-The plan contains metadata, not document bodies, connection strings,
-credentials, password hashes, or MFA secrets. Owner responses contain only ID,
-username, status, and archived state. The plan digest binds execution to the
-reviewed catalog/state; mutable login, session, rate-limit, and audit counts are
-excluded from that digest because ordinary traffic can change them.
+The plan contains metadata, not document bodies, connection strings, credentials, password hashes, or MFA secrets. Owner responses contain only ID, username, status, and archived state. It includes collection/document inventories, internal bootstrap counts, complete index comparisons, Owner states, transaction status, and the current plan digest.
 
-Missing collections and indexes are proposed actions. Conflicting indexes,
-unexpected collections/indexes, data in unexpected collections, and any existing
-Owner are blocking conditions. Document counts for expected collections are also
-reported for operator review; they are not document bodies. Archived Owners
-require review; the browser workflow does not replace, resurrect, or silently
-adopt an existing identity.
+Only the exact collection name **`test`** is preserved and exempted from unexpected-collection evaluation. Its documents and indexes are reported for review but are never reconciled or modified. Every other non-application collection, including one with zero documents, is surfaced as unexpected. Existing `loginEvents` is an expected application collection; its document count is displayed but excluded from the digest because login traffic changes it. Other mutable login/session/rate-limit/audit counts are also excluded from the digest, while collection and index changes still affect it.
 
-### MFA and private access
+The plan digest is canonicalized with sorted object keys and sorted index metadata. It binds execution to the reviewed catalog/state. Missing collections and indexes are proposed actions. Conflicting indexes, unexpected collections/indexes, data in unexpected collections, existing Owners, and unavailable/unsupported transactions are blocking conditions. Document counts for expected collections are reported for operator review; they are not document bodies.
 
-- The server requires a base32 TOTP secret of 128–512 bits. The secret is
-  provisioned out of band through the approved operator process; it is never
-  placed in `NEXT_PUBLIC_*` variables, URLs, logs, or this document.
-- TOTP uses a 30-second step, six digits, and one adjacent step of clock skew.
-  Execution records the accepted step and rejects reuse of that step for an
-  incomplete run.
-- A successful MFA check issues a 15-minute, target-bound access token in a
-  host-only, HttpOnly, SameSite=Strict cookie. It is not a portal session and
-  cannot authorize ordinary application APIs.
-- Browser mutations require an allowed/same origin and the non-simple
-  `X-Requested-With: XMLHttpRequest` header. Reads require the access cookie;
-  disallowed origins are refused.
-- Durable per-IP and global attempt limits supplement the TOTP check. The
-  existing proxy/IP trust model remains unchanged.
+### MFA provisioning and enrollment
 
-### Durable execution and Owner invariants
+- Generate a **unique** base32 secret of 128–512 bits (256 bits recommended) with the approved offline password manager or secret generator. Do not use a command whose output is captured in CI, shell history, logs, chat, or browser storage.
+- Enroll that same secret in the operator's authenticator **out of band**. Verify the enrollment privately; never send the secret or a recovery code through the bootstrap API.
+- Store the secret only in the approved secret manager and the `BOOTSTRAP_MFA_SECRET` environment setting. Production must never reuse the public RFC test key or any disposable test secret.
+- There is intentionally no authenticator-enrollment route and no API response containing the secret. Do not add one that returns or logs it. If enrollment is lost, revoke/rotate the bootstrap secret through the approved operational process before reuse.
+- TOTP uses a 30-second step, six digits, and one adjacent step of clock skew. Execution records the accepted step and rejects reuse of that step for an incomplete run.
+- A successful MFA check issues a 15-minute, target-bound access token in a host-only, HttpOnly, SameSite=Strict cookie. It is not a portal session and cannot authorize ordinary application APIs.
+- Browser mutations require an allowed/same origin and the non-simple `X-Requested-With: XMLHttpRequest` header. Reads require the access cookie; disallowed origins are refused.
+- Durable per-IP and global attempt limits supplement the TOTP check. Access throttling and its internal indexes are created only after a read-only transaction-support check; a standalone target is refused before those writes.
 
-A deterministic run ID is bound to the target fingerprint and catalog digest.
-The run record contains a scrypt password hash only while recovery is needed;
-plaintext passwords are never persisted or logged. The hash is cleared when the
-Owner transaction commits. Run records have a 24-hour TTL, and execution leases
-have a five-minute recovery timeout.
+### Durable execution, recovery, and Owner invariants
 
-The state machine is `prepared -> running -> completed` (or `failed` after a
-reported attempt failure). A compare-and-set lease prevents concurrent workers.
-Owner insertion and run completion commit together with snapshot read concern
-and majority write concern. A standalone MongoDB is refused: the application's
-non-transactional fallback is intentionally not used for first-Owner creation.
-A lost response can be retried safely; completed retries verify that the same
-active Owner still exists.
+A deterministic run ID is bound to the target fingerprint and catalog digest. The run record contains a scrypt password hash only while recovery is needed; plaintext passwords are never persisted or logged. The hash is cleared when the Owner transaction commits. Run records have a 24-hour TTL, and execution leases have a five-minute recovery timeout.
 
-The Owner document follows the existing seed contract: random string ID,
-allocated `staffCode`, normalized unique username, scrypt hash, `rank: owner`,
-`status: active`, `mustChangePassword: true`, and `tokenVersion: 1`. The existing
-`active_owner_uq` partial unique index remains the final race guard. The seed
-script was not weakened or replaced.
+The state machine is `prepared -> running -> completed` (or `failed` after a reported attempt failure). A compare-and-set lease prevents concurrent workers. Expired leases can be reclaimed; a valid lease causes a conflict rather than a concurrent write. Owner insertion and run completion commit together with snapshot read concern and majority write concern.
+
+Before any internal or application schema write, execution checks transaction support. It then re-reads the plan immediately before collection creation, creates only the planned missing collections, re-reads the plan before index creation, creates only missing index definitions, and checks again before the Owner transaction. It never drops collections, resets the database, or rebuilds matching indexes.
+
+For an incomplete recovery, the browser must send both:
+
+- `originalPlanDigest`: the digest stored in the durable run, proving which reviewed plan created it.
+- `planDigest`: the freshly reviewed current database plan, including any partial schema changes from an interruption.
+
+A missing original/current digest, a mismatched original digest, or a stale current digest is refused before Owner insertion. After a failed or interrupted request, the console re-reads the plan so it shows the durable run instead of offering a second identity. A lost response is retried safely; completed retries are read-only idempotent responses only while the same active Owner still exists. Ambiguous network failures require a plan refresh and review, not a blind retry.
+
+The Owner document follows the existing seed contract: random string ID, allocated `staffCode`, normalized unique username, scrypt hash from `src/lib/password-hasher.js`, `rank: owner`, `status: active`, `mustChangePassword: true`, and `tokenVersion: 1`. The existing `active_owner_uq` partial unique index remains the final race guard. Read-only prechecks refuse an existing Owner or duplicate username before creating a durable run in the ordinary case; transaction checks close the remaining race window. The seed script was not weakened or replaced.
+
+Standalone MongoDB is a hard stop for browser writes and for the access throttling writes described above. The application's non-transactional fallback is intentionally not used. A transactional replica set/Atlas deployment is required for the normal browser workflow.
 
 ## Configuration (not applied by this branch)
 
-All values below are placeholders for a separately approved operator process.
-Do not put real credentials in Git, chat, CI logs, or browser URLs.
+All values below are placeholders for a separately approved operator process. Do not put real credentials in Git, chat, CI logs, or browser URLs.
 
 ### Common settings
 
-- `MONGODB_URI`: the explicitly selected MongoDB connection string.
-- `MONGODB_DB`: explicit application database name; it must match the URI path
-  when a path is present and must not be `admin`, `local`, or `config`.
-- `AUTH_SECRET`: an existing long random server secret (at least 16 characters).
-- `BOOTSTRAP_ENABLED=true`: master switch; unset means disabled.
-- `BOOTSTRAP_APPROVAL_REFERENCE`: a non-empty approved change-record reference.
-  This is a procedural gate, not proof that a human approved anything.
-- `BOOTSTRAP_MFA_SECRET`: a unique base32 authenticator secret, 128–512 bits.
-- `BOOTSTRAP_EXECUTION_ENABLED=true`: a **separate** write switch. It must remain
-  unset until MFA and durable execution have been tested and explicitly approved.
+| Variable | Purpose |
+| --- | --- |
+| `MONGODB_URI` | The explicitly selected MongoDB connection string; never log or publish it. |
+| `MONGODB_DB` | Explicit application database name; it must match the URI path when present and must not be `admin`, `local`, or `config`. |
+| `AUTH_SECRET` | Existing long random server secret (at least 16 characters) used to sign the bootstrap access token and normal sessions. |
+| `BOOTSTRAP_ENABLED=true` | Master switch for private planning/MFA; unset means disabled. |
+| `BOOTSTRAP_APPROVAL_REFERENCE` | Non-empty approved change-record reference. This is a procedural gate, not proof of human approval. |
+| `BOOTSTRAP_MFA_SECRET` | Unique base32 authenticator secret, 128–512 bits; never a test secret in Production. |
+| `BOOTSTRAP_EXECUTION_ENABLED=true` | Separate write switch. Keep unset until MFA, durable execution, and the revised audit are explicitly approved. |
 
-For local disposable use, the target must be loopback and the database name must
-contain `test` (or `BOOTSTRAP_ALLOW_LOCAL=true` must be deliberately supplied).
-The bootstrap integration suites additionally require a loopback replica set and
-refuse remote `TEST_MONGODB_URI` targets before connecting. CI write attempts are
-refused outside `NODE_ENV=test`, except for the fixed disposable browser E2E
-binding: development CI with the exact `pridehaven-bootstrap-browser-test`
-database and `disposable-ci-browser-test` approval reference, a credential-free
-loopback URI containing only `directConnection=true`, and the separate execution
-switch. This is not a general CI bypass. Hosted CI writes and all Production
-writes remain refused.
+For local disposable use, the target must be loopback and the database name must contain `test` (or `BOOTSTRAP_ALLOW_LOCAL=true` must be deliberately supplied). `BOOTSTRAP_ALLOW_LOCAL` is never a Production setting. The bootstrap integration suites require a loopback disposable target and refuse remote targets before connecting.
 
-### Production additions
+CI write attempts are refused outside `NODE_ENV=test`, except for the fixed disposable browser E2E binding: development CI with the exact `pridehaven-bootstrap-browser-test` database and `disposable-ci-browser-test` approval reference, a credential-free loopback URI containing only `directConnection=true`, and the separate execution switch. This is not a general CI bypass. Hosted CI writes and all Production writes remain refused.
 
-Production additionally requires all of the following, independently verified
-by the operator:
+### Production additions and hold points
+
+Production additionally requires all of the following, independently verified by the operator:
 
 - `BOOTSTRAP_ALLOW_PRODUCTION=true`.
-- `APPROVED_ATLAS_HOST` exactly matching the Atlas hostname.
+- `APPROVED_ATLAS_HOST` exactly matching the Atlas hostname (hostname only, not a URI or credential).
 - `APPROVED_ATLAS_DATABASE` exactly matching the application database.
-- `APPROVED_BACKUP_REFERENCE` identifying an independently verified backup and
-  restore point.
-- An Atlas replica set (or another explicitly approved transactional MongoDB
-  deployment), HTTPS, and the approved least-privilege database principal.
+- `APPROVED_BACKUP_REFERENCE` identifying an independently verified backup and restore point.
+- `CORS_ORIGINS` and the existing cookie settings appropriate for the approved private browser topology; use HTTPS and keep the console same-origin with its API.
+- An Atlas replica set (or another explicitly approved transactional MongoDB deployment), and an approved least-privilege database principal.
 
-The target checks bind supplied identifiers; they do not prove ownership or that
-a backup exists. The operator must verify the Atlas project, cluster, database,
-backup/restore point, and credential scope independently. If any target is
-ambiguous, stop. No MongoDB privilege widening is part of this workflow.
+Do **not** set `BOOTSTRAP_ALLOW_LOCAL`, `SEED_OWNER_PASSWORD`, or any Owner password as a Production bootstrap variable. The browser flow takes the initial Owner credentials directly from the operator; it does not generate or default a password. `SEED_OWNER_*` belongs only to the separately guarded seed procedure.
 
-No Vercel setting is changed by this package. Any future environment change or
-deployment requires separate authorization.
+The target checks bind supplied identifiers; they do not prove ownership or that a backup exists. The operator must verify the Atlas project, cluster, database, backup/restore point, and credential scope independently. If any target is ambiguous, stop. No MongoDB privilege widening, paid infrastructure, Vercel change, deployment, or Production initialization is part of this package.
 
 ## Exact browser usage
 
 ### Disposable verification
 
-1. Start the backend against a disposable **replica-set** MongoDB with a
-   synthetic database name and the test-only bootstrap settings. Do not use a
-   Production URI or a real person's identity.
-2. Enroll a test authenticator through the approved local process. Open the
-   backend origin's `/bootstrap` page in a browser; do not use Postman or a
-   shell to enter the Owner password.
-3. Enter the current six-digit authenticator code and choose **Unlock private
-   console**. The access cookie is HttpOnly and is not readable by JavaScript.
-4. Review the read-only plan: missing items, conflicts, unexpected data, and
-   existing Owners. `GET /api/bootstrap/plan` makes no schema changes.
-5. When execution is explicitly enabled, enter a synthetic username, display
-   name, email, a temporary password of at least 24 characters with letters and
-   numbers, its confirmation, and a **fresh** six-digit code. Use an approved
-   password manager for the temporary password. Choose **Create Owner**.
-6. Confirm the completion message and the synthetic `staffCode`. The first real
-   login must change the temporary password. Do not create a second Owner.
+1. Start the backend against a disposable **transactional replica-set** MongoDB with a synthetic database name and test-only bootstrap settings. Do not use a Production URI or a real person's identity.
+2. Enroll a test authenticator through the approved local process using a synthetic secret. Open the backend origin's `/bootstrap` page in a browser; do not use Postman or a shell to enter the Owner password.
+3. Enter the current six-digit authenticator code and choose **Unlock private console**. The access cookie is HttpOnly and is not readable by JavaScript.
+4. Review the read-only plan: all collections and counts, exact `test` preservation, existing `loginEvents`, existing/missing/conflicting/unexpected indexes, Owner states, transaction status, and both current/original digests when a run exists. `GET /api/bootstrap/plan` makes no schema changes.
+5. When execution is explicitly enabled, enter a synthetic username, display name, email, a temporary password of at least 24 characters with letters and numbers, its confirmation, and a **fresh** six-digit code. Use an approved password manager for the temporary password. Choose **Create Owner**.
+6. Confirm the completion message and synthetic `staffCode`. Use the normal login route with that temporary password, then use the normal password-change route/frontend flow to set a new password. The first login must change the temporary password; bootstrap does not create a bootstrap-only login path.
+7. Do not create a second Owner. Verify the existing `test` and `loginEvents` fixtures through the approved read-only procedure after the run.
 
 ### Recovery after an interrupted attempt
 
 1. Reload `/bootstrap` and unlock with MFA if the short-lived cookie expired.
-2. Refresh the plan and inspect the durable run status. Do not start a different
-   Owner identity.
-3. Choose **Resume run** and enter a fresh authenticator code. The browser does
-   not need to resend the password; the server uses the protected recovery
-   record. If another worker holds a valid lease, wait for it to expire or for
-   the active attempt to finish, then refresh and retry.
-4. If the run is completed, verify the existing Owner through the approved
-   read-only procedure rather than creating another one.
+2. Refresh the plan and inspect the durable run status, current inventory, original digest, and current digest. Do not start a different Owner identity.
+3. Choose **Resume run** and enter a fresh authenticator code. The browser automatically sends `originalPlanDigest` from the run and the current `planDigest`; it does not resend the password. If either digest is missing or stale, refresh/review before retrying.
+4. If another worker holds a valid lease, wait for it to expire or for the active attempt to finish. An expired lease may be reclaimed. If the run is completed, verify the existing Owner through the approved read-only procedure rather than creating another one.
+5. If the result is ambiguous, refresh the plan and review the durable run before any retry. Never blindly submit the same Owner form again.
 
-### Production use
+### Production manual operating procedure (separate authorization required)
 
-Production steps are identical **only after** the independent target/backup
-checks, explicit write approval, private HTTPS access control, and a separate
-deployment authorization are complete. The console must be served from the
-backend's private same-origin HTTPS address. Verify the final active-Owner count
-with the approved read-only procedure. This branch does not perform those steps.
+1. Obtain explicit authorization for the exact Production target and deployment. Verify the Atlas project/cluster/database in the control plane, the backup and restore point, and the least-privilege principal. Do not widen privileges.
+2. With planning enabled only under that authorization, use the private HTTPS console to perform the read-only inventory before any initialization. Record UTC time, exact target identifiers, collection/document counts, Owner states, index comparison, transaction status, catalog digest, and current plan digest in the private change record. Do not record rows, secrets, or credentials.
+3. Preserve the exact `test` collection and existing `loginEvents`; review every other unexpected collection and every conflicting/missing index. Do not drop/recreate collections, delete records, reset the database, or unnecessarily recreate indexes. Stop for a separate migration decision if conflicts or unexpected data exist.
+4. Confirm transaction support and independently verify the backup/restore point again immediately before writing. Enable `BOOTSTRAP_EXECUTION_ENABLED` only after the separate write approval; keep Production initialization disabled otherwise.
+5. Provision a unique Production MFA secret out of band and enroll it privately. Open the private same-origin HTTPS `/bootstrap` page, unlock with MFA, review the fresh plan, and enter the user-supplied, confirmed Owner credentials. Never generate/default an Owner password or use test credentials.
+6. After creation, verify exactly one intended active Owner and no duplicate identity. Use the normal login and password-change flow with the temporary password; do not use a bootstrap-only authentication path.
+7. For interruption, follow the recovery steps above and re-check both digests and lease state. Disable the execution switch after the approved operation. Record the exact SHA, deployment ID if separately authorized, redacted counts, preservation evidence, and unresolved limitations.
 
 ## Infrastructure and privacy requirements
 
-- MongoDB must support multi-document transactions for Owner creation. Atlas
-  normally does; a standalone server is a hard stop for this workflow.
-- A working backup and restore point must be verified before any Production
-  write. Never drop a database as a rollback strategy.
-- The existing database principal must already have only the required
-  read/write/index privileges. If it cannot perform the approved operation,
-  stop and report the blocker; do not widen privileges as a workaround.
-- Restrict `/bootstrap` and `/api/bootstrap/*` with the approved private
-  network or edge access layer. MFA is an additional control, not a substitute
-  for making the console private. Keep the console same-origin with its API.
-- `bootstrapRuns` temporarily contains a scrypt hash, not plaintext. Database
-  read access and backups must be protected accordingly; the hash is cleared on
-  completion and the run record expires after 24 hours.
+- MongoDB must support multi-document transactions for Owner creation. Atlas normally does; a standalone server is a hard stop for this workflow.
+- A working backup and restore point must be verified before any Production write. Never drop a database as a rollback strategy.
+- The existing database principal must already have only the required read/write/index privileges. If it cannot perform the approved operation, stop and report the blocker; do not widen privileges as a workaround.
+- Restrict `/bootstrap` and `/api/bootstrap/*` with the approved private network or edge access layer. MFA is an additional control, not a substitute for making the console private. Keep the console same-origin with its API.
+- `bootstrapRuns` temporarily contains a scrypt hash, not plaintext. Database read access and backups must be protected accordingly; the hash is cleared on completion and the run record expires after 24 hours.
 - No paid service or new external infrastructure is required by the code.
 
 ## Verification record
 
-Verified in this sandbox on 2026-12-29:
+The current revision's verification must be recorded from the PR #10 CI run for its exact SHA. Prior green runs predate the reconciliation/recovery changes and are not evidence for this revision. Local MongoDB-backed verification is unavailable in this sandbox because the memory-server binary download is blocked; the CI jobs use disposable MongoDB 7 replica sets and, separately, a disposable standalone container. Real-Chrome coverage is provided by the existing bootstrap browser job.
 
-- `npm run typecheck` — passed.
-- `npm run lint` — passed.
-- Focused Vitest security/catalog/route suites — 30 tests passed across five
-  files, including RFC TOTP, target/cookie binding, validation, index
-  reconciliation, route inventory, and disabled-route behavior.
-- `npm run build` — passed; `/bootstrap` and all three API routes are present.
-- Production-mode HTTP smoke checks with no bootstrap configuration — the page
-  rendered the disabled message and all three API operations returned `404`.
-
-**CI disposable-database and browser verification passed on 2026-12-29.**
-Workflow run `52502589003` at commit `5ee4984` completed successfully with all
-four jobs green: lint/typecheck/test/build, HTTP E2E over a production build and
-real MongoDB, the existing real-browser E2E job, and the private bootstrap
-browser flow job. The bootstrap job used the disposable loopback MongoDB 7
-replica set and synthetic MFA/identity values; its complete browser assertion
-sequence passed. These are CI results, not a claim about the deployed backend or
-Production readiness.
-
-**Local disposable-database verification remains unavailable in this sandbox.**
-The sandbox cannot download the `mongodb-memory-server` binary because
-`fastdl.mongodb.org` is blocked, so no local MongoDB transaction is claimed.
-`src/bootstrap.integration.test.ts` and `src/bootstrap-recovery.integration.test.ts`
-use the repository's disposable loopback `TEST_MONGODB_URI` replica-set harness
-when available, with synthetic identities only, and fail in CI if that database
-cannot be prepared. The CI result above is the evidence for the disposable run;
-it is not evidence of Production readiness.
+Do not infer Production readiness from CI. Live Atlas inventory, Production MFA enrollment, backup verification, private edge controls, deployment, and explicit rollout approval remain separate hold points.
 
 ## Review checklist for the pull request
 
-- [ ] Review the default-deny gates and the three explicitly allowed route
-  exceptions; no other provisioning route is allowed.
-- [ ] Review planner read-only behavior and conflict/unexpected-data handling.
-- [ ] Review MFA secret handling, cookie attributes, origin checks, replay
-  protection, and attempt limits.
-- [ ] Review run leases, TTLs, mandatory transactions, and hash clearing.
-- [ ] Run the complete suite against a disposable replica set and record the
-  actual result; do not infer it from unit tests or a skipped local run.
+- [ ] Review the default-deny gates and the three explicitly allowed route exceptions; no other provisioning route is allowed.
+- [ ] Review planner read-only behavior, exact `test` preservation, existing `loginEvents`, and conflict/unexpected-data handling.
+- [ ] Review transaction preflight before every bootstrap schema write and missing-only reconciliation.
+- [ ] Review MFA secret handling, offline enrollment, cookie attributes, origin checks, replay protection, and attempt limits.
+- [ ] Review run leases, TTLs, dual-digest recovery, mandatory transactions, and hash clearing.
+- [ ] Run the complete suite against disposable replica-set and standalone databases and record the actual result; do not infer it from unit tests or skipped runs.
 - [ ] Verify the browser flow in a real browser against disposable data.
-- [ ] Confirm no Production credentials, Production data, Vercel changes, or
-  deployment artifacts are included.
+- [ ] Confirm no Production credentials, Production data, Vercel changes, or deployment artifacts are included.
 - [ ] Obtain explicit Production approval separately; this PR does not grant it.

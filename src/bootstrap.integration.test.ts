@@ -242,6 +242,12 @@ describe.runIf(mongoReady)("private MongoDB bootstrap workflow", () => {
     const firstLogin = await loginAs(identity.username, password, { origin: API });
     expect(firstLogin.status).toBe(200);
     expect(firstLogin.body.mustChangePassword).toBe(true);
+    const afterFirstLogin = await plan(cookies);
+    expect(afterFirstLogin.status, describeResult(afterFirstLogin)).toBe(200);
+    expect(afterFirstLogin.body.planDigest).toBe(completedPlan.body.planDigest);
+    expect(afterFirstLogin.body.owners).toMatchObject({
+      accounts: [expect.objectContaining({ username: identity.username, mustChangePassword: true })],
+    });
     const nextPassword = randomPassword();
     const { POST: changePassword } = await import("@/app/api/auth/password/route");
     const changed = await call(changePassword, "POST", "/api/auth/password", {
@@ -257,9 +263,23 @@ describe.runIf(mongoReady)("private MongoDB bootstrap workflow", () => {
     expect(newPasswordLogin.status).toBe(200);
     expect(newPasswordLogin.body.mustChangePassword).toBe(false);
     expect(await database.collection<Document & { _id: string }>("loginEvents").findOne({ _id: "preserved-login-fixture" })).toBeTruthy();
-    const afterLogin = await plan(cookies);
-    expect(afterLogin.status, describeResult(afterLogin)).toBe(200);
-    expect(afterLogin.body.planDigest).toBe(completedPlan.body.planDigest);
+    const afterPasswordChange = await plan(cookies);
+    expect(afterPasswordChange.status, describeResult(afterPasswordChange)).toBe(200);
+    expect(afterPasswordChange.body.planDigest).not.toBe(completedPlan.body.planDigest);
+    expect(afterPasswordChange.body.owners).toMatchObject({
+      accounts: [expect.objectContaining({ username: identity.username, mustChangePassword: false })],
+    });
+
+    // Add an archived synthetic Owner while the catalog index is still in its
+    // expected non-unique rank form. It must remain visible and blocking.
+    await database.collection<Document & { _id: string }>("staffAccounts").insertOne({
+      _id: "archived-owner-fixture",
+      username: "archived-owner-fixture",
+      staffCode: "PH-9999",
+      rank: "owner",
+      status: "disabled",
+      archivedAt: new Date(),
+    });
 
     // Add only disposable fixtures, then prove reconciliation is still read-only.
     await database.collection<Document & { _id: string }>("unexpected_fixture").insertOne({ _id: "fixture", value: 1 });
@@ -281,15 +301,7 @@ describe.runIf(mongoReady)("private MongoDB bootstrap workflow", () => {
     expect(await snapshot(database)).toEqual(beforeDriftPlan);
 
     // Owner history is inventory, not permission to replace or resurrect an
-    // identity. This archived synthetic record must be visible and blocking.
-    await database.collection<Document & { _id: string }>("staffAccounts").insertOne({
-      _id: "archived-owner-fixture",
-      username: "archived-owner-fixture",
-      staffCode: "PH-9999",
-      rank: "owner",
-      status: "disabled",
-      archivedAt: new Date(),
-    });
+    // identity. Mark the disposable active record inactive for the state check.
     await database.collection("staffAccounts").updateOne(
       { rank: "owner", archivedAt: null },
       { $set: { status: "disabled" } },

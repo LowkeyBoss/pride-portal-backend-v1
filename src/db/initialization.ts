@@ -43,6 +43,7 @@ export type OwnerSummary = {
   username: string;
   status: string;
   archived: boolean;
+  mustChangePassword: boolean;
 };
 
 export type InitializationPlan = {
@@ -357,7 +358,7 @@ export async function planInitialization(db: Db, target: BootstrapTarget): Promi
     if (actualSet.has("staffAccounts")) {
       ownerRows = await db.collection("staffAccounts").find(
         { rank: "owner" },
-        { projection: { _id: 1, username: 1, status: 1, archivedAt: 1 } },
+        { projection: { _id: 1, username: 1, status: 1, archivedAt: 1, mustChangePassword: 1 } },
       ).toArray();
     }
     const owners: OwnerSummary[] = ownerRows.map((row) => ({
@@ -365,6 +366,7 @@ export async function planInitialization(db: Db, target: BootstrapTarget): Promi
       username: typeof row.username === "string" ? row.username : "",
       status: typeof row.status === "string" ? row.status : "",
       archived: row.archivedAt !== null && row.archivedAt !== undefined,
+      mustChangePassword: row.mustChangePassword === true,
     })).sort((a, b) => a.id.localeCompare(b.id));
     // Keep activeCount backward-compatible as the non-archived count, while
     // exposing explicit active/inactive/archived counts for the operator UI.

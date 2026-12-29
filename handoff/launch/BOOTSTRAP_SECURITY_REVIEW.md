@@ -15,41 +15,60 @@ Production security certification or approval.
    exception.
 2. **Read-only planning:** `planInitialization()` does not use `getDb()`, DAL
    initialization, `ensureIndexes()`, `ensureCatalogIndexes()`, inserts,
-   updates, deletes, or `createIndex`. It lists catalogs/indexes, counts
-   documents, and reads projected Owner metadata only. Tests and a code review
-   are required because a disabled route is not proof of planner safety.
-3. **Reconciliation:** Name-sensitive index comparison identifies missing and
-   conflicting indexes; catalog comparison identifies unexpected collections;
-   plan data identifies unexpected non-system collections and non-exempt
-   document counts. Existing active or archived Owners block automatic creation.
+   updates, deletes, or `createIndex`. It performs a read-only `hello` check,
+   lists catalogs/indexes, counts documents, and reads projected Owner metadata
+   only. Tests and a code review are required because a disabled route is not
+   proof of planner safety.
+3. **Reconciliation:** Name-sensitive index comparison identifies exact,
+   missing, conflicting, and unexpected indexes; catalog comparison identifies
+   unexpected collections. Only the exact `test` collection is preserved and
+   exempted; existing `loginEvents` remains an expected application collection.
+   Plan data includes document/internal counts, Owner states, transaction
+   status, and canonical current/original digests. Existing active, inactive,
+   or archived Owners block automatic creation.
 4. **MFA:** Secrets are base32-decoded with canonical validation, consumed bits
    are masked, TOTP permits one adjacent 30-second step, and accepted steps are
    bound to runs and cannot be replayed for incomplete attempts. Access tokens
    are HMAC-bound to target fingerprint, expiration, and a random server
-   purpose; they do not grant ordinary portal sessions.
+   purpose; they do not grant ordinary portal sessions. Secret generation and
+   authenticator enrollment are documented as offline operator procedures; no
+   route returns or stores a secret in browser storage, URLs, logs, or API
+   responses, and Production must use a unique non-test secret.
 5. **Browser/API binding:** Bootstrap access requires an allowed or same origin
    and a non-simple custom header on mutations. The access cookie is host-only,
    HttpOnly, Secure in production, and SameSite=Strict. Password entry stays in
    the private same-origin console and is not accepted as a shell/Postman flow.
 6. **Credentials:** Password validation requires 24–200 characters including
    letters and numbers; confirmation and normalized unique identity checks are
-   enforced. scrypt hashing is reused without changing `scripts/seed.mjs`.
+   enforced. Read-only duplicate/Owner prechecks precede durable run creation;
+   scrypt hashing is reused without changing `scripts/seed.mjs`.
 7. **Durability/concurrency:** Prepared/running/completed/failed run state is
-   persisted. Leases use compare-and-set with a five-minute recovery window.
-   Owner creation and run completion use a mandatory transaction with snapshot
-   reads and majority writes. Standalone MongoDB and non-transactional fallback
-   are refused. The active Owner unique partial index remains a race guard.
+   persisted. Leases use compare-and-set with a five-minute recovery window and
+   expiry reclamation. Incomplete recovery requires both the original run plan
+   digest and a freshly reviewed current plan digest. Transaction support is
+   checked before internal or application schema writes; only missing catalog
+   objects are created. Owner creation and run completion use a mandatory
+   transaction with snapshot reads and majority writes. Standalone MongoDB and
+   non-transactional fallback are refused. The active Owner unique partial
+   index remains a race guard.
 8. **Non-disclosure:** Errors do not return stack traces, URIs, credentials,
    TOTP secrets, password hashes, or raw driver messages. Unexpected failures
    log only a fixed category/timestamp record.
 
 ## Residual risks / blockers
 
-- CI run `52502589003` passed the disposable MongoDB-backed test job and the
-  complete private bootstrap browser flow. The sandbox itself still cannot
-  download the MongoDB memory-server binary, so no local database-backed run is
-  claimed. Local execution using a supplied disposable loopback replica set is
-  supported and refuses standalone, remote, or Production targets.
+- The previous CI run `52502589003` predates this reconciliation/recovery
+  revision and is not current evidence. The current revision requires a new
+  exact-SHA PR #10 run covering disposable replica-set tests, a separate
+  standalone refusal test, production build, and real Chrome. The sandbox itself
+  still cannot download the MongoDB memory-server binary, so no local
+  database-backed run is claimed. Local execution using a supplied disposable
+  loopback replica set is supported and refuses standalone, remote, or
+  Production targets.
+- No live Atlas inventory was performed for this revision. The two reported
+  login attempts could cause ordinary DAL index initialization and two
+  `loginEvents` writes by code inspection, but their actual live cause and
+  before/after schema state remain unverified without separate authorization.
 - The route inventory is static; deployed proxy authentication/network
   restrictions, cookie behavior across the actual browser topology, and secret
   provisioning still require operational verification.

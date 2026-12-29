@@ -21,7 +21,7 @@ type RunSummary = {
   id: string;
   status: "prepared" | "running" | "completed" | "failed";
   username: string;
-  planDigest: string;
+  planDigest: string | null;
   createdAt: string;
   updatedAt: string;
   completedAt: string | null;
@@ -29,6 +29,10 @@ type RunSummary = {
 };
 
 type Plan = {
+  readOnly: true;
+  target: { database: string };
+  generatedAt: string;
+  catalogDigest: string;
   planDigest: string;
   canInitialize: boolean;
   expectedCollections: string[];
@@ -53,7 +57,7 @@ type Plan = {
     inactiveCount: number;
     archivedCount: number;
     totalCount: number;
-    accounts: { id: string; username: string; status: string; archived: boolean }[];
+    accounts: { id: string; username: string; status: string; archived: boolean; mustChangePassword: boolean }[];
   };
   actions: string[];
   blockingReasons: string[];
@@ -162,6 +166,10 @@ export default function BootstrapConsole({ planning, execution }: Props) {
   async function execute(resume: boolean, event: FormEvent) {
     event.preventDefault();
     if (!plan) return;
+    if (resume && !plan.run?.planDigest) {
+      setError("This durable run has no valid original plan digest. Manual review is required before recovery.");
+      return;
+    }
     setBusy(true);
     setError("");
     setNotice("");
@@ -264,6 +272,9 @@ export default function BootstrapConsole({ planning, execution }: Props) {
           {!plan ? <p>Loading plan…</p> : (
             <>
               <div className="plan-summary">
+                <p><strong>Read-only plan:</strong> {plan.readOnly ? "yes" : "no"}; database <code>{plan.target.database}</code></p>
+                <p><strong>Generated:</strong> {plan.generatedAt}</p>
+                <p><strong>Catalog digest:</strong> <code>{plan.catalogDigest}</code></p>
                 <p><strong>Status:</strong> {plan.canInitialize ? "Safe to proceed after review" : "Initialization blocked"}</p>
                 <p><strong>Transactions:</strong> {plan.transactionSupport.supported ? "supported" : `unavailable (${plan.transactionSupport.status})`}</p>
                 <p><strong>Missing collections:</strong> {plan.missingCollections.length}</p>
@@ -277,7 +288,7 @@ export default function BootstrapConsole({ planning, execution }: Props) {
                 {plan.blockingReasons.length > 0 && <p><strong>Blocking reasons:</strong> {plan.blockingReasons.join(", ")}</p>}
                 {plan.actions.length > 0 && <p><strong>Proposed actions:</strong> {plan.actions.join(", ")}</p>}
                 {plan.run && <p><strong>Durable run:</strong> {plan.run.status} ({plan.run.username})</p>}
-                {plan.run && <p><strong>Original plan digest:</strong> <code>{plan.run.planDigest}</code></p>}
+                {plan.run && <p><strong>Original plan digest:</strong> {plan.run.planDigest ? <code>{plan.run.planDigest}</code> : "unavailable; manual review required"}</p>}
                 <p><strong>Current plan digest:</strong> <code>{plan.planDigest}</code></p>
               </div>
 
@@ -303,7 +314,7 @@ export default function BootstrapConsole({ planning, execution }: Props) {
                     ))}</ul>
                   )}
                   {plan.indexes.preserved.length > 0 && (
-                    <ul>{plan.indexes.preserved.map((issue) => <li key={`${issue.collection}/${issue.name}`}>Preserved index: <code>{indexLabel(issue)}</code></li>)}</ul>
+                    <ul>{plan.indexes.preserved.map((issue) => <li key={`${issue.collection}/${issue.name}`}>Preserved index: <code>{indexLabel(issue)}</code><pre>{indexComparison(issue)}</pre></li>)}</ul>
                   )}
                 </section>
                 <section>
@@ -315,13 +326,13 @@ export default function BootstrapConsole({ planning, execution }: Props) {
                 <section>
                   <h3>Existing application indexes</h3>
                   {plan.indexes.existing.length === 0 ? <Empty>No matching catalog indexes.</Empty> : (
-                    <ul>{plan.indexes.existing.map((issue) => <li key={`${issue.collection}/${issue.name}`}><code>{indexLabel(issue)}</code></li>)}</ul>
+                    <ul>{plan.indexes.existing.map((issue) => <li key={`${issue.collection}/${issue.name}`}><code>{indexLabel(issue)}</code><pre>{indexComparison(issue)}</pre></li>)}</ul>
                   )}
                 </section>
                 <section>
                   <h3>Missing indexes</h3>
                   {plan.indexes.missing.length === 0 ? <Empty>None.</Empty> : (
-                    <ul>{plan.indexes.missing.map((issue) => <li key={`${issue.collection}/${issue.name}`}><code>{indexLabel(issue)}</code></li>)}</ul>
+                    <ul>{plan.indexes.missing.map((issue) => <li key={`${issue.collection}/${issue.name}`}><code>{indexLabel(issue)}</code><pre>{indexComparison(issue)}</pre></li>)}</ul>
                   )}
                 </section>
                 <section>
@@ -369,7 +380,7 @@ export default function BootstrapConsole({ planning, execution }: Props) {
                   <h3>Owner account details</h3>
                   {plan.owners.accounts.length === 0 ? <Empty>No Owner records, including archived or inactive records.</Empty> : (
                     <ul>{plan.owners.accounts.map((account) => (
-                      <li key={account.id}><code>{account.username || account.id}</code> — status: {account.status || "unknown"}; {account.archived ? "archived" : "non-archived"}</li>
+                      <li key={account.id}><code>{account.username || account.id}</code> — status: {account.status || "unknown"}; {account.archived ? "archived" : "non-archived"}; password change: {account.mustChangePassword ? "required" : "complete"}</li>
                     ))}</ul>
                   )}
                 </section>
@@ -384,6 +395,7 @@ export default function BootstrapConsole({ planning, execution }: Props) {
             <form onSubmit={(event) => void execute(true, event)} className="bootstrap-form" autoComplete="off">
               <h3>3. Resume durable run</h3>
               <p>The server retained the recovery state. Enter a fresh MFA code; the password is not requested again. Refresh the plan first so both digests are current.</p>
+              {!plan.run.planDigest && <p className="form-error">This legacy run has no valid original plan digest. Manual review is required; recovery is disabled.</p>}
               <label>
                 Fresh six-digit authenticator code
                 <input
@@ -395,7 +407,7 @@ export default function BootstrapConsole({ planning, execution }: Props) {
                   required
                 />
               </label>
-              <button type="submit" disabled={busy || plan.blockingReasons.length > 0}>Resume run</button>
+              <button type="submit" disabled={busy || plan.blockingReasons.length > 0 || !plan.run.planDigest}>Resume run</button>
             </form>
           )}
           {execution && plan && !plan.run && (

@@ -142,19 +142,20 @@ function dateString(value: unknown): string {
 
 /** Explicit allow-list: passwordHash, identityDigest, leases and MFA state never leave. */
 function runSummary(run: RunDocument): BootstrapRunSummary {
-  if (
-    !RUN_STATUSES.has(run.status) ||
-    typeof run.username !== "string" ||
-    typeof run.planDigest !== "string" ||
-    !/^[a-f0-9]{64}$/.test(run.planDigest)
-  ) {
+  if (!RUN_STATUSES.has(run.status) || typeof run.username !== "string") {
     throw new ApiError("service_unavailable", "Bootstrap run state is invalid.");
   }
+  // Runs written by an older revision may not have a plan digest. Expose that
+  // unsafe state for review rather than making the entire inventory unavailable;
+  // incomplete execution below refuses to resume it.
+  const planDigest = typeof run.planDigest === "string" && /^[a-f0-9]{64}$/.test(run.planDigest)
+    ? run.planDigest
+    : null;
   return {
     id: run._id,
     status: run.status,
     username: run.username,
-    planDigest: run.planDigest,
+    planDigest,
     createdAt: dateString(run.createdAt),
     updatedAt: dateString(run.updatedAt),
     completedAt: run.completedAt ? dateString(run.completedAt) : null,
@@ -521,6 +522,12 @@ async function executeDatabase({
   if (run?.status === "completed") {
     return completedResult(db, run);
   }
+  if (run && (typeof run.planDigest !== "string" || !/^[a-f0-9]{64}$/.test(run.planDigest))) {
+    throw new ApiError(
+      "conflict",
+      "The durable run has no valid original plan digest; manual review is required before recovery.",
+    );
+  }
 
   const pair = readOptionalPasswordPair(body);
   let suppliedIdentity = readOwnerIdentity(body, false);
@@ -655,6 +662,9 @@ async function executeDatabase({
     assertRunNotExpired(run);
     if (run.status === "completed") {
       return completedResult(db, run);
+    }
+    if (typeof run.planDigest !== "string" || !/^[a-f0-9]{64}$/.test(run.planDigest)) {
+      throw new ApiError("conflict", "The durable run has no valid original plan digest; manual review is required.");
     }
     if (
       !run.passwordHash ||
