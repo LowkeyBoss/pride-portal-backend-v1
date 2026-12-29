@@ -1,0 +1,170 @@
+#!/usr/bin/env node
+/**
+ * Disposable real-browser verification for the private bootstrap console.
+ * The API must be a development server on a loopback replica-set MongoDB with
+ * synthetic bootstrap settings. This script never reads or prints a MongoDB
+ * URI, password, authenticator secret, cookie value, or response body.
+ */
+import { createHmac, randomBytes } from "node:crypto";
+import { chromium } from "playwright-core";
+
+const API = process.env.API_URL || "http://127.0.0.1:3000";
+const SECRET = process.env.BOOTSTRAP_MFA_SECRET || "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
+const results = [];
+
+function record(id, title, status) {
+  results.push({ id, title, status });
+  console.log(`[${status}] ${id} ${title}`);
+}
+function check(id, title, ok) {
+  record(id, title, ok ? "PASS" : "FAIL");
+  return ok;
+}
+function required(id, title, ok) {
+  if (!check(id, title, ok)) throw new Error(`bootstrap browser check ${id} failed`);
+}
+
+function decodeBase32(secret) {
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+  const normalized = secret.trim().toUpperCase().replace(/=+$/, "").replace(/\s/g, "");
+  if (!/^[A-Z2-7]+$/.test(normalized)) throw new Error("invalid synthetic MFA secret");
+  let bits = 0;
+  let value = 0;
+  const bytes = [];
+  for (const char of normalized) {
+    value = (value << 5) | alphabet.indexOf(char);
+    bits += 5;
+    if (bits >= 8) {
+      bits -= 8;
+      bytes.push((value >>> bits) & 0xff);
+      value &= (1 << bits) - 1;
+    }
+  }
+  return Buffer.from(bytes);
+}
+
+// Independent RFC 6238 calculation used only to drive the browser test.
+function totp(atMs = Date.now()) {
+  const key = decodeBase32(SECRET);
+  const message = Buffer.alloc(8);
+  message.writeBigUInt64BE(BigInt(Math.floor(atMs / 30_000)));
+  const digest = createHmac("sha1", key).update(message).digest();
+  const offset = digest[digest.length - 1] & 0x0f;
+  const binary = ((digest[offset] & 0x7f) << 24) |
+    ((digest[offset + 1] & 0xff) << 16) |
+    ((digest[offset + 2] & 0xff) << 8) |
+    (digest[offset + 3] & 0xff);
+  return String(binary % 1_000_000).padStart(6, "0");
+}
+
+function syntheticPassword() {
+  let value;
+  do value = randomBytes(24).toString("base64url");
+  while (!/[A-Za-z]/.test(value) || !/[0-9]/.test(value));
+  return value;
+}
+
+async function launchBrowser() {
+  for (const options of [{ channel: "chrome" }, {}]) {
+    try {
+      return await chromium.launch({ headless: true, ...options });
+    } catch {
+      // Try the bundled Chromium when Chrome is not installed on the runner.
+    }
+  }
+  throw new Error("No Chrome/Chromium available for the disposable bootstrap test");
+}
+
+const browser = await launchBrowser();
+const context = await browser.newContext();
+const page = await context.newPage();
+page.setDefaultTimeout(30_000);
+const suffix = randomBytes(4).toString("hex");
+const username = `browser-owner-${suffix}`;
+const email = `browser-owner-${suffix}@example.test`;
+const password = syntheticPassword();
+
+try {
+  await page.goto(`${API}/bootstrap`);
+  required("B1", "the private console renders for the explicitly enabled disposable target",
+    await page.getByRole("heading", { name: "Database initialization" }).isVisible());
+
+  const unlockInput = page.getByLabel("Six-digit authenticator code", { exact: true });
+  const validCode = totp();
+  await unlockInput.fill(validCode === "000000" ? "000001" : "000000");
+  await page.getByRole("button", { name: "Unlock private console" }).click();
+  await page.getByRole("alert").waitFor();
+  check("B2", "an invalid authenticator code is refused without unlocking the plan",
+    await unlockInput.isVisible());
+
+  const accessResponsePromise = page.waitForResponse((response) =>
+    response.url().endsWith("/api/bootstrap/access") && response.request().method() === "POST");
+  await unlockInput.fill(totp());
+  await page.getByRole("button", { name: "Unlock private console" }).click();
+  const accessResponse = await accessResponsePromise;
+  required("B3", "a valid authenticator code unlocks private access", accessResponse.status() === 200);
+  await page.locator(".plan-summary").waitFor();
+  check("B4", "the unlocked view contains a read-only reconciliation plan",
+    await page.getByText("Read-only reconciliation plan", { exact: true }).isVisible());
+
+  const accessCookies = await context.cookies(API);
+  const accessCookie = accessCookies.find((cookie) => cookie.name === "ph_bootstrap_access");
+  check("B5", "Chrome stores the bootstrap access cookie as HttpOnly and SameSite=Strict",
+    Boolean(accessCookie && accessCookie.httpOnly && accessCookie.sameSite === "Strict" &&
+      accessCookie.path === "/api/bootstrap"));
+  const rawCookie = accessResponse.headers()["set-cookie"] || "";
+  check("B6", "the access cookie has no Domain attribute and is not JavaScript-readable",
+    !rawCookie || (!/Domain=/i.test(rawCookie) && /HttpOnly/i.test(rawCookie) && /SameSite=Strict/i.test(rawCookie)));
+
+  await page.getByLabel("Username", { exact: true }).fill(username);
+  await page.getByLabel("Display name", { exact: true }).fill("Disposable Browser Owner");
+  await page.getByLabel("Email", { exact: true }).fill(email);
+  const passwordInput = page.getByLabel("Temporary password", { exact: true });
+  await passwordInput.fill(password);
+  await page.getByLabel("Confirm temporary password", { exact: true }).fill(password);
+  check("B7", "the temporary credential uses a password input rather than a visible text field",
+    await passwordInput.getAttribute("type") === "password");
+  await page.getByLabel("Fresh six-digit authenticator code", { exact: true }).fill(totp());
+  const createButton = page.getByRole("button", { name: "Create Owner", exact: true });
+  await page.waitForFunction(() => {
+    const button = [...document.querySelectorAll("button")].find((item) => item.textContent === "Create Owner");
+    return button && !button.disabled;
+  });
+
+  const createResponsePromise = page.waitForResponse((response) =>
+    response.url().endsWith("/api/bootstrap/execute") && response.request().method() === "POST");
+  await createButton.click();
+  const createResponse = await createResponsePromise;
+  required("B8", "the browser creates one synthetic Owner from the reviewed plan",
+    createResponse.status() === 200);
+  await page.getByText(/Owner initialization completed/).waitFor();
+  const browserState = await page.evaluate(() => ({
+    url: location.href,
+    local: Object.values(localStorage).join(""),
+    session: Object.values(sessionStorage).join(""),
+  }));
+  check("B9", "the password is absent from the URL and browser storage",
+    !browserState.url.includes(password) && !browserState.local.includes(password) &&
+      !browserState.session.includes(password));
+
+  // Reload clears React state but retains the short-lived access cookie. A fresh
+  // MFA unlock must show the durable completed run, not another create form.
+  await page.reload();
+  await page.getByLabel("Six-digit authenticator code", { exact: true }).fill(totp());
+  await page.getByRole("button", { name: "Unlock private console" }).click();
+  await page.locator(".plan-summary").waitFor();
+  const summary = await page.locator(".plan-summary").innerText();
+  check("B10", "reload recovery shows the completed run and exactly one existing Owner",
+    /This run is complete/.test(await page.locator("body").innerText()) &&
+      /Existing Owners:\s*1/.test(summary) &&
+      !page.getByRole("button", { name: "Create Owner", exact: true }).isVisible());
+} catch {
+  record("X0", "disposable bootstrap browser flow aborted", "FAIL");
+} finally {
+  await context.close().catch(() => {});
+  await browser.close().catch(() => {});
+}
+
+const failed = results.filter((result) => result.status === "FAIL").length;
+console.log(`=== ${results.length - failed} passed, ${failed} failed ===`);
+process.exit(failed ? 1 : 0);

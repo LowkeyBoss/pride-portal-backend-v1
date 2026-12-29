@@ -199,3 +199,64 @@ jobs:
           REPORT_MD: /dev/null
         shell: bash
         run: node scripts/browser-e2e.mjs >/dev/null 2>&1
+
+  bootstrap-browser:
+    name: Private bootstrap browser flow (disposable MongoDB only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      MONGODB_URI: mongodb://127.0.0.1:27017/?directConnection=true
+      MONGODB_DB: pridehaven-bootstrap-browser-test
+      CORS_ORIGINS: http://127.0.0.1:3000
+      BOOTSTRAP_ENABLED: "true"
+      BOOTSTRAP_EXECUTION_ENABLED: "true"
+      BOOTSTRAP_APPROVAL_REFERENCE: disposable-ci-browser-test
+      # Public RFC test key for a synthetic authenticator, never a real secret.
+      BOOTSTRAP_MFA_SECRET: GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: ./.github/actions/start-mongo
+
+      - run: npm ci
+
+      - name: Generate a throwaway server signing secret
+        run: |
+          value=$(openssl rand -hex 24)
+          echo "::add-mask::$value"
+          echo "AUTH_SECRET=$value" >> "$GITHUB_ENV"
+
+      # Use the development server deliberately: next start sets NODE_ENV=production,
+      # and the safety gate correctly refuses a loopback target in that mode. The
+      # production build is covered by the other jobs; this job tests the browser UI
+      # against an empty, disposable replica set without calling /api/health (which
+      # would initialize the application catalog before the plan is reviewed).
+      - name: Start the disposable development server
+        run: |
+          nohup npm run dev -- --hostname 127.0.0.1 -p 3000 > /tmp/bootstrap-browser-next.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:3000/bootstrap >/dev/null 2>&1; then
+              echo "bootstrap development server up"
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
+
+      - name: Install Playwright (test tooling only)
+        run: |
+          npm install --no-save --no-audit --no-fund playwright-core@1.63.0
+          npx playwright-core install chromium
+
+      - name: Verify the private bootstrap flow in Chrome
+        env:
+          API_URL: http://127.0.0.1:3000
+        shell: bash
+        run: node scripts/bootstrap-browser-e2e.mjs
