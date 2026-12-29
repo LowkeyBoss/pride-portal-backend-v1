@@ -45,7 +45,7 @@ Production security certification or approval.
 
 ## Residual risks / blockers
 
-- CI run `52501461460` passed the disposable MongoDB-backed test job and the
+- CI run `52502589003` passed the disposable MongoDB-backed test job and the
   complete private bootstrap browser flow. The sandbox itself still cannot
   download the MongoDB memory-server binary, so no local database-backed run is
   claimed. Local execution using a supplied disposable loopback replica set is

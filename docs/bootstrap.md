@@ -216,7 +216,7 @@ Verified in this sandbox on 2026-12-29:
   rendered the disabled message and all three API operations returned `404`.
 
 **CI disposable-database and browser verification passed on 2026-12-29.**
-Workflow run `52501461460` at commit `077a8d7` completed successfully with all
+Workflow run `52502589003` at commit `5ee4984` completed successfully with all
 four jobs green: lint/typecheck/test/build, HTTP E2E over a production build and
 real MongoDB, the existing real-browser E2E job, and the private bootstrap
 browser flow job. The bootstrap job used the disposable loopback MongoDB 7
