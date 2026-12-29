@@ -77,6 +77,12 @@ function syntheticPassword() {
   return value;
 }
 
+async function enterCode(input, code) {
+  await input.fill("");
+  await input.pressSequentially(code);
+  await input.press("Tab");
+}
+
 async function launchBrowser() {
   for (const options of [{ channel: "chrome" }, {}]) {
     try {
@@ -106,8 +112,7 @@ try {
   stage = "invalid MFA";
   const unlockInput = page.getByLabel("Six-digit authenticator code", { exact: true });
   const validCode = totp();
-  await unlockInput.fill(validCode === "000000" ? "000001" : "000000");
-  await unlockInput.press("Tab");
+  await enterCode(unlockInput, validCode === "000000" ? "000001" : "000000");
   await page.getByRole("button", { name: "Unlock private console" }).click();
   await page.getByRole("alert").waitFor();
   check("B2", "an invalid authenticator code is refused without unlocking the plan",
@@ -117,8 +122,7 @@ try {
   const accessResponsePromise = page.waitForResponse((response) =>
     response.url().endsWith("/api/bootstrap/access") && response.request().method() === "POST");
   const expectedAccessCode = totp();
-  await unlockInput.fill(expectedAccessCode);
-  await unlockInput.press("Tab");
+  await enterCode(unlockInput, expectedAccessCode);
   await page.getByRole("button", { name: "Unlock private console" }).click();
   const accessResponse = await accessResponsePromise;
   const accessDetails = await responseDetails(accessResponse);
@@ -129,7 +133,8 @@ try {
     } catch {
       // A missing/invalid request body is also a safe boolean diagnostic.
     }
-    console.error(`::error::Bootstrap access HTTP ${accessDetails.status} code ${accessDetails.code} requestMatches=${requestMatches}`);
+    const inputMatches = await unlockInput.inputValue() === expectedAccessCode;
+    console.error(`::error::Bootstrap access HTTP ${accessDetails.status} code ${accessDetails.code} requestMatches=${requestMatches} inputMatches=${inputMatches}`);
   }
   required("B3", "a valid authenticator code unlocks private access", accessDetails.status === 200);
   await page.locator(".plan-summary").waitFor();
@@ -155,8 +160,7 @@ try {
   check("B7", "the temporary credential uses a password input rather than a visible text field",
     await passwordInput.getAttribute("type") === "password");
   const executeMfaInput = page.getByLabel("Fresh six-digit authenticator code", { exact: true });
-  await executeMfaInput.fill(totp());
-  await executeMfaInput.press("Tab");
+  await enterCode(executeMfaInput, totp());
   const createButton = page.getByRole("button", { name: "Create Owner", exact: true });
   await page.waitForFunction(() => {
     const button = [...document.querySelectorAll("button")].find((item) => item.textContent === "Create Owner");
@@ -185,8 +189,7 @@ try {
   stage = "reload recovery";
   await page.reload();
   const reloadMfaInput = page.getByLabel("Six-digit authenticator code", { exact: true });
-  await reloadMfaInput.fill(totp());
-  await reloadMfaInput.press("Tab");
+  await enterCode(reloadMfaInput, totp());
   await page.getByRole("button", { name: "Unlock private console" }).click();
   await page.locator(".plan-summary").waitFor();
   const summary = await page.locator(".plan-summary").innerText();
