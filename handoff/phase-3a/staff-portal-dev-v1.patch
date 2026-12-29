@@ -1,0 +1,1479 @@
+diff --git a/src/app/(portal)/dashboard/management/page.tsx b/src/app/(portal)/dashboard/management/page.tsx
+index bccb41dc81958366635964137860e52656130afc..b0b475b2c3443f63939bdffeb4383e4d1940dc84 100644
+--- a/src/app/(portal)/dashboard/management/page.tsx
++++ b/src/app/(portal)/dashboard/management/page.tsx
+@@ -11,6 +11,8 @@ import type { AccountStatus, Role, StaffMember, StaffStatus, Standing } from "@/
+ import { ACCOUNT_STATUS_META, ROLE_META, ROLE_ORDER, STANDING_META, STANDING_ORDER, assignableRoles, canManageRole, compareStaff, roleRank } from "@/lib/permissions";
+ import { checkModuleAssignable, isWithinRankProgression, requirementLabel } from "@/lib/training";
+ import { formatDate } from "@/lib/utils";
++import { IS_PRODUCTION } from "@/config/app.config";
++import { generateTemporaryPassword, newStaffForm, prepareNewStaff } from "@/lib/new-staff";
+ import { sessionService, staffService, trainingService } from "@/services";
+ import { useAsync } from "@/hooks/use-async";
+ import { useDebouncedValue, useMediaQuery } from "@/hooks/use-misc";
+@@ -56,6 +58,10 @@ function Management() {
+   const [sort, setSort] = useState<"rank" | "name">("rank");
+   const [action, setAction] = useState<Action | null>(null);
+   const [addOpen, setAddOpen] = useState(false);
++  // create:staff is a backend-only grant, not a new editable UI permission.
++  const grants: readonly string[] = me.effectivePermissions ?? [];
++  const canCreate = !readOnly && assignableRoles(me.role).length > 0 &&
++    (IS_PRODUCTION ? grants.includes("create:staff") : can("manage:staff"));
+   // The Actions overlay opens at full size with no internal scroll. On narrow or
+   // short viewports the items reflow into two columns instead of scrolling.
+   const narrow = useMediaQuery("(max-width: 430px)");
+@@ -73,7 +79,7 @@ function Management() {
+   const list = useMemo(() => {
+     const q = debounced.trim().toLowerCase();
+     return (data ?? [])
+-      .filter((s) => (role === "all" || s.role === role) && (status === "all" || s.status === status) && (!q || `${s.displayName} ${s.username} ${s.discordUsername} ${s.modId}`.toLowerCase().includes(q)))
++      .filter((s) => (role === "all" || s.role === role) && (status === "all" || s.status === status) && (!q || `${s.displayName} ${s.username} ${s.discordUsername ?? ""} ${s.modId}`.toLowerCase().includes(q)))
+       .sort((a, b) => (sort === "name" ? a.displayName.localeCompare(b.displayName) : compareStaff(a, b)));
+   }, [data, debounced, role, status, sort]);
+ 
+@@ -100,7 +106,7 @@ function Management() {
+         eyebrow="Management"
+         title="Staff Management"
+         description="Roles, standing, leave, accounts, evaluations and training. Every sensitive action is confirmed and written to the audit log."
+-        actions={<Button leftIcon={<UserPlus className="h-4 w-4" />} onClick={() => setAddOpen(true)} disabled={readOnly || !can("manage:staff")}>Add staff member</Button>}
++        actions={<Button leftIcon={<UserPlus className="h-4 w-4" />} onClick={() => setAddOpen(true)} disabled={!canCreate}>Add staff member</Button>}
+       />
+ 
+       {loading ? <SkeletonStats /> : (
+@@ -190,7 +196,7 @@ function Management() {
+       )}
+ 
+       <ActionDialogs action={action} onClose={() => setAction(null)} onUpdated={patch} onRemoved={(id) => setData((d) => d?.filter((s) => s.id !== id) ?? d)} allStaff={data ?? []} onImpersonate={(s) => void impersonate(s)} />
+-      <AddStaffModal open={addOpen} onClose={() => setAddOpen(false)} allStaff={data ?? []} onAdded={(s) => { setData((d) => [...(d ?? []), s]); setAddOpen(false); toast.success(`${s.displayName} added to the team`, `${ROLE_META[s.role].label} · temporary password must be changed at first sign-in.`); }} />
++      {addOpen && canCreate && <AddStaffModal onClose={() => setAddOpen(false)} onAdded={reload} />}
+     </div>
+   );
+ }
+@@ -385,70 +391,34 @@ function readFileAsDataUrl(file: File, limitMb = 1.5): Promise<string> {
+   });
+ }
+ 
+-function AddStaffModal({ open, onClose, onAdded, allStaff }: { open: boolean; onClose(): void; onAdded(s: StaffMember): void; allStaff: StaffMember[] }) {
++function AddStaffModal({ onClose, onAdded }: { onClose(): void; onAdded(): void }) {
+   const me = useCurrentUser();
+-  const toast = useToast();
+-  const empty = { displayName: "", username: "", discordUsername: "", discordId: "", birthday: "", birthYear: "", staffSince: "", role: "junior_mod" as Role, pronouns: "they/them", timezone: "America/New_York", tempPassword: "", avatar: "", banner: "", sendWelcome: true };
+-  const [form, setForm] = useState(empty);
++  // Mount only while open. The form and one-time handoff never enter a staff
++  // record, shared cache, notification, toast, clipboard or browser storage.
++  const [form, setForm] = useState(() => newStaffForm());
+   const [errors, setErrors] = useState<Record<string, string>>({});
+-  // Form-level failures (validation summary or a refused create) stay in the modal.
+   const [formError, setFormError] = useState<string | null>(null);
+   const [busy, setBusy] = useState(false);
+-  const set = <K extends keyof typeof empty>(key: K, value: (typeof empty)[K]) => setForm((f) => ({ ...f, [key]: value }));
+-
+-  useEffect(() => {
+-    if (open) {
+-      // eslint-disable-next-line react-hooks/set-state-in-effect -- Each opening starts a fresh new-staff form with a new temporary password.
+-      setForm({ ...empty, staffSince: new Date().toISOString().slice(0, 10), tempPassword: `PH-${Math.random().toString(36).slice(2, 8).toUpperCase()}!2026` });
+-      setErrors({});
+-      setFormError(null);
+-    }
+-    // eslint-disable-next-line react-hooks/exhaustive-deps
+-  }, [open]);
+-
++  const [created, setCreated] = useState<{ modId: string; username: string } | null>(null);
++  const [revealed, setRevealed] = useState(false);
++  const set = <K extends keyof typeof form>(key: K, value: (typeof form)[K]) => setForm((f) => ({ ...f, [key]: value }));
+ 
+   const submit = async () => {
+-    const e: Record<string, string> = {};
+-    if (form.displayName.trim().length < 2) e.displayName = "Enter the member's display name.";
+-    if (!/^[a-z0-9_.]{3,20}$/i.test(form.username.trim())) e.username = "3–20 characters: letters, numbers, dots or underscores.";
+-    if (form.discordUsername.trim().length < 2) e.discordUsername = "Enter their Discord username.";
+-    if (!/^\d{15,20}$/.test(form.discordId.trim())) e.discordId = "Discord ID must be the 15–20 digit snowflake.";
+-    if (!/^\d{4}-\d{2}-\d{2}$/.test(form.birthday)) e.birthday = "Use MM-DD (e.g. 09-12).";
+-    if (!/^\d{4}-\d{2}-\d{2}$/.test(form.staffSince)) e.staffSince = "Use MM-DD-YYYY (e.g. 09-12-2026).";
+-    if (form.tempPassword.length < 10) e.tempPassword = "At least 10 characters; they must change it at first sign-in.";
+-    if (form.avatar && !/^https?:\/\//.test(form.avatar) && !form.avatar.startsWith("data:")) e.avatar = "Use a URL or upload a file.";
+-    setErrors(e);
++    if (busy || created) return;
++    const { input, errors } = prepareNewStaff(form, assignableRoles(me.role));
++    setErrors(errors);
+     setFormError(null);
+-    if (Object.keys(e).length) {
+-      setFormError(`Check the highlighted fields: ${Object.keys(e).length} need attention.`);
++    if (!input) {
++      setFormError(`Check the highlighted fields: ${Object.keys(errors).length} need attention.`);
+       return;
+     }
+     setBusy(true);
+     try {
+-      const [mm, dd] = form.birthday.split("-");
+-      const [smm, sdd, syyyy] = form.staffSince.split("-");
+-      const created = await staffService.add(
+-        {
+-          displayName: form.displayName.trim(),
+-          username: form.username.trim(),
+-          discordUsername: form.discordUsername.trim(),
+-          discordId: form.discordId.trim(),
+-          role: form.role,
+-          pronouns: form.pronouns.trim(),
+-          timezone: form.timezone,
+-          birthday: `${mm}-${dd}`,
+-          birthYear: form.birthYear ? Number(form.birthYear) : null,
+-          staffSince: new Date(`${syyyy}-${smm}-${sdd}T12:00:00`).toISOString(),
+-          tempPassword: form.tempPassword,
+-          avatar: form.avatar || null,
+-          banner: form.banner || null,
+-        },
+-        me.id,
+-      );
+-      toast.success("Staff member created", `${created.displayName} can now sign in with their temporary password.`);
+-      onAdded(created);
++      const receipt = await staffService.add(input, me.id);
++      setCreated({ modId: receipt.modId, username: input.username });
++      onAdded();
+     } catch (err) {
+-      setFormError(err instanceof Error ? err.message : "Unable to create this staff member. Please try again.");
++      setFormError(err instanceof Error ? err.message : "Unable to confirm creation. Check the roster before retrying.");
+     } finally {
+       setBusy(false);
+     }
+@@ -463,47 +433,68 @@ function AddStaffModal({ open, onClose, onAdded, allStaff }: { open: boolean; on
+     }
+   };
+ 
++  if (created) {
++    return (
++      <Modal open onClose={onClose} closeOnBackdrop={false} closeOnEscape={false} title="Staff member created"
++        description={`${form.displayName.trim()} · ${created.modId} · ${ROLE_META[form.role].label}`}
++        footer={<Button onClick={onClose}>Done</Button>}>
++        <div className="space-y-4">
++          <p className="text-sm text-muted">Share these details directly with the staff member through an approved private channel. They must replace the temporary password at first sign-in.</p>
++          <p className="text-sm text-fg">Staff username: <strong className="font-mono">{created.username}</strong></p>
++          <Field label="Temporary password" htmlFor="issued-password" hint="This password cannot be viewed again after closing.">
++            <div className="flex gap-2">
++              <Input id="issued-password" readOnly autoComplete="off" className="font-mono" value={revealed ? form.tempPassword : ""} placeholder="••••••••••••" />
++              <Button variant="secondary" aria-pressed={revealed} onClick={() => setRevealed(!revealed)}>{revealed ? "Hide" : "Reveal"}</Button>
++            </div>
++          </Field>
++        </div>
++      </Modal>
++    );
++  }
++
+   return (
+     <Modal
+-      open={open}
++      open
+       onClose={onClose}
++      closeDisabled={busy}
+       size="xl"
+       error={formError}
+       title="Add staff member"
+-      description="Creates their account, assigns a rank and issues a temporary password they must change at first sign-in."
+-      footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button loading={busy} leftIcon={<UserPlus className="h-4 w-4" />} onClick={() => void submit()}>Create account</Button></>}
++      description="Create a local staff account. The member signs in with their username and must replace their temporary password."
++      footer={<><Button variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button><Button loading={busy} leftIcon={<UserPlus className="h-4 w-4" />} onClick={() => void submit()}>Create account</Button></>}
+     >
+-      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_240px]">
++      <div inert={busy} className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_240px]">
+         <div className="space-y-6">
+           <fieldset className="space-y-4">
+             <legend className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-subtle">Identity</legend>
+             <div className="grid gap-4 sm:grid-cols-2">
+               <Field label="Display name" htmlFor="add-display" required error={errors.displayName}><Input id="add-display" value={form.displayName} onChange={(e) => set("displayName", e.target.value)} invalid={!!errors.displayName} placeholder="Alex Rivera" /></Field>
+-              <Field label="Pronouns" htmlFor="add-pronouns"><Input id="add-pronouns" value={form.pronouns} onChange={(e) => set("pronouns", e.target.value)} /></Field>
+-              <Field label="Website username" htmlFor="add-username" required error={errors.username} hint="Used to sign in to the portal."><Input id="add-username" value={form.username} onChange={(e) => set("username", e.target.value)} invalid={!!errors.username} placeholder="alex" /></Field>
+-              <Field label="Time zone" htmlFor="add-tz"><SelectMenu ariaLabel="Time zone" value={form.timezone} onChange={(v) => set("timezone", v)} options={["America/Los_Angeles", "America/Denver", "America/Chicago", "America/New_York", "America/Vancouver", "Europe/London", "Europe/Dublin", "Europe/Paris", "Europe/Berlin", "Europe/Stockholm", "Asia/Kolkata", "Asia/Tokyo", "Africa/Lagos", "Australia/Sydney", "Pacific/Honolulu", "UTC"].map((tz) => ({ value: tz, label: tz.replace(/_/g, " ") }))} /></Field>
++              <Field label="Pronouns" htmlFor="add-pronouns" required error={errors.pronouns}><Input id="add-pronouns" invalid={!!errors.pronouns} value={form.pronouns} onChange={(e) => set("pronouns", e.target.value)} /></Field>
++              <Field label="Staff username" htmlFor="add-username" required error={errors.username} hint="Use this username, not an email address, to sign in."><Input id="add-username" autoComplete="off" autoCapitalize="none" spellCheck={false} value={form.username} onChange={(e) => set("username", e.target.value)} invalid={!!errors.username} placeholder="alex" /></Field>
++              <Field label="Time zone" htmlFor="add-tz" required error={errors.timezone}><SelectMenu ariaLabel="Time zone" value={form.timezone} onChange={(v) => set("timezone", v)} options={["America/Los_Angeles", "America/Denver", "America/Chicago", "America/New_York", "America/Vancouver", "Europe/London", "Europe/Dublin", "Europe/Paris", "Europe/Berlin", "Europe/Stockholm", "Asia/Kolkata", "Asia/Tokyo", "Africa/Lagos", "Australia/Sydney", "Pacific/Honolulu", "UTC"].map((tz) => ({ value: tz, label: tz.replace(/_/g, " ") }))} /></Field>
+             </div>
+           </fieldset>
+ 
+           <fieldset className="space-y-4 border-t border-border pt-5">
+-            <legend className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-subtle">Discord</legend>
++            <legend className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-subtle">Discord (optional)</legend>
++            <p className="text-xs text-muted">Leave both fields blank for local sign-in. To link Discord, verify the member’s identity and supply both fields.</p>
+             <div className="grid gap-4 sm:grid-cols-2">
+-              <Field label="Discord username" htmlFor="add-du" required error={errors.discordUsername}><Input id="add-du" value={form.discordUsername} onChange={(e) => set("discordUsername", e.target.value)} invalid={!!errors.discordUsername} placeholder="alexrivera" /></Field>
+-              <Field label="Discord ID" htmlFor="add-did" required error={errors.discordId} hint="Right-click their profile → Copy User ID."><Input id="add-did" value={form.discordId} onChange={(e) => set("discordId", e.target.value)} invalid={!!errors.discordId} placeholder="123456789012345678" /></Field>
++              <Field label="Discord username" htmlFor="add-du" error={errors.discordUsername}><Input id="add-du" value={form.discordUsername} onChange={(e) => set("discordUsername", e.target.value)} invalid={!!errors.discordUsername} placeholder="alexrivera" /></Field>
++              <Field label="Discord ID" htmlFor="add-did" error={errors.discordId} hint="Right-click their profile → Copy User ID."><Input id="add-did" value={form.discordId} onChange={(e) => set("discordId", e.target.value)} invalid={!!errors.discordId} placeholder="123456789012345678" /></Field>
+             </div>
+           </fieldset>
+ 
+           <fieldset className="space-y-4 border-t border-border pt-5">
+             <legend className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-subtle">Role & dates</legend>
+             <div className="grid gap-4 sm:grid-cols-2">
+-              <Field label="Rank" htmlFor="add-role" required>
++              <Field label="Rank" htmlFor="add-role" required error={errors.role}>
+                 <SelectMenu<Role> ariaLabel="Rank" value={form.role} onChange={(v) => set("role", v)} options={assignableRoles(me.role).map((r) => ({ value: r, label: ROLE_META[r].label, icon: ROLE_META[r].icon, iconSrc: ROLE_META[r].customIcon, color: ROLE_META[r].hex, description: ROLE_META[r].description }))} />
+               </Field>
+               <Field label="Birthday (MM-DD)" htmlFor="add-bday" required error={errors.birthday}>
+                 <Input id="add-bday" value={form.birthday} onChange={(ev) => set("birthday", ev.target.value)} invalid={!!errors.birthday} placeholder="09-12" />
+               </Field>
+-              <Field label="Birth year (optional)" htmlFor="add-byear" hint="Used to show the age they're turning.">
+-                <Input id="add-byear" value={form.birthYear} onChange={(ev) => set("birthYear", ev.target.value.replace(/[^\d]/g, "").slice(0, 4))} placeholder="2005" />
++              <Field label="Birth year (optional)" htmlFor="add-byear" error={errors.birthYear} hint="Used to show the age they're turning.">
++                <Input id="add-byear" inputMode="numeric" invalid={!!errors.birthYear} value={form.birthYear} onChange={(ev) => set("birthYear", ev.target.value)} placeholder="2005" />
+               </Field>
+               <Field label="Staff join date (MM-DD-YYYY)" htmlFor="add-since" required error={errors.staffSince} className="sm:col-span-2">
+                 <Input id="add-since" value={form.staffSince} onChange={(ev) => set("staffSince", ev.target.value)} invalid={!!errors.staffSince} placeholder="09-12-2026" />
+@@ -513,31 +504,32 @@ function AddStaffModal({ open, onClose, onAdded, allStaff }: { open: boolean; on
+ 
+           <fieldset className="space-y-4 border-t border-border pt-5">
+             <legend className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-subtle">Credentials</legend>
+-            <Field label="Temporary password" htmlFor="add-pw" required error={errors.tempPassword} hint="Share it privately. They must change it at first sign-in.">
++            <Field label="Temporary password" htmlFor="add-pw" required error={errors.tempPassword} hint="Use a unique password. You can reveal it once the account is created.">
+               <div className="flex gap-2">
+-                <Input id="add-pw" value={form.tempPassword} onChange={(e) => set("tempPassword", e.target.value)} invalid={!!errors.tempPassword} className="font-mono" />
+-                <Button variant="secondary" onClick={() => set("tempPassword", `PH-${Math.random().toString(36).slice(2, 8).toUpperCase()}!${new Date().getFullYear()}`)}>Generate</Button>
++                <Input id="add-pw" autoComplete="off" type="password" value={form.tempPassword} onChange={(e) => set("tempPassword", e.target.value)} invalid={!!errors.tempPassword} className="font-mono" />
++                <Button variant="secondary" onClick={() => set("tempPassword", generateTemporaryPassword())}>Generate</Button>
+               </div>
+             </Field>
+-            <Checkbox checked={form.sendWelcome} onChange={(v) => set("sendWelcome", v)} label="Notify administrators that a new staff account was created" />
+           </fieldset>
+ 
+           <fieldset className="space-y-4 border-t border-border pt-5">
+             <legend className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-subtle">Images (optional)</legend>
+-            <p className="text-xs text-muted">Leave empty and we&apos;ll generate a themed avatar and banner for them automatically.</p>
++            <p className="text-xs text-muted">Leave blank or use HTTPS image URLs from the portal’s Cloudinary account.</p>
+             <div className="grid gap-4 sm:grid-cols-2">
+               <Field label="Profile picture" htmlFor="add-avatar" error={errors.avatar}>
+                 <Input id="add-avatar" value={form.avatar.startsWith("data:") ? "(uploaded file)" : form.avatar} onChange={(e) => set("avatar", e.target.value)} placeholder="https://…" invalid={!!errors.avatar} />
+               </Field>
+-              <Field label="Banner image" htmlFor="add-banner"><Input id="add-banner" value={form.banner.startsWith("data:") ? "(uploaded file)" : form.banner} onChange={(e) => set("banner", e.target.value)} placeholder="https://…" /></Field>
++              <Field label="Banner image" htmlFor="add-banner" error={errors.banner}><Input id="add-banner" invalid={!!errors.banner} value={form.banner.startsWith("data:") ? "(uploaded file)" : form.banner} onChange={(e) => set("banner", e.target.value)} placeholder="https://…" /></Field>
+             </div>
+             <div className="flex flex-wrap gap-2">
+-              <label className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-xl border border-border-strong px-3 text-sm font-medium text-fg transition hover:bg-surface-2">
+-                Upload picture<input type="file" accept="image/*" className="sr-only" onChange={(e) => void upload("avatar", e.target.files?.[0])} />
+-              </label>
+-              <label className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-xl border border-border-strong px-3 text-sm font-medium text-fg transition hover:bg-surface-2">
+-                Upload banner<input type="file" accept="image/*" className="sr-only" onChange={(e) => void upload("banner", e.target.files?.[0])} />
+-              </label>
++              {!IS_PRODUCTION && <>
++                <label className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-xl border border-border-strong px-3 text-sm font-medium text-fg transition hover:bg-surface-2">
++                  Upload picture<input type="file" accept="image/*" className="sr-only" onChange={(e) => void upload("avatar", e.target.files?.[0])} />
++                </label>
++                <label className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-xl border border-border-strong px-3 text-sm font-medium text-fg transition hover:bg-surface-2">
++                  Upload banner<input type="file" accept="image/*" className="sr-only" onChange={(e) => void upload("banner", e.target.files?.[0])} />
++                </label>
++              </>}
+               {(form.avatar || form.banner) && <Button variant="ghost" size="sm" onClick={() => { set("avatar", ""); set("banner", ""); }}>Clear images</Button>}
+             </div>
+           </fieldset>
+diff --git a/src/app/login-client.tsx b/src/app/login-client.tsx
+index 45eee5fd059389b5e5be85fb43094d98be0bd494..210a9d514df5bebf2ae3c67a198a45d19ecf84d2 100644
+--- a/src/app/login-client.tsx
++++ b/src/app/login-client.tsx
+@@ -63,7 +63,7 @@ function LoginScreen() {
+   const submit = async (e: FormEvent) => {
+     e.preventDefault();
+     const nextErrors: typeof errors = {};
+-    if (!identifier.trim()) nextErrors.identifier = "Enter your username or email.";
++    if (!identifier.trim()) nextErrors.identifier = "Enter your assigned staff username.";
+     if (!password) nextErrors.password = "Enter your password.";
+     setErrors(nextErrors);
+     if (Object.keys(nextErrors).length) return;
+@@ -71,8 +71,9 @@ function LoginScreen() {
+     setFailure(null);
+     try {
+       const user = await login(identifier, password, remember);
+-      toast.success(`Welcome back, ${user.displayName}`, "Signed in to the Pride Haven Staff Portal.");
+-      router.replace(next);
++      // AuthProvider shows the first-login gate instead of mounting this page.
++      // The authenticated effect navigates only after effective access is verified.
++      if (user) toast.success(`Welcome back, ${user.displayName}`, "Signed in to the Pride Haven Staff Portal.");
+     } catch (err) {
+       if (isAuthError(err)) {
+         setFailure({ code: err.code, message: err.message, reason: err.reason, since: err.since });
+@@ -175,8 +176,8 @@ function LoginScreen() {
+                     <span>{failure.message}</span>
+                   </div>
+                 )}
+-                <Field label="Username or email" htmlFor="identifier" error={errors.identifier} required>
+-                  <Input id="identifier" name="identifier" autoComplete="username" value={identifier} onChange={(e) => setIdentifier(e.target.value)} invalid={!!errors.identifier} placeholder="Email or username" leftIcon={<UserRound className="h-4 w-4" />} />
++                <Field label="Username" htmlFor="identifier" hint="Use the staff username assigned by your administrator." error={errors.identifier} required>
++                  <Input id="identifier" name="identifier" autoComplete="username" value={identifier} onChange={(e) => setIdentifier(e.target.value)} invalid={!!errors.identifier} placeholder="Staff username" autoCapitalize="none" spellCheck={false} leftIcon={<UserRound className="h-4 w-4" />} />
+                 </Field>
+                 <Field label="Password" htmlFor="password" error={errors.password} required>
+                   <Input
+@@ -198,7 +199,7 @@ function LoginScreen() {
+                 </Field>
+                 <div className="flex items-center justify-between gap-3">
+                   <Checkbox checked={remember} onChange={setRemember} label="Remember me" />
+-                  <button type="button" onClick={() => toast.info("Password resets are handled by an administrator", "Ask in #staff-help and we'll sort it out.")} className="text-sm font-medium text-accent hover:underline">Forgot password?</button>
++                  <button type="button" onClick={() => toast.info("Password resets are handled by an administrator", "Contact an administrator privately. Never post your password.")} className="text-sm font-medium text-accent hover:underline">Forgot password?</button>
+                 </div>
+                 <Button type="submit" size="lg" fullWidth loading={submitting} rightIcon={<ArrowRight className="h-4 w-4" />}>
+                   {submitting ? "Verifying…" : "Sign in"}
+diff --git a/src/components/layout/app-shell.tsx b/src/components/layout/app-shell.tsx
+index d0b093962f507b54c925864d0a30a169172dae7a..f1f891e65ec98284e20bd2a42c5b8edc678d8384 100644
+--- a/src/components/layout/app-shell.tsx
++++ b/src/components/layout/app-shell.tsx
+@@ -22,7 +22,6 @@ import { TopBar } from "./topbar";
+ import { MobileNav } from "./mobile-nav";
+ import { GlobalSearch } from "./global-search";
+ import { SessionGuard } from "./session-guard";
+-import { PasswordChangeGate } from "./password-gate";
+ import { ImpersonationViewportIndicator } from "./impersonation-viewport-indicator";
+ 
+ /** Breadcrumb + live URL strip (off by default, toggle in Appearance settings). */
+@@ -262,12 +261,6 @@ export function AppShell({ children }: { children: ReactNode }) {
+     );
+   }
+ 
+-  // First-login temporary password: block the dashboard until it's replaced. The server
+-  // independently rejects every other mutation while this flag is set.
+-  if (realUser?.account.mustChangePassword) {
+-    return <PasswordChangeGate />;
+-  }
+-
+   return (
+     // The portal runs in a fixed-height app frame: the window itself never
+     // scrolls. Only <main> scrolls, so the sidebar/header always reach the
+diff --git a/src/components/layout/password-gate.tsx b/src/components/layout/password-gate.tsx
+index 2f10ef39f052d986f34ad6014f3d7fe973b18075..d7ea553760194119b54e8534ecfd180f4ec3f4e0 100644
+--- a/src/components/layout/password-gate.tsx
++++ b/src/components/layout/password-gate.tsx
+@@ -2,47 +2,70 @@
+ 
+ import { useState, type FormEvent } from "react";
+ import { KeyRound, LogOut } from "lucide-react";
+-import { useAuth } from "@/providers/auth-provider";
+ import { authService } from "@/services";
+ import { Button } from "@/components/ui/button";
+ import { Field, Input } from "@/components/ui/form";
+-import { AmbientBackground, Logo } from "@/components/domain/logo";
++import { Logo } from "@/components/domain/logo";
++import { PublicLoginBackground } from "@/components/domain/public-login-background";
+ 
+-/**
+- * Blocks the dashboard until a first-login temporary password is replaced.
+- *
+- * This gate is UX only — the real enforcement is server-side: while
+- * `mustChangePassword` is set, every authenticated API mutation other than the password
+- * change itself is rejected with `password_change_required`.
+- */
+-export function PasswordChangeGate() {
+-  const { realUser, logout, refresh } = useAuth();
++/** Mounted by AuthProvider instead of the login page or the entire portal tree.
++ * The server independently denies protected reads and writes while pending. */
++export function PasswordChangeGate({ userId, logout, refresh }: {
++  userId: string;
++  logout(): Promise<void>;
++  refresh(): Promise<void>;
++}) {
+   const [current, setCurrent] = useState("");
+   const [next, setNext] = useState("");
+   const [confirm, setConfirm] = useState("");
+   const [error, setError] = useState<string | null>(null);
+   const [busy, setBusy] = useState(false);
+ 
++  const [saved, setSaved] = useState(false);
++
+   const submit = async (e: FormEvent) => {
+     e.preventDefault();
+-    if (!current) return setError("Enter your current password.");
+-    if (next.length < 10) return setError("New password must be at least 10 characters.");
+-    if (!/[0-9]/.test(next) || !/[A-Za-z]/.test(next)) return setError("Use a mix of letters and numbers.");
+-    if (next !== confirm) return setError("Passwords don't match.");
++    if (busy) return;
++    if (!saved) {
++      if (!current) return setError("Enter your current password.");
++      if (next.trim().length < 10 || next.length > 200) return setError("Use 10–200 characters, excluding any padding.");
++      if (!/[0-9]/.test(next) || !/[A-Za-z]/.test(next)) return setError("Use a mix of letters and numbers.");
++      if (next.trim() === current.trim()) return setError("Choose a password different from your temporary one.");
++      if (next !== confirm) return setError("Passwords don't match.");
++    }
+     setError(null);
+     setBusy(true);
+     try {
+-      await authService.changePassword(realUser?.id ?? "", current, next);
++      if (!saved) {
++        await authService.changePassword(userId, current, next);
++        setCurrent("");
++        setNext("");
++        setConfirm("");
++        setSaved(true);
++      }
++      // Never clear the restriction on the strength of the POST alone.
+       await refresh();
+     } catch (err) {
+-      setError(err instanceof Error ? err.message : "Unable to change password.");
++      setError(err instanceof Error ? err.message : "Unable to confirm your password change.");
++    } finally {
++      setBusy(false);
++    }
++  };
++
++  const signOut = async () => {
++    setBusy(true);
++    try {
++      await logout();
++    } catch {
++      setError("Unable to confirm sign-out. Please try again.");
++    } finally {
+       setBusy(false);
+     }
+   };
+ 
+   return (
+-    <div className="grid min-h-screen place-items-center bg-bg px-4">
+-      <AmbientBackground />
++    <div className="relative grid min-h-screen place-items-center px-4 py-10">
++      <PublicLoginBackground />
+       <div className="w-full max-w-md animate-fade-up rounded-3xl border border-border-strong bg-surface/80 p-6 shadow-pop backdrop-blur-xl sm:p-8">
+         <div className="flex items-center gap-3">
+           <Logo size={40} />
+@@ -58,18 +81,22 @@ export function PasswordChangeGate() {
+           {error && (
+             <p role="alert" className="rounded-xl border border-danger/30 bg-danger/8 px-3.5 py-2.5 text-sm text-danger">{error}</p>
+           )}
+-          <Field label="Current (temporary) password" htmlFor="gate-current">
+-            <Input id="gate-current" type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} placeholder="••••••••••" />
+-          </Field>
+-          <Field label="New password" htmlFor="gate-next">
+-            <Input id="gate-next" type="password" autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} placeholder="At least 10 characters" />
+-          </Field>
+-          <Field label="Confirm new password" htmlFor="gate-confirm">
+-            <Input id="gate-confirm" type="password" autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} placeholder="Repeat the new password" />
+-          </Field>
++          {saved ? <p role="status" className="text-sm text-muted">Password saved. Waiting for the server to confirm your session.</p> : (
++            <fieldset disabled={busy} className="space-y-4">
++              <Field label="Current (temporary) password" htmlFor="gate-current">
++                <Input id="gate-current" type="password" maxLength={200} autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} placeholder="••••••••••" />
++              </Field>
++              <Field label="New password" htmlFor="gate-next">
++                <Input id="gate-next" type="password" maxLength={200} autoComplete="new-password" value={next} onChange={(e) => setNext(e.target.value)} placeholder="At least 10 characters" />
++              </Field>
++              <Field label="Confirm new password" htmlFor="gate-confirm">
++                <Input id="gate-confirm" type="password" maxLength={200} autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} placeholder="Repeat the new password" />
++              </Field>
++            </fieldset>
++          )}
+           <div className="flex items-center gap-3 pt-1">
+-            <Button type="submit" size="lg" fullWidth loading={busy}>Save and continue</Button>
+-            <Button type="button" variant="ghost" leftIcon={<LogOut className="h-4 w-4" />} onClick={() => void logout()}>Sign out</Button>
++            <Button type="submit" size="lg" fullWidth loading={busy}>{saved ? "Retry session check" : "Save and continue"}</Button>
++            <Button type="button" variant="ghost" leftIcon={<LogOut className="h-4 w-4" />} disabled={busy} onClick={() => void signOut()}>Sign out</Button>
+           </div>
+         </form>
+       </div>
+diff --git a/src/lib/new-staff.ts b/src/lib/new-staff.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..0d7f9974c5f8a329ad266acf21ea9151d6c2a98e
+--- /dev/null
++++ b/src/lib/new-staff.ts
+@@ -0,0 +1,97 @@
++import { IS_PRODUCTION } from "@/config/app.config";
++import type { Role } from "@/lib/types";
++import type { NewStaffInput } from "@/services/types";
++
++/** 24 independent six-bit selections. No predictable prefix or insecure fallback. */
++export function generateTemporaryPassword(): string {
++  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
++  let value: string;
++  do {
++    const bytes = crypto.getRandomValues(new Uint8Array(24));
++    value = Array.from(bytes, (byte) => alphabet[byte & 63]).join("");
++  } while (!/[A-Za-z]/.test(value) || !/[0-9]/.test(value));
++  return value;
++}
++
++export function newStaffForm(now = new Date()) {
++  const two = (n: number) => String(n).padStart(2, "0");
++  return {
++    displayName: "", username: "", discordUsername: "", discordId: "", birthday: "", birthYear: "",
++    staffSince: `${two(now.getUTCMonth() + 1)}-${two(now.getUTCDate())}-${now.getUTCFullYear()}`,
++    role: "junior_mod" as Role, pronouns: "they/them", timezone: "America/New_York",
++    tempPassword: generateTemporaryPassword(), avatar: "", banner: "",
++  };
++}
++
++/** Compare UTC components to reject rollover (e.g. April 31), not to serialize dates. */
++function calendarDate(month: number, day: number, year: number): number | null {
++  const date = new Date(Date.UTC(year, month - 1, day));
++  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
++    ? date.getTime() : null;
++}
++
++export function prepareNewStaff(form: ReturnType<typeof newStaffForm>, allowed: readonly Role[], now = new Date()): {
++  input: NewStaffInput | null;
++  errors: Record<string, string>;
++} {
++  const errors: Record<string, string> = {};
++  const displayName = form.displayName.trim();
++  const username = form.username.trim().toLowerCase();
++  const pronouns = form.pronouns.trim();
++  const timezone = form.timezone.trim();
++  const discordUsername = form.discordUsername.trim();
++  const discordId = form.discordId.trim();
++  const { role, tempPassword } = form;
++  if (displayName.length < 2 || displayName.length > 80) errors.displayName = "Enter a display name of 2–80 characters.";
++  if (!/^[a-z0-9_.-]{3,40}$/.test(username)) errors.username = "3–40 characters: letters, numbers, dots, underscores or hyphens.";
++  if (!pronouns || pronouns.length > 40) errors.pronouns = "Enter pronouns (up to 40 characters).";
++  if (!allowed.includes(role)) errors.role = "Choose a rank you can assign.";
++  try { new Intl.DateTimeFormat("en", { timeZone: timezone }); }
++  catch { errors.timezone = "Choose a valid time zone."; }
++  if (discordUsername || discordId) {
++    if (!discordUsername || discordUsername.length > 100) errors.discordUsername = "Enter the matching Discord username or clear both fields.";
++    if (!/^\d{15,20}$/.test(discordId)) errors.discordId = "Enter the 15–20 digit Discord ID or clear both fields.";
++  }
++
++  const birthday = form.birthday.trim();
++  const staffSince = form.staffSince.trim();
++  const year = form.birthYear.trim();
++  const birthYear = year ? Number(year) : null;
++  const [month, day] = birthday.split("-").map(Number);
++  // February 29 is valid without a birth year; validate it against a leap year.
++  if (!/^\d{2}-\d{2}$/.test(birthday) || calendarDate(month, day, 2000) === null) {
++    errors.birthday = "Enter a valid MM-DD birthday (e.g. 09-12).";
++  }
++  const [joinMonth, joinDay, joinYear] = staffSince.split("-").map(Number);
++  const joined = calendarDate(joinMonth, joinDay, joinYear);
++  if (!/^\d{2}-\d{2}-\d{4}$/.test(staffSince) || joined === null || joined > now.getTime()) {
++    errors.staffSince = "Enter a valid MM-DD-YYYY date that is not in the future.";
++  }
++  if (birthYear !== null) {
++    const born = calendarDate(month, day, birthYear);
++    if (!/^\d{4}$/.test(year) || birthYear < 1900 || birthYear > now.getUTCFullYear()) {
++      errors.birthYear = "Enter a year from 1900 to the current year, or leave it blank.";
++    } else if (!errors.birthday && (born === null || (joined !== null && born > joined))) {
++      errors.birthYear = "The birthday must exist in this year and be on or before the staff join date.";
++    }
++  }
++  if (tempPassword.trim().length < 10 || tempPassword.length > 200 || !/[A-Za-z]/.test(tempPassword) || !/\d/.test(tempPassword)) {
++    errors.tempPassword = "Use 10–200 characters with letters and numbers.";
++  }
++  for (const key of ["avatar", "banner"] as const) {
++    const url = form[key].trim();
++    if (!url || (!IS_PRODUCTION && url.startsWith("data:"))) continue;
++    if (url.length > 700 || !/^https:\/\/(?:[\w-]+\.)*res\.cloudinary\.com\//i.test(url)) {
++      errors[key] = "Use an HTTPS image URL from the portal’s Cloudinary account, or leave this blank.";
++    }
++  }
++  if (Object.keys(errors).length) return { input: null, errors };
++  return {
++    errors,
++    input: {
++      username, displayName, pronouns, timezone, role, birthday, birthYear, staffSince, tempPassword,
++      ...(discordId ? { discordId, discordUsername } : {}),
++      avatar: form.avatar.trim() || null, banner: form.banner.trim() || null,
++    },
++  };
++}
+diff --git a/src/lib/types.ts b/src/lib/types.ts
+index 2df4aecac8f6cb754b9420b92579989130e13334..71834e7e55b32c0bebee589dd563be82adf7fc51 100644
+--- a/src/lib/types.ts
++++ b/src/lib/types.ts
+@@ -52,8 +52,8 @@ export interface StaffMember {
+   id: string;
+   /** Custom mod ID issued to every staff member (used in access tokens). */
+   modId: string;
+-  discordId: string;
+-  discordUsername: string;
++  discordId: string | null;
++  discordUsername: string | null;
+   /** Website login username. */
+   username: string;
+   displayName: string;
+diff --git a/src/providers/auth-provider.tsx b/src/providers/auth-provider.tsx
+index b6e3cd3dceaab5735bd846c48de539d1687e3a1a..7a3edd02276a0f4f9a7dc6b3c29e4a9459a8506d 100644
+--- a/src/providers/auth-provider.tsx
++++ b/src/providers/auth-provider.tsx
+@@ -10,9 +10,11 @@ import { SENSITIVE_PERMISSIONS, evaluatePermission, hasPermission, setPermission
+ import { AuthError } from "@/lib/auth-error";
+ import { auditService, authService, permissionsService, staffService, subscribeToChanges } from "@/services";
+ import { useTheme } from "@/providers/theme-provider";
++import type { AuthIdentity } from "@/services/types";
++import { PasswordChangeGate } from "@/components/layout/password-gate";
+ import { clearLegacyClientAuthStorage, apiStartImpersonation, apiStopImpersonation } from "@/services/api/auth";
+ 
+-export type AuthStatus = "loading" | "authenticated" | "unauthenticated";
++export type AuthStatus = "loading" | "password_change_required" | "authenticated" | "unauthenticated";
+ 
+ /**
+  * Canonical fingerprint of a permission-override list. Store commits (audit writes,
+@@ -49,7 +51,7 @@ interface AuthContextValue {
+   realUser: StaffMember | null;
+   status: AuthStatus;
+   sessionError: string | null;
+-  login(identifier: string, password: string, remember: boolean): Promise<StaffMember>;
++  login(identifier: string, password: string, remember: boolean): Promise<StaffMember | null>;
+   loginWithDiscord(next?: string): Promise<void>;
+   logout(): Promise<void>;
+   refresh(): Promise<void>;
+@@ -95,6 +97,8 @@ export function AuthProvider({
+   const { activateAppearance, deactivateAppearance } = useTheme();
+   const [realUser, setRealUser] = useState<StaffMember | null>(null);
+   const [status, setStatus] = useState<AuthStatus>(autoValidate ? "loading" : "unauthenticated");
++  const [pendingId, setPendingId] = useState<string | null>(null);
++  const identitySequence = useRef(0);
+   const [sessionError, setSessionError] = useState<string | null>(null);
+   const [demoRole, setDemoRoleState] = useState<Role | null>(null);
+   const [impersonating, setImpersonating] = useState<StaffMember | null>(null);
+@@ -120,7 +124,8 @@ export function AuthProvider({
+     return identity && IS_PRODUCTION ? { ...identity, effectivePermissions: permissionSnapshot?.permissions ?? [] } : identity;
+   }, [impersonating, realUser, permissionSnapshot]);
+ 
+-  const appearanceAccountId = user?.id ?? null;
++  const blocked = IS_PRODUCTION && status === "authenticated" && (!permissionSnapshot || permissionError);
++  const appearanceAccountId = blocked ? null : user?.id ?? null;
+   // Layout cleanup resets document appearance before a public route can paint.
+   useLayoutEffect(() => {
+     if (!dashboardAppearance) return;
+@@ -147,6 +152,62 @@ export function AuthProvider({
+ 
+   const permissionCatalog = useMemo(() => IS_PRODUCTION ? permissionSnapshot?.catalog ?? [] : PERMISSION_CATALOG.map((g) => ({ ...g, items: g.items.filter((p) => !SENSITIVE_PERMISSIONS.includes(p.id) || evaluatePermission(user ? { id: user.id, role: user.role, status: user.account.status } : null, p.id, overrides)) })).filter((g) => g.items.length > 0), [permissionSnapshot, user, overrides]);
+ 
++  const clearAccess = useCallback(() => {
++    ++requestSequence.current;
++    activeCheck.current?.abort();
++    snapshotRef.current = null;
++    setPermissionSnapshot(null);
++    setPermissionError(false);
++    setPermissionChecking(false);
++    setImpersonating(null);
++    setImpersonationMode(null);
++    setImpersonationId(null);
++    invalidateAsyncCache();
++  }, []);
++
++  // One boundary for login, page reload and password replacement. A restricted
++  // identity never becomes the current staff profile or starts permission polling.
++  const acceptIdentity = useCallback((identity: AuthIdentity | null, newLogin = false) => {
++    const member = identity && !("kind" in identity) ? identity : null;
++    const pending = identity && (!member || (!IS_PRODUCTION && member.account.mustChangePassword));
++    const profile = pending ? null : member;
++    const previous = snapshotRef.current?.user;
++    if (newLogin || !profile || (previous && (previous.id !== profile.id || previous.tokenVersion !== profile.account.tokenVersion))) {
++      clearAccess();
++    }
++    setPendingId(pending ? identity.id : null);
++    setRealUser(profile);
++    setStatus(pending ? "password_change_required" : profile ? "authenticated" : "unauthenticated");
++    setDemoRoleState(profile ? authService.getDemoRole() : null);
++    const session = identity ? authService.getSession() : null;
++    setSessionExpiresAt(session?.expiresAt ?? null);
++    setTokenVersion(session?.tokenVersion ?? profile?.account.tokenVersion ?? null);
++    return profile;
++  }, [clearAccess]);
++
++  const refresh = useCallback(async () => {
++    const sequence = ++identitySequence.current;
++    setSessionError(null);
++    try {
++      const current = await authService.getCurrentUser();
++      if (sequence !== identitySequence.current) return;
++      if (pendingId && current && current.id !== pendingId) {
++        acceptIdentity(null);
++        setSessionError("Your staff session changed. Sign in again to continue.");
++        return;
++      }
++      acceptIdentity(current);
++    } catch (error) {
++      if (sequence !== identitySequence.current) return;
++      acceptIdentity(null);
++      if (error instanceof AuthError && (error.code === "account_disabled" || error.code === "account_terminated")) {
++        setSessionError(error.message);
++        throw error;
++      }
++      setSessionError(error instanceof Error ? error.message : "The backend session could not be checked. Try again.");
++    }
++  }, [acceptIdentity, pendingId]);
++
+   const revalidatePermissions = useCallback(async (): Promise<boolean> => {
+     const sequence = ++requestSequence.current;
+     activeCheck.current?.abort();
+@@ -160,11 +221,14 @@ export function AuthProvider({
+       const changed = permissionSnapshotFingerprint(snapshotRef.current) !== permissionSnapshotFingerprint(next);
+       if (changed) {
+         const current = await authService.getCurrentUser();
+-        if (!current || current.id !== next.user.id) {
+-          setPermissionSnapshot(null);
+-          snapshotRef.current = null;
+-          setRealUser(null);
+-          setStatus("unauthenticated");
++        if (sequence !== requestSequence.current) return false;
++        if (current && "kind" in current) {
++          acceptIdentity(current);
++          return false;
++        }
++        if (!current || current.id !== next.user.id || current.role !== next.user.rank || next.user.accountStatus !== "active"
++          || (!next.impersonating && current.account.tokenVersion !== next.user.tokenVersion)) {
++          acceptIdentity(null);
+           setSessionError("Your backend session is no longer valid. Sign in again to continue.");
+           return false;
+         }
+@@ -196,15 +260,15 @@ export function AuthProvider({
+       if (sequence !== requestSequence.current) return false;
+       setPermissionError(true);
+       invalidateAsyncCache();
+-      if (error instanceof ApiError && error.status === 401) {
+-        setPermissionSnapshot(null);
+-        snapshotRef.current = null;
+-        setRealUser(null);
+-        setStatus("unauthenticated");
++      if (error instanceof ApiError && error.code === "password_change_required") {
++        // A previously open tab can encounter a newly restricted session.
++        clearAccess();
++        await refresh().catch(() => undefined);
++      } else if (error instanceof ApiError && error.status === 401) {
++        acceptIdentity(null);
+         setSessionError("Your backend session expired. Sign in again to continue.");
+       } else if (error instanceof AuthError && (error.code === "account_disabled" || error.code === "account_terminated")) {
+-        setRealUser(null);
+-        setStatus("unauthenticated");
++        acceptIdentity(null);
+         setSessionError(error.message);
+       }
+       return false;
+@@ -212,7 +276,7 @@ export function AuthProvider({
+       clearTimeout(timeout);
+       if (sequence === requestSequence.current) setPermissionChecking(false);
+     }
+-  }, []);
++  }, [acceptIdentity, clearAccess, refresh]);
+ 
+   useEffect(() => {
+     if (!IS_PRODUCTION || status !== "authenticated") return;
+@@ -234,7 +298,7 @@ export function AuthProvider({
+       window.removeEventListener("online", refreshVisible);
+       document.removeEventListener("visibilitychange", visibility);
+     };
+-  }, [status, revalidatePermissions]);
++  }, [status, revalidatePermissions, realUser?.id, realUser?.account.tokenVersion]);
+ 
+   // Mask existing content, including portals, while current permissions are checked.
+   // Keep mounted state on an unchanged revision; changed revisions remount below.
+@@ -259,22 +323,13 @@ export function AuthProvider({
+ 
+   useEffect(() => {
+     const onSessionExpired = () => {
+-      setRealUser(null);
+-      setImpersonating(null);
+-      setImpersonationMode(null);
+-      setImpersonationId(null);
+-      setPermissionSnapshot(null);
+-      snapshotRef.current = null;
+-      setPermissionError(false);
+-      setSessionExpiresAt(null);
+-      setTokenVersion(null);
+-      setStatus("unauthenticated");
++      ++identitySequence.current;
++      acceptIdentity(null);
+       setSessionError("Your backend session expired. Sign in again to continue.");
+-      invalidateAsyncCache();
+     };
+     window.addEventListener("ph:session-expired", onSessionExpired);
+     return () => window.removeEventListener("ph:session-expired", onSessionExpired);
+-  }, []);
++  }, [acceptIdentity]);
+ 
+   const reloadOverrides = useCallback(async () => {
+     if (IS_PRODUCTION) { await revalidatePermissions(); return; }
+@@ -298,45 +353,6 @@ export function AuthProvider({
+     }
+   }, [revalidatePermissions]);
+ 
+-  const refresh = useCallback(async () => {
+-    setSessionError(null);
+-    try {
+-      const current = await authService.getCurrentUser();
+-      setRealUser(current);
+-      setStatus(current ? "authenticated" : "unauthenticated");
+-      setDemoRoleState(authService.getDemoRole());
+-      const session = authService.getSession();
+-      setSessionExpiresAt(session?.expiresAt ?? null);
+-      setTokenVersion(session?.tokenVersion ?? current?.account.tokenVersion ?? null);
+-      if (!current) {
+-        setImpersonating(null);
+-        setImpersonationMode(null);
+-        setImpersonationId(null);
+-        setPermissionSnapshot(null);
+-        snapshotRef.current = null;
+-        setPermissionError(false);
+-        invalidateAsyncCache();
+-      }
+-    } catch (error) {
+-      setRealUser(null);
+-      setImpersonating(null);
+-      setImpersonationMode(null);
+-      setImpersonationId(null);
+-      setPermissionSnapshot(null);
+-      snapshotRef.current = null;
+-      setPermissionError(false);
+-      setSessionExpiresAt(null);
+-      setTokenVersion(null);
+-      invalidateAsyncCache();
+-      setStatus("unauthenticated");
+-      if (error instanceof AuthError && (error.code === "account_disabled" || error.code === "account_terminated")) {
+-        setSessionError(error.message);
+-        throw error;
+-      }
+-      setSessionError(error instanceof Error ? error.message : "The backend session could not be checked. Try again.");
+-    }
+-  }, []);
+-
+   // All environments validate through their selected service boundary on mount.
+   // Production's service checks the external HttpOnly-cookie session before rendering.
+   useEffect(() => {
+@@ -350,7 +366,9 @@ export function AuthProvider({
+     if (!IS_PRODUCTION && status === "authenticated") void reloadOverrides();
+   }, [status, reloadOverrides]);
+ 
+-  useEffect(() => subscribeToChanges(() => void reloadOverrides()), [reloadOverrides]);
++  useEffect(() => {
++    if (status === "authenticated") return subscribeToChanges(() => void reloadOverrides());
++  }, [status, reloadOverrides]);
+ 
+   /* Access-token countdown. At zero ask the server: a still-valid session may
+    * have been renewed in another tab or transparently on a recent request. */
+@@ -364,17 +382,13 @@ export function AuthProvider({
+     const tick = () => {
+       const left = Math.max(0, Math.ceil((new Date(sessionExpiresAt).getTime() - Date.now()) / 1000));
+       setSecondsRemaining(left);
+-      if (left === 0 && realUser && !expiryCheck.current) {
++      if (left === 0 && (realUser || pendingId) && !expiryCheck.current) {
+         expiryCheck.current = true;
++        const sequence = identitySequence.current;
+         void authService.getCurrentUser().then((current) => {
++          if (sequence !== identitySequence.current) return;
+           const session = authService.getSession();
+-          if (current && session && Date.parse(session.expiresAt) > Date.now()) {
+-            setSessionExpiresAt(session.expiresAt);
+-            setTokenVersion(session.tokenVersion);
+-          } else {
+-            setRealUser(null);
+-            setStatus("unauthenticated");
+-          }
++          acceptIdentity(current && session && Date.parse(session.expiresAt) > Date.now() ? current : null);
+         }).catch(() => {
+           // Transient failure: keep the warning visible; do not claim renewal.
+           expiryCheck.current = false;
+@@ -384,26 +398,14 @@ export function AuthProvider({
+     tick();
+     const t = setInterval(tick, 1000);
+     return () => clearInterval(t);
+-  }, [sessionExpiresAt, realUser]);
++  }, [sessionExpiresAt, realUser, pendingId, acceptIdentity]);
+ 
+   const login = useCallback(async (identifier: string, password: string, remember: boolean) => {
+     setSessionError(null);
+-    const u = await authService.login(identifier, password, remember);
+-    setImpersonating(null);
+-    setImpersonationMode(null);
+-    setImpersonationId(null);
+-    setPermissionSnapshot(null);
+-    snapshotRef.current = null;
+-    setPermissionError(false);
+-    setRealUser(u);
+-    invalidateAsyncCache();
+-    setStatus("authenticated");
+-    setDemoRoleState(authService.getDemoRole());
+-    const session = authService.getSession();
+-    setSessionExpiresAt(session?.expiresAt ?? null);
+-    setTokenVersion(session?.tokenVersion ?? u.account.tokenVersion);
+-    return u;
+-  }, []);
++    const sequence = ++identitySequence.current;
++    const identity = await authService.login(identifier, password, remember);
++    return sequence === identitySequence.current ? acceptIdentity(identity, true) : null;
++  }, [acceptIdentity]);
+ 
+   const loginWithDiscord = useCallback(async (next?: string) => {
+     await authService.loginWithDiscord(next);
+@@ -414,17 +416,11 @@ export function AuthProvider({
+     // immediately, before the network sign-out and before Login can render.
+     deactivateAppearance();
+     await authService.logout();
+-    setRealUser(null);
+-    setImpersonating(null);
+-    setImpersonationMode(null);
+-    setImpersonationId(null);
+-    setDemoRoleState(null);
+-    setSessionExpiresAt(null);
++    ++identitySequence.current;
++    acceptIdentity(null);
+     setSessionError(null);
+-    setStatus("unauthenticated");
+-    setPermissionSnapshot(null); snapshotRef.current = null; invalidateAsyncCache();
+     if (typeof window !== "undefined") window.localStorage.removeItem(APP_CONFIG.storage.impersonation);
+-  }, [deactivateAppearance]);
++  }, [acceptIdentity, deactivateAppearance]);
+ 
+   const setDemoRole = useCallback(
+     async (role: Role | null) => {
+@@ -546,7 +542,9 @@ export function AuthProvider({
+     [user, realUser, status, sessionError, login, loginWithDiscord, logout, refresh, can, canAny, demoRole, setDemoRole, updateProfile, impersonating, impersonationMode, impersonationId, startImpersonation, stopImpersonation, sessionExpiresAt, tokenVersion, secondsRemaining, extendSession, permissionCatalog, overrides, reloadOverrides],
+   );
+ 
+-  const blocked = IS_PRODUCTION && status === "authenticated" && (!permissionSnapshot || permissionError);
++  // No portal descendants (including theme activation and notifications) while
++  // the only allowed actions are password replacement, session check and logout.
++  if (pendingId) return <PasswordChangeGate key={pendingId} userId={pendingId} logout={logout} refresh={refresh} />;
+   return <AuthContext.Provider value={value}>
+     {blocked ? <div role="status" className="p-8 text-center">
+       <p>{permissionError ? "Access could not be verified. Protected content is hidden." : "Checking access…"}</p>
+diff --git a/src/services/api/auth.ts b/src/services/api/auth.ts
+index 06827e368938655cd4632dc529be15b84e8b201a..f3f418cb3732f60513a033c8b96c130cf6b6407e 100644
+--- a/src/services/api/auth.ts
++++ b/src/services/api/auth.ts
+@@ -29,6 +29,7 @@ type SessionResponse = (
+   | { authenticated: true; user: unknown }
+ ) & {
+   impersonating?: unknown;
++  mustChangePassword?: boolean;
+   expiresAt?: string;
+   sessionExpiresAt?: string;
+   tokenExpiresAt?: string;
+@@ -92,7 +93,7 @@ function isStaffMember(value: unknown): value is StaffMember {
+ }
+ 
+ function parseApiUser(value: unknown): ApiUser {
+-  if (!isRecord(value) || !isText(value.id)) {
++  if (!isRecord(value) || !isText(value.id) || !value.id.trim()) {
+     throw new ApiError(502, "The service returned an incomplete session identity.", "invalid_response");
+   }
+   const rankValue = value.rank ?? value.role;
+@@ -123,6 +124,9 @@ function parseSessionResponse(value: unknown): SessionResponse {
+   if (!isRecord(value) || typeof value.authenticated !== "boolean") {
+     throw new ApiError(502, "The session service returned an unsupported response.", "invalid_response");
+   }
++  if (value.mustChangePassword !== undefined && typeof value.mustChangePassword !== "boolean") {
++    throw new ApiError(502, "The session password state could not be verified.", "invalid_response");
++  }
+   if (value.authenticated === false && value.user !== null) {
+     throw new ApiError(502, "The session service did not return the expected unauthenticated response.", "invalid_response");
+   }
+@@ -227,12 +231,7 @@ export const apiAuthService: AuthService = {
+   async login(identifier, password, remember) {
+     let response: unknown;
+     try {
+-      // Verified live contract (2026-10-01): POST /auth/login requires
+-      // `{ "username": string, "password": string, "remember"?: boolean }`.
+-      // Any other field name (for example the previous `identifier`) is rejected
+-      // with 400 {"error":"`username` is required.","code":"bad_request"}.
+-      // Invalid credentials return 401 {"error":"Invalid username or password.","code":"unauthorized"}
+-      // and set no cookie.
++      // Local staff accounts use the assigned username, not an email or Discord name.
+       response = await apiCall<unknown>("/auth/login", {
+         method: "POST",
+         body: JSON.stringify({ username: identifier.trim(), password, remember }),
+@@ -249,10 +248,15 @@ export const apiAuthService: AuthService = {
+     }
+     const session = apiAuthService.getSession();
+     const metadata = isRecord(response) ? response : {};
++    if ((isRecord(metadata.user) && typeof metadata.user.id === "string" && metadata.user.id !== user.id)
++      || (metadata.mustChangePassword === true && !("kind" in user))) {
++      setSessionMeta(null);
++      throw new AuthError("server_error", "The sign-in and session identities did not match. Sign in again.");
++    }
+     if (!session && typeof metadata.expiresAt === "string") {
+       rememberSession({
+         id: user.id,
+-        tokenVersion: user.account.tokenVersion,
++        tokenVersion: "kind" in user ? user.tokenVersion : user.account.tokenVersion,
+         tokenExpiresAt: typeof metadata.tokenExpiresAt === "string" ? metadata.tokenExpiresAt : undefined,
+         sessionExpiresAt: typeof metadata.sessionExpiresAt === "string" ? metadata.sessionExpiresAt : undefined,
+       }, metadata.expiresAt, remember);
+@@ -307,14 +311,34 @@ export const apiAuthService: AuthService = {
+     }
+     const claims = sessionUser(payload);
+     const fullProfile = isStaffMember(payload.user) ? payload.user : null;
+-    if (fullProfile && fullProfile.id !== claims.id) throw new ApiError(502, "The service returned a mismatched staff identity.", "invalid_response");
+-    const profile: StaffMember = fullProfile ?? await fetchStaffIdentity(claims.id);
+-    rememberSession({
++    const timing = {
+       ...claims,
+       tokenExpiresAt: claims.tokenExpiresAt ?? payload.tokenExpiresAt,
+       sessionExpiresAt: claims.sessionExpiresAt ?? payload.sessionExpiresAt,
+-      tokenVersion: claims.tokenVersion ?? payload.tokenVersion ?? profile.account.tokenVersion,
+-    }, payload.expiresAt);
++      tokenVersion: payload.tokenVersion ?? claims.tokenVersion ?? fullProfile?.account.tokenVersion,
++    };
++    // Check the session flag BEFORE the partial-identity fallback. A password-only
++    // identity is deliberately not a profile and cannot request /staff/:id.
++    const pending = payload.mustChangePassword === true || (!payload.impersonating &&
++      (claims.mustChangePassword === true || fullProfile?.account.mustChangePassword === true));
++    if (pending) {
++      const status = claims.accountStatus ?? fullProfile?.account.status;
++      if (!claims.rank || status !== "active" || !isFiniteNumber(timing.tokenVersion)) {
++        setSessionMeta(null);
++        throw new ApiError(502, "The temporary staff session could not be verified.", "invalid_response");
++      }
++      rememberSession(timing, payload.expiresAt);
++      return { kind: "password_change_required", id: claims.id, tokenVersion: timing.tokenVersion };
++    }
++    const profile = fullProfile ?? await fetchStaffIdentity(claims.id);
++    if (profile.account.status !== "active" || !profile.id.trim()) {
++      setSessionMeta(null);
++      throw new ApiError(502, "The session did not identify an active staff member.", "invalid_response");
++    }
++    rememberSession({ ...timing, tokenVersion: timing.tokenVersion ?? profile.account.tokenVersion }, payload.expiresAt);
++    if (!payload.impersonating && profile.account.mustChangePassword) {
++      return { kind: "password_change_required", id: profile.id, tokenVersion: profile.account.tokenVersion };
++    }
+     return profile;
+   },
+ 
+diff --git a/src/services/api/staff.ts b/src/services/api/staff.ts
+index 698bc372a4e5694c1e8e627f14f4993ad3eac4ac..a028166555e942efbd872f68ed451049521c63cd 100644
+--- a/src/services/api/staff.ts
++++ b/src/services/api/staff.ts
+@@ -57,13 +57,12 @@ export const apiStaffService: StaffService = {
+   },
+   async add(input: NewStaffInput) {
+     const result = requireApiObject(await governanceRequest<unknown>("/staff", { method: "POST", body: JSON.stringify(input) }), "Staff-creation service");
+-    if (typeof result.staff !== "string" || !result.staff || typeof result.modId !== "string" || !result.modId || typeof result.tempPassword !== "string" || !result.tempPassword) {
+-      throw new ApiError(502, "The staff-creation service did not return the created identity and one-time credential.", "invalid_response");
++    if (typeof result.staff !== "string" || !result.staff || typeof result.modId !== "string" || !result.modId) {
++      throw new ApiError(502, "The service did not confirm the created identity. Check the roster before retrying.", "invalid_response");
+     }
+-    const staff = requireApiEntity<StaffMember>(await governanceRequest<unknown>(`/staff/${encodeURIComponent(result.staff)}`), "staff", "Staff service");
+-    // The one-time password rides along for the creating admin to hand over securely.
+-    (staff as StaffMember & { tempPassword?: string }).tempPassword = result.tempPassword;
+-    return staff;
++    // Creation is confirmed by the receipt. A later directory read must not turn
++    // success into a retry, and credentials must never enter the staff cache.
++    return { id: result.staff, modId: result.modId };
+   },
+ };
+ 
+diff --git a/src/services/mock/staff.ts b/src/services/mock/staff.ts
+index 14f9f082b6e6c41a09fe28d7d998b41e8a9af488..ae5abdad24b159c872df6489bd6402a75842f1b1 100644
+--- a/src/services/mock/staff.ts
++++ b/src/services/mock/staff.ts
+@@ -151,28 +151,31 @@ export const mockStaffService: StaffService = {
+     const state = getState();
+     const username = input.username.trim().toLowerCase();
+     if (state.staff.some((s) => s.username === username)) throw new Error("A staff member with that website username already exists.");
+-    if (state.staff.some((s) => s.discordUsername.toLowerCase() === input.discordUsername.trim().toLowerCase())) throw new Error("A staff member with that Discord username already exists.");
+-    if (!/^\d{15,20}$/.test(input.discordId.trim())) throw new Error("Discord ID must be the 15–20 digit snowflake from the member's profile.");
++    const discordUsername = input.discordUsername?.trim() || null;
++    const discordId = input.discordId?.trim() || null;
++    if (!!discordUsername !== !!discordId) throw new Error("Provide both Discord fields or neither.");
++    if (discordId && !/^\d{15,20}$/.test(discordId)) throw new Error("Discord ID must be a 15–20 digit snowflake.");
++    if (discordId && state.staff.some((s) => s.discordId === discordId)) throw new Error("That Discord ID is already linked.");
+     if (input.tempPassword.length < 10) throw new Error("Temporary password must be at least 10 characters.");
+     const nextNumber = Math.max(...state.staff.map((s) => Number(s.id.replace("PH-", "")) || 0), 19) + 1;
+     const id = `PH-${String(nextNumber).padStart(4, "0")}`;
+     const member: StaffMember = {
+       id,
+       modId: id,
+-      discordId: input.discordId.trim(),
+-      discordUsername: input.discordUsername.trim(),
++      discordId,
++      discordUsername,
+       username,
+       displayName: input.displayName.trim(),
+-      email: input.email?.trim() || `${username}@pridehaven.gg`,
++      email: input.email?.trim() || "",
+       avatar: input.avatar?.trim() || avatarUrl(input.displayName),
+       banner: input.banner?.trim() || bannerUrl(input.displayName),
+       account: { status: "active", statusReason: null, statusSince: null, tokenVersion: 1, mustChangePassword: true },
+       pronouns: input.pronouns,
+       role: input.role as Role,
+       status: "active",
+-      staffSince: nowIso(),
+-      birthday: "01-01",
+-      birthYear: null,
++      staffSince: input.staffSince,
++      birthday: input.birthday,
++      birthYear: input.birthYear ?? null,
+       birthdayVisible: false,
+       timezone: input.timezone,
+       bio: "New to the team; bio coming soon.",
+diff --git a/src/services/types.ts b/src/services/types.ts
+index d5e20cd5df461ea48b7413df024073fc4ba57f90..0485d867a4fc334fa50dc32e72263a37e5e49bcb 100644
+--- a/src/services/types.ts
++++ b/src/services/types.ts
+@@ -24,8 +24,9 @@ import type { ApplicationForm, ApplicationFormInput, ApplicationManagerSnapshot,
+ export interface NewStaffInput {
+   displayName: string;
+   username: string;
+-  discordUsername: string;
+-  discordId: string;
++  /** Omit both for a local account; a Discord link needs the pair. */
++  discordUsername?: string;
++  discordId?: string;
+   email?: string;
+   role: Role;
+   pronouns: string;
+@@ -42,12 +43,19 @@ export interface NewStaffInput {
+   mentorId?: string | null;
+ }
+ 
++/** A validated first-login session is not a usable dashboard profile. */
++export type AuthIdentity = StaffMember | {
++  kind: "password_change_required";
++  id: string;
++  tokenVersion: number;
++};
++
+ export interface AuthService {
+   /** Throws `AuthError` with a specific code for disabled/terminated accounts. */
+-  login(identifier: string, password: string, remember: boolean): Promise<StaffMember>;
++  login(identifier: string, password: string, remember: boolean): Promise<AuthIdentity>;
+   logout(): Promise<void>;
+   getSession(): Session | null;
+-  getCurrentUser(): Promise<StaffMember | null>;
++  getCurrentUser(): Promise<AuthIdentity | null>;
+   updateProfile(userId: string, patch: Partial<Pick<StaffMember, "displayName" | "pronouns" | "bio" | "timezone" | "birthdayVisible" | "avatar" | "banner">>): Promise<StaffMember>;
+   changePassword(userId: string, current: string, next: string): Promise<void>;
+   getDemoRole(): Role | null;
+@@ -97,7 +105,7 @@ export interface StaffService {
+   changeStanding(staffId: string, standing: Standing, score: number, actorId: string, note: string): Promise<StaffMember>;
+   setStatus(staffId: string, status: StaffStatus, actorId: string, note: string): Promise<StaffMember>;
+   remove(staffId: string, actorId: string, note: string): Promise<void>;
+-  add(input: NewStaffInput, actorId: string): Promise<StaffMember>;
++  add(input: NewStaffInput, actorId: string): Promise<Pick<StaffMember, "id" | "modId">>;
+ }
+ 
+ export interface EvaluationService {
+diff --git a/tests/first-login.behavior.test.mjs b/tests/first-login.behavior.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ad91d7202accf51edaaf3093ce7a6ca744b68a20
+--- /dev/null
++++ b/tests/first-login.behavior.test.mjs
+@@ -0,0 +1,206 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import React from "react";
++import { browserDom, iconStub, mount } from "./helpers/dom.mjs";
++import { loader } from "./helpers/load-ts.mjs";
++
++const origin = "https://api.example.test";
++const env = { NODE_ENV: "production", NEXT_PUBLIC_API_URL: origin };
++const json = (body, status = 200) => Response.json(body, { status });
++const expiresAt = "2099-01-01T00:00:00.000Z";
++const id = "staff_test";
++const identity = { id, rank: "moderator", accountStatus: "active", tokenVersion: 1, mustChangePassword: true };
++const pending = { authenticated: true, user: identity, expiresAt, mustChangePassword: true, permissions: [] };
++const profile = {
++  id, modId: "PH-0004", username: "test.moderator", displayName: "Test Moderator", role: identity.rank,
++  discordId: null, discordUsername: null, email: "", avatar: null, banner: null, pronouns: "they/them",
++  status: "active", staffSince: "02-29-2024", birthday: "02-29", birthYear: null, birthdayVisible: false,
++  timezone: "UTC", bio: "", standing: "good", standingScore: null, standingHistory: [], trainingProgress: 0,
++  statistics: {
++    reportsHandled: 0, ticketsHandled: 0, moderations: 0, messages30d: 0, voiceHours30d: 0, activityScore: 0,
++    avgResponseMinutes: 0, activityTrend: [], hourly: [], actionMix: { warnings: 0, mutes: 0, kicks: 0, bans: 0 },
++  },
++  account: { status: "active", statusReason: null, statusSince: null, tokenVersion: 2, mustChangePassword: false },
++  createdAt: "2024-02-29T00:00:00Z", updatedAt: "2024-02-29T00:00:00Z",
++};
++const signedOut = { authenticated: false, user: null };
++const full = { authenticated: true, user: profile, expiresAt, tokenVersion: 2, mustChangePassword: false };
++const snapshot = {
++  user: { id, rank: profile.role, accountStatus: "active", tokenVersion: 2 },
++  impersonating: null, impersonationMode: null, impersonationId: null, invalidImpersonation: false,
++  revision: "test", catalog: [], permissions: ["view:dashboard"],
++};
++
++// Mount the real production auth adapter, provider, password form and notifications.
++// Only routing, icons and the network boundary are substituted.
++async function render(t, respond, loginPage = false) {
++  const dom = browserDom(loginPage ? "https://portal.example.test/" : "https://portal.example.test/dashboard");
++  const oldFetch = globalThis.fetch;
++  const oldCustomEvent = globalThis.CustomEvent;
++  globalThis.CustomEvent = dom.window.CustomEvent;
++  const calls = [];
++  const navigation = [];
++  const router = { replace: (path) => navigation.push(path) };
++  globalThis.fetch = async (url, init) => {
++    assert.ok(url.startsWith(`${origin}/api/`));
++    const path = url.slice(`${origin}/api`.length);
++    calls.push(path);
++    if (path === "/notifications") return json({ notifications: [] });
++    return respond(path, init);
++  };
++  let page;
++  t.after(async () => { await page?.unmount(); globalThis.fetch = oldFetch; globalThis.CustomEvent = oldCustomEvent; dom.restore(); });
++  const services = {};
++  const load = loader({ env, stubs: {
++    "@/services": services, "lucide-react": iconStub(),
++    "next/navigation": { useRouter: () => router, useSearchParams: () => new URLSearchParams() },
++    "next/link": ({ children, ...props }) => React.createElement("a", props, children),
++  } });
++  Object.assign(services, load("src/services/index.ts"));
++  const { AuthProvider, useAuth } = load("src/providers/auth-provider.tsx");
++  const { ThemeProvider } = load("src/providers/theme-provider.tsx");
++  const { NotificationsProvider } = load("src/providers/notifications-provider.tsx");
++  const { ToastProvider } = load("src/components/ui/toast.tsx");
++  const { LoginClient } = load("src/app/login-client.tsx");
++  function Protected() {
++    const { can, user, status } = useAuth();
++    return status === "authenticated" && user && can("view:dashboard") ? React.createElement("main", null, "Staff dashboard") : null;
++  }
++  const el = React.createElement;
++  const child = loginPage ? el(LoginClient) : el(NotificationsProvider, null, el(Protected));
++  page = await mount(el(ThemeProvider, null, el(ToastProvider, null, el(AuthProvider, { dashboardAppearance: !loginPage }, child))),
++    { settleMs: 120, steps: 2 });
++  assert.deepEqual(page.errors, []);
++  const field = (selector) => page.container.querySelector(selector);
++  const password = load("src/lib/new-staff.ts").generateTemporaryPassword;
++  return { page, field, password, calls, navigation, services };
++}
++
++test("username login validates the cookie first and presents only the change form; sign-out needs no permissions", async (t) => {
++  let state = signedOut;
++  let sentUsername = false;
++  const { page, calls, navigation, field, password } = await render(t, (path, init) => {
++    if (path === "/auth/session") return json(state);
++    if (path === "/auth/login") {
++      const body = JSON.parse(init.body);
++      sentUsername = body.username === profile.username && !("email" in body) && init.credentials === "include";
++      state = pending;
++      return json({ user: identity, mustChangePassword: true });
++    }
++    if (path === "/auth/logout") { state = signedOut; return json({ ok: true }); }
++    return json({}, 403);
++  }, true);
++  assert.equal(field('label[for="identifier"]').textContent.includes("Username"), true);
++  assert.doesNotMatch(field("#identifier").placeholder, /email/i);
++  await page.type(field("#identifier"), ` ${profile.username} `);
++  await page.type(field("#password"), password());
++  await page.submit(field("form"));
++  assert.ok(sentUsername);
++  assert.ok(field("#gate-current"));
++  assert.equal(field("#identifier"), null);
++  assert.deepEqual(calls, ["/auth/session", "/auth/login", "/auth/session"]);
++  assert.deepEqual(navigation, []);
++  await page.click(() => [...document.querySelectorAll("button")].find((b) => b.textContent.includes("Sign out")));
++  assert.ok(field("#identifier"));
++  assert.deepEqual(calls.slice(3), ["/auth/logout", "/auth/session"]);
++});
++
++test("direct portal access: no profile, permission, theme or notifications until successful rotation and session recheck", async (t) => {
++  let state = pending;
++  let expected;
++  const { page, calls, field, password, services } = await render(t, (path, init) => {
++    if (path === "/auth/session") return json(state);
++    if (path === "/auth/password") {
++      if (JSON.parse(init.body).current !== expected) return json({ code: "forbidden", error: "Current password is incorrect." }, 403);
++      state = full;
++      return json({ ok: true });
++    }
++    if (path === "/permissions/effective") return json(snapshot);
++    return json({}, 503);
++  });
++  window.dispatchEvent(new Event("focus"));
++  window.dispatchEvent(new Event("online"));
++  await page.settle(120, 2);
++  assert.deepEqual(calls, ["/auth/session"]);
++  assert.ok(field("#gate-current"));
++  assert.equal(field("main"), null);
++  expected = password();
++  const next = password();
++  await page.type(field("#gate-current"), password());
++  await page.type(field("#gate-next"), next);
++  await page.type(field("#gate-confirm"), password());
++  await page.submit(field("form"));
++  assert.match(page.text(), /don't match/);
++  assert.deepEqual(calls, ["/auth/session"]);
++  await page.type(field("#gate-confirm"), next);
++  await page.submit(field("form"));
++  assert.match(page.text(), /incorrect/);
++  assert.deepEqual(calls, ["/auth/session", "/auth/password"]);
++  await page.type(field("#gate-current"), expected);
++  await page.submit(field("form"));
++  assert.ok(await page.waitFor(() => field("main") && calls.includes("/notifications")));
++  assert.deepEqual(calls.slice(2, 6), ["/auth/password", "/auth/session", "/permissions/effective", "/auth/session"]);
++  assert.ok(calls.indexOf("/settings") > 5);
++  assert.ok(calls.indexOf("/notifications") > 5);
++  assert.equal(services.authService.getSession()?.tokenVersion, 2);
++  assert.equal(field("#gate-current"), null);
++  assert.deepEqual(page.errors, []);
++});
++
++test("a successful POST alone never authorizes access; retry rechecks the session without resubmitting secrets", async (t) => {
++  let state = pending;
++  const { page, field, password, calls } = await render(t, (path) => {
++    if (path === "/auth/session") return json(state);
++    if (path === "/auth/password") return json({ ok: true });
++    return json({}, 503);
++  });
++  const next = password();
++  await page.type(field("#gate-current"), password());
++  await page.type(field("#gate-next"), next);
++  await page.type(field("#gate-confirm"), next);
++  await page.submit(field("form"));
++  assert.match(page.text(), /Retry session check/);
++  assert.equal(field("input"), null);
++  assert.deepEqual(calls, ["/auth/session", "/auth/password", "/auth/session"]);
++  state = full;
++  await page.submit(field("form"));
++  assert.ok(await page.waitFor(() => page.text().includes("Access could not be verified")));
++  assert.equal(field("main"), null);
++  assert.deepEqual(calls.slice(3), ["/auth/session", "/permissions/effective"]);
++});
++
++test("an invalid rank or inactive pending account fails closed without profile fallback", async (t) => {
++  const previous = globalThis.fetch;
++  t.after(() => { globalThis.fetch = previous; });
++  const auth = loader({ env })("src/services/api/auth.ts").apiAuthService;
++  for (const patch of [{ rank: "invalid" }, { accountStatus: "disabled" }, { id: "" }]) {
++    const paths = [];
++    globalThis.fetch = async (url) => { paths.push(new URL(url).pathname); return json({ ...pending, user: { ...identity, ...patch } }); };
++    await assert.rejects(() => auth.getCurrentUser(), { code: "invalid_response" });
++    assert.deepEqual(paths, ["/api/auth/session"]);
++  }
++});
++
++test("a changed session cannot carry another staff identity into the portal", async (t) => {
++  let state = pending;
++  const { page, field, password, calls } = await render(t, (path) => {
++    if (path === "/auth/session") return json(state);
++    if (path === "/auth/password") { state = { ...full, user: { ...profile, id: "different_staff" } }; return json({ ok: true }); }
++    return json(snapshot);
++  });
++  const next = password();
++  await page.type(field("#gate-current"), password());
++  await page.type(field("#gate-next"), next);
++  await page.type(field("#gate-confirm"), next);
++  await page.submit(field("form"));
++  assert.equal(field("main"), null);
++  assert.deepEqual(calls, ["/auth/session", "/auth/password", "/auth/session"]);
++});
++
++test("a stale permission snapshot never activates account settings, notifications or a protected page", async (t) => {
++  const { page, field, calls } = await render(t, (path) => path === "/auth/session" ? json(full)
++    : json({ ...snapshot, user: { ...snapshot.user, tokenVersion: 1 } }));
++  assert.equal(field("main"), null);
++  assert.deepEqual(calls, ["/auth/session", "/permissions/effective", "/auth/session"]);
++  assert.deepEqual(page.errors, []);
++});
+diff --git a/tests/local-staff-creation.test.mjs b/tests/local-staff-creation.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..84869fffe293963df233776937b76a7a1567eb90
+--- /dev/null
++++ b/tests/local-staff-creation.test.mjs
+@@ -0,0 +1,126 @@
++import assert from "node:assert/strict";
++import test from "node:test";
++import { loader } from "./helpers/load-ts.mjs";
++import { DEFAULT_USER, renderPortalPage } from "./helpers/portal-harness.mjs";
++
++const env = { NODE_ENV: "production", NEXT_PUBLIC_API_URL: "https://api.example.test" };
++const load = loader({ env });
++const { newStaffForm, prepareNewStaff, generateTemporaryPassword } = load("src/lib/new-staff.ts");
++const allowed = ["junior_mod", "moderator", "senior_mod"];
++const now = new Date("2024-02-29T23:59:59Z");
++const form = () => ({ ...newStaffForm(now), username: " Test.Junior_Moderator ", displayName: "Test Junior Moderator", birthday: "02-29" });
++const prepare = (changes) => prepareNewStaff({ ...form(), ...changes }, allowed, now);
++
++test("calendar dates keep their exact wire format; leap birthdays can omit the birth year", () => {
++  const { input } = prepare({});
++  assert.ok(input);
++  assert.equal(input.username, "test.junior_moderator");
++  assert.equal(input.birthday, "02-29");
++  assert.equal(input.staffSince, "02-29-2024");
++  assert.equal(input.birthYear, null);
++  assert.equal("discordId" in input || "discordUsername" in input || "email" in input, false);
++  assert.equal(prepare({ birthYear: "2000" }).input.birthYear, 2000);
++  assert.equal(prepare({ staffSince: "12-31-2023" }).input.staffSince, "12-31-2023");
++  assert.equal(prepare({ birthday: "01-01" }).input.birthday, "01-01");
++  assert.equal(newStaffForm(new Date("2025-01-01T00:00:00Z")).staffSince, "01-01-2025");
++});
++
++test("malformed, missing and non-calendar dates, unsafe ranks, invalid profiles and partial links are refused", () => {
++  for (const [field, values] of Object.entries({
++    birthday: ["", "00-01", "04-31", "02-30", "2-29", "2024-02-29", "13-01", "01-00"],
++    staffSince: ["", "2-29-2024", "2024-02-29", "02-29-2023", "03-01-2024", "04-31-2020", "13-12-2019"],
++    birthYear: ["1900", "2023", "2025", "2.5", "2000x", "1896"],
++    username: ["", "a", "x".repeat(41), "has spaces", "name@example.invalid"],
++    displayName: [" ", "x".repeat(81)], role: ["admin", "owner"], pronouns: ["  "], timezone: ["not/a-zone"],
++    tempPassword: ["", generateTemporaryPassword().slice(0, 9), generateTemporaryPassword().replace(/\d/g, "x")],
++  })) {
++    for (const value of values) {
++      const result = prepare({ [field]: value });
++      assert.ok(result.errors[field], field);
++      assert.ok(result.input === null);
++    }
++  }
++  assert.ok(prepare({ discordUsername: "unpaired" }).errors.discordId);
++  assert.ok(prepare({ discordId: "100000000000000001" }).errors.discordUsername);
++  assert.ok(prepare({ discordId: "not-an-id", discordUsername: "invalid" }).errors.discordId);
++});
++
++test("five independent generated credentials contain letters and numbers", () => {
++  const values = Array.from({ length: 5 }, generateTemporaryPassword);
++  assert.equal(new Set(values).size, values.length);
++  assert.ok(values.every((v) => v.length === 24 && /\d/.test(v) && /[A-Za-z]/.test(v)));
++});
++
++test("creation sends dates unchanged for local and linked staff, never caches or requires a password echo", async (t) => {
++  const api = load("src/services/api/staff.ts").apiStaffService;
++  const previous = globalThis.fetch;
++  t.after(() => { globalThis.fetch = previous; });
++  for (const linked of [false, true]) {
++    const { input } = prepare(linked ? { discordId: "100000000000000001", discordUsername: "verified" } : {});
++    const paths = [];
++    let sent;
++    globalThis.fetch = async (url, init) => {
++      paths.push(`${init.method} ${new URL(url).pathname}`);
++      const { tempPassword, ...body } = JSON.parse(init.body);
++      assert.ok(tempPassword === input.tempPassword);
++      sent = body;
++      return Response.json({ staff: "staff_test", modId: "PH-0005" }, { status: 201 });
++    };
++    const receipt = await api.add(input, "issuer");
++    assert.deepEqual(receipt, { id: "staff_test", modId: "PH-0005" });
++    assert.deepEqual(paths, ["POST /api/staff"]);
++    assert.equal(sent.staffSince, "02-29-2024");
++    assert.equal(sent.birthday, "02-29");
++    assert.equal("discordId" in sent, linked);
++    assert.equal("discordUsername" in sent, linked);
++    assert.equal("actorId" in sent, false);
++  }
++});
++
++const management = "src/app/(portal)/dashboard/management/page.tsx";
++const button = (text) => [...document.querySelectorAll("button")].find((b) => b.textContent.includes(text));
++const options = (grants) => ({
++  user: { ...DEFAULT_USER, role: "admin", effectivePermissions: grants },
++  extraStubs: { "@/config/app.config": load("src/config/app.config.ts") },
++  settleMs: 100, steps: 2,
++});
++
++test("management alone does not grant staff creation in production", async () => {
++  const page = await renderPortalPage(management, options(["manage:staff"]));
++  try { assert.ok(button("Add staff member").disabled); }
++  finally { await page.cleanup(); }
++});
++
++test("the add modal holds the one-time password privately, confirms creation and discards it on close", async () => {
++  const page = await renderPortalPage(management, options(["create:staff"]));
++  const field = (id) => document.getElementById(id);
++  let passwordSent = false;
++  try {
++    await page.click(() => button("Add staff member"));
++    assert.ok(await page.waitFor(() => field("add-pw")));
++    const temporary = field("add-pw").value;
++    assert.equal(field("add-pw").type, "password");
++    assert.ok(temporary.length >= 20);
++    page.services.staffService.add = async (input) => {
++      passwordSent = input.tempPassword === temporary && !("discordId" in input);
++      return { id: "staff_test", modId: "PH-0005" };
++    };
++    await page.type(field("add-username"), "test.junior_moderator");
++    await page.type(field("add-display"), "Test Junior Moderator");
++    await page.type(field("add-bday"), "02-30");
++    await page.click(() => button("Create account"));
++    assert.equal(field("add-bday").getAttribute("aria-invalid"), "true");
++    assert.equal(passwordSent, false);
++    await page.type(field("add-bday"), "02-29");
++    await page.click(() => button("Create account"));
++    assert.ok(passwordSent);
++    assert.ok(field("issued-password").value === "");
++    await page.click(() => button("Reveal"));
++    assert.ok(field("issued-password").value === temporary);
++    await page.click(() => button("Done"));
++    assert.equal(field("issued-password"), null);
++    await page.click(() => button("Add staff member"));
++    assert.ok(field("add-pw").value !== temporary);
++    assert.ok(!JSON.stringify([localStorage, sessionStorage]).includes(temporary));
++  } finally { await page.cleanup(); }
++});

@@ -16,7 +16,7 @@ import {
 } from "@/db";
 import type { Filter } from "mongodb";
 import type { AssignmentStatus } from "@/db/collections";
-import { ApiError, dateValue, json, newId, readJson, str } from "@/lib/http";
+import { ApiError, optionalDay, json, newId, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, requireActor, requirePermission, type Actor } from "@/lib/auth";
 import { assertStaffExists, audit, notifyStaff, recordActivity } from "@/lib/services";
@@ -85,7 +85,7 @@ export const GET = route(async (req: Request) => {
           moduleIds: row.moduleIds ?? [],
           assignedBy: row.assignedBy ?? null,
           assignedAt: iso(row.assignedAt),
-          dueDate: isoOrNull(row.dueDate),
+          dueDate: row.dueDate,
           note: row.note ?? null,
           status: row.status,
           unassignedBy: row.unassignedBy ?? null,
@@ -178,7 +178,7 @@ async function assign(req: Request, actor: Actor, body: Record<string, unknown>)
   }
 
   const now = new Date();
-  const dueDate = dateValue(body, "dueDate") ?? null;
+  const dueDate = optionalDay(body.dueDate, "dueDate");
   const note = str(body, "note", { max: 1000 }) ?? null;
 
   // One ACTIVE assignment per (staff, track): re-assigning updates the live
@@ -236,7 +236,7 @@ async function assign(req: Request, actor: Actor, body: Record<string, unknown>)
   // Materialize NOT_STARTED progress placeholders for the assigned modules —
   // real rows recording who assigned what and when. Existing rows (in any
   // state) are left untouched.
-  const col = await collection<TrainingProgressDoc>("trainingProgress");
+  const col = await collection<{ _id: string; staffId: string; moduleId: string; [key: string]: unknown }>("trainingProgress");
   for (const moduleId of uniqueModuleIds) {
     await col.updateOne(
       { staffId, moduleId },
@@ -251,8 +251,8 @@ async function assign(req: Request, actor: Actor, body: Record<string, unknown>)
           completedAt: null,
           assignedBy: actor.realAccount.id,
           dueDate,
-          createdAt: now,
-          updatedAt: now,
+          createdAt: now.toISOString(),
+          updatedAt: now.toISOString(),
         },
       },
       { upsert: true },
@@ -270,7 +270,7 @@ async function assign(req: Request, actor: Actor, body: Record<string, unknown>)
     actorId: actor.realAccount.id,
     kind: "training",
     title: `${uniqueModuleIds.length} training module(s) assigned to you`,
-    body: dueDate ? `Due ${dueDate.toISOString().slice(0, 10)}` : "",
+    body: dueDate ? `Due ${dueDate}` : "",
   });
   await audit({
     req,
@@ -370,7 +370,7 @@ async function memberOverview(memberId: string) {
       score: row?.score ?? null,
       startedAt: isoOrNull(row?.startedAt),
       completedAt: isoOrNull(row?.completedAt),
-      dueDate: isoOrNull(row?.dueDate),
+      dueDate: row?.dueDate ?? null,
     };
   };
 

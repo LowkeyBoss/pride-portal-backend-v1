@@ -54,12 +54,13 @@ export const GET = route(async (req: Request) => {
     );
   }
 
-  if (requested.includes("staff") && actor.permissions.has("view:staff")) {
+  if (requested.includes("staff") && actor.permissions.has("view:staff_directory") && actor.permissions.has("view:staff")) {
     const rows = await findMany<StaffAccountDoc>(
       "staffAccounts",
       {
         archivedAt: null,
-        $or: [{ displayName: rx }, { username: rx }, { staffCode: rx }],
+        status: "active",
+        $or: [{ displayName: rx }, { staffCode: rx }, ...(actor.permissions.has("view:staff_private") ? [{ username: rx }] : [])],
       },
       { limit: 20 },
     );
@@ -78,6 +79,7 @@ export const GET = route(async (req: Request) => {
     const rows = await findMany<ChangelogDoc>(
       "changelogs",
       {
+        archivedAt: null, deletedAt: null,
         $and: [
           { $or: [{ status: "published" }, { status: { $exists: false }, archivedAt: null }] },
           { $or: [{ title: rx }, { description: rx }, { body: rx }, { version: rx }] },

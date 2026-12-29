@@ -1,0 +1,23 @@
+Chromium 143.0.7499.0 MongoDB 6.0.27 isolated build test
+PASS owner same leap day rendered in all three chosen formats; canonical profile value unchanged
+PASS owner effective policy, direct authorization, UTC-independent birthday, settings persistence and profile edit
+PASS Test Owner first login, gate, rotation, dashboard refresh, old password rejected, new login and management boundary
+PASS Add Staff Test Admin no Discord/email; dates, private handoff and stored hash verified
+PASS admin same leap day rendered in all three chosen formats; canonical profile value unchanged
+PASS admin effective policy, direct authorization, UTC-independent birthday, settings persistence and profile edit
+PASS Test Admin first login, gate, rotation, dashboard refresh, old password rejected, new login and management boundary
+PASS all-Admin and selected-Admin policy changes applied to existing session; Owner target refused
+PASS Add Staff Test Senior Moderator no Discord/email; dates, private handoff and stored hash verified
+PASS senior_mod same leap day rendered in all three chosen formats; canonical profile value unchanged
+PASS senior_mod effective policy, direct authorization, UTC-independent birthday, settings persistence and profile edit
+PASS Test Senior Moderator first login, gate, rotation, dashboard refresh, old password rejected, new login and management boundary
+PASS Senior individual review allow overrides rank deny; history remains forbidden; review revoked on the same browser session
+PASS Add Staff Test Moderator no Discord/email; dates, private handoff and stored hash verified
+PASS moderator same leap day rendered in all three chosen formats; canonical profile value unchanged
+PASS moderator effective policy, direct authorization, UTC-independent birthday, settings persistence and profile edit
+PASS Test Moderator first login, gate, rotation, dashboard refresh, old password rejected, new login and management boundary
+PASS Add Staff Test Junior Moderator no Discord/email; dates, private handoff and stored hash verified
+PASS junior_mod same leap day rendered in all three chosen formats; canonical profile value unchanged
+PASS junior_mod effective policy, direct authorization, UTC-independent birthday, settings persistence and profile edit
+PASS Test Junior Moderator first login, gate, rotation, dashboard refresh, old password rejected, new login and management boundary
+PASS 5 unique temporary credentials; 1 isolated Owner, 4 creation and 5 password-change audits, 0 active sessions, 0 page errors.

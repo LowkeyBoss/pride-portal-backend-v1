@@ -258,7 +258,7 @@ async function saveDocument(actor: Awaited<ReturnType<typeof requireActor>>, id:
       conflicted: false,
     };
     const nextDrafts = [...currentDrafts.filter((item) => item.staffId !== actor.account.id), draft];
-    const updated = await atomicUpdate(id, doc.version, { collaboratorDrafts: nextDrafts, version: doc.version + 1 });
+    const updated = await atomicUpdate(id, doc.version, { collaboratorDrafts: nextDrafts, updatedAt: doc.updatedAt, version: doc.version + 1 });
     if (!updated) throw new ApiError("conflict", "This document was modified by someone else.");
     return updated;
   }

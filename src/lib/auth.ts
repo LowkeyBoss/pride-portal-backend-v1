@@ -1,3 +1,5 @@
+import { canonicalDate } from "@/lib/dates";
+import { canActOn, TERMINATION, permissionGroup } from "@/lib/permissions";
 import { randomBytes, timingSafeEqual, createHmac } from "crypto";
 import { hashPassword, verifyPassword } from "./password-hasher.js";
 import {
@@ -48,6 +50,23 @@ const DUMMY_PASSWORD_HASH =
 /** Burn one scrypt verification to keep unknown-user logins timing-uniform. */
 export async function equalizeLoginTiming(password: string): Promise<void> {
   await verifyPassword(password, DUMMY_PASSWORD_HASH);
+}
+
+/** Passwords are opaque: never normalize them with the trimmed text helper. */
+export function passwordInput(body: Record<string, unknown>, key: string, alias?: string): string {
+  const value = body[key] ?? (alias ? body[alias] : undefined);
+  if (typeof value !== "string" || !value.length || value.length > 200) {
+    throw new ApiError("bad_request", `\`${key}\` must be a non-empty string of at most 200 characters.`);
+  }
+  return value;
+}
+
+export function newPasswordInput(body: Record<string, unknown>, key: string, alias?: string): string {
+  const value = passwordInput(body, key, alias);
+  if (value.trim().length < 10 || !/[A-Za-z]/.test(value) || !/[0-9]/.test(value)) {
+    throw new ApiError("bad_request", `\`${key}\` must be at least 10 characters and include letters and numbers.`);
+  }
+  return value;
 }
 
 /* -------------------------------- tokens ----------------------------- */
@@ -214,11 +233,20 @@ export async function loadOverrides(rank: string, staffId: string) {
       { scope: "user", subject: staffId },
     ],
   });
-  return rows.map((r) => ({
+  // Never grandfather a pre-policy termination grant.
+  return rows.filter(r => r.permission !== TERMINATION || r.effect === "deny" || !!r.permissionGrantedAt).map((r) => ({
     scope: r.scope as "rank" | "user",
     permission: r.permission,
     effect: r.effect as "allow" | "deny",
   }));
+}
+
+/** No fallback rank or inferred password state for an incomplete staff record.
+ * Account status is checked separately to retain disabled/terminated responses. */
+export function isStaffIdentity(account: StaffAccount | null): account is StaffAccount & { rank: Rank } {
+  return !!account && !account.archivedAt && isRank(account.rank) &&
+    typeof account.id === "string" && account.id.length > 0 &&
+    typeof account.mustChangePassword === "boolean" && Number.isSafeInteger(account.tokenVersion);
 }
 
 export async function getActor(req: Request): Promise<Actor | null> {
@@ -235,16 +263,16 @@ export async function getActor(req: Request): Promise<Actor | null> {
   if (now - new Date(session.lastSeenAt).getTime() > IDLE_TIMEOUT_MS) return null;
 
   const account = await findById<StaffAccountDoc>("staffAccounts", session.staffId);
-  if (!account || account.archivedAt) return null;
+  if (!isStaffIdentity(account)) return null;
   if (account.status !== "active") {
     if (account.status === "terminated") {
       throw new ApiError("account_terminated", "This account is terminated.", {
-        reason: (account as StaffAccount & { statusReason?: string | null }).statusReason ?? null,
+        reason: null,
         since: account.statusSince ? safeIso(account.statusSince) : null,
       });
     }
     throw new ApiError("account_disabled", "This account is disabled.", {
-      reason: (account as StaffAccount & { statusReason?: string | null }).statusReason ?? null,
+      reason: null,
       since: account.statusSince ? safeIso(account.statusSince) : null,
     });
   }
@@ -261,7 +289,7 @@ export async function getActor(req: Request): Promise<Actor | null> {
     const target = await findById<StaffAccountDoc>("staffAccounts", session.impersonatingId);
     // Do not silently restore the real actor's full permissions when a target
     // becomes ineligible: expose invalidImpersonation and fail closed.
-    if (target && !target.archivedAt && target.status === "active") {
+    if (isStaffIdentity(target) && target.status === "active" && canActOn(account.rank, target.rank)) {
       effectiveAccount = target;
       impersonating = true;
     } else {
@@ -269,21 +297,25 @@ export async function getActor(req: Request): Promise<Actor | null> {
     }
   }
 
-  const rank = isRank(effectiveAccount.rank) ? effectiveAccount.rank : "junior_mod";
-  const overrides = await loadOverrides(rank, effectiveAccount.id);
-  let permissions = invalidImpersonation ? new Set<string>() : computeEffectivePermissions(rank, overrides);
+  const rank = effectiveAccount.rank;
+  // A first-login session has no portal permissions, even on the session probe.
+  let permissions = new Set<string>();
+  if (!account.mustChangePassword && !invalidImpersonation) {
+    permissions = computeEffectivePermissions(rank, await loadOverrides(rank, effectiveAccount.id));
+  }
 
-  if (impersonating && mode === "read_only") {
-    const realRank = isRank(account.rank) ? account.rank : "junior_mod";
+  if (impersonating && mode === "read_only" && !account.mustChangePassword) {
+    const realRank = account.rank;
     const realOverrides = await loadOverrides(realRank, account.id);
     const realPermissions = computeEffectivePermissions(realRank, realOverrides);
     permissions = new Set([...permissions].filter((permission) =>
       permission.startsWith("view:") && realPermissions.has(permission),
     ));
-    for (const p of READ_ONLY_IMPERSONATION_STRIPPED) permissions.delete(p);
-    if (realRank !== "owner") permissions.delete("view:sensitive_info");
+    for (const p of READ_ONLY_IMPERSONATION_STRIPPED) for (const alias of permissionGroup(p)) permissions.delete(alias);
+    if (realRank !== "owner") for (const key of permissionGroup("view:sensitive_info")) permissions.delete(key);
   }
   if (impersonating) {
+    permissions.delete(TERMINATION);
     for (const p of OWNER_ONLY) permissions.delete(p);
   }
 
@@ -462,7 +494,7 @@ export function sessionTimings(session: StaffSession) {
  * exist even when a value is not known; private contact fields are represented
  * by an empty string/null unless the viewer is allowed to see them.
  */
-export function publicStaff(
+export function fullStaff(
   account: StaffAccount,
   opts: { includePrivate?: boolean; includeContact?: boolean } = {},
 ) {
@@ -483,8 +515,7 @@ export function publicStaff(
     mentorId?: string | null;
   };
   const statistics = normalizeStatistics(raw.statistics);
-  const joinedAt = new Date(account.joinedAt);
-  const staffSince = raw.staffSince ?? (Number.isNaN(joinedAt.getTime()) ? "" : formatStaffSince(joinedAt));
+  const staffSince = canonicalDate(raw.staffSince) ?? canonicalDate(account.joinedAt) ?? "";
   const standingHistory = Array.isArray(raw.standingHistory)
     ? raw.standingHistory.flatMap((entry) => {
         const date = new Date(entry.date);
@@ -495,7 +526,7 @@ export function publicStaff(
     : [];
   const createdAt = safeIso(account.createdAt);
   const updatedAt = safeIso(account.updatedAt);
-  const birthday = account.birthday ?? "";
+  const birthday = canonicalDate(account.birthday) ?? "";
   const email = opts.includeContact ? account.email ?? "" : "";
   const discordId = opts.includePrivate ? account.discordId : null;
   const discordUsername = opts.includeContact ? account.discordUsername : null;
@@ -515,7 +546,7 @@ export function publicStaff(
     status: profileStatus,
     staffSince,
     birthday,
-    birthYear: raw.birthYear ?? null,
+    birthYear: birthday ? Number(birthday.slice(-4)) : null,
     birthdayVisible: raw.birthdayVisible ?? false,
     timezone: account.timezone ?? "UTC",
     bio: account.bio ?? "",
@@ -541,7 +572,7 @@ export function publicStaff(
     accountStatus,
     avatarUrl: account.avatarUrl,
     bannerUrl: account.bannerUrl,
-    joinedAt: safeIso(account.joinedAt),
+    joinedAt: staffSince,
     lastActiveAt: account.lastActiveAt ? safeIso(account.lastActiveAt) : null,
     archivedAt: account.archivedAt ? safeIso(account.archivedAt) : null,
     standingReason: opts.includePrivate ? account.standingReason : null,
@@ -587,6 +618,7 @@ function normalizeStatistics(
   return {
     reportsHandled: finite(input.reportsHandled),
     ticketsHandled: finite(input.ticketsHandled),
+    ticketsSubmitted: finite(input.ticketsSubmitted),
     moderations: finite(input.moderations),
     messages30d: finite(input.messages30d),
     voiceHours30d: finite(input.voiceHours30d),
@@ -605,10 +637,20 @@ function normalizeStatistics(
 
 function safeIso(value: Date | string): string {
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? new Date(0).toISOString() : date.toISOString();
+  if (Number.isNaN(date.getTime())) throw new ApiError("bad_gateway", "Invalid stored timestamp.");
+  return date.toISOString();
 }
 
-function formatStaffSince(date: Date): string {
-  return `${String(date.getUTCMonth() + 1).padStart(2, "0")}-${String(date.getUTCDate()).padStart(2, "0")}-${date.getUTCFullYear()}`;
+/** The only allowed shape for embedded references (teams, pickers, search). */
+export function publicStaff(account: StaffAccount) {
+  return { id: account.id, modId: account.staffCode, displayName: account.displayName,
+    role: account.rank, rank: account.rank, avatar: account.avatarUrl, pronouns: account.pronouns ?? "",
+    status: normalizeStaffStatus(account) };
 }
 
+/** Absolute gates require the actual Owner, never a grant, alias or impersonated session. */
+export function requireOwner(actor: Actor) {
+  if (actor.realAccount.rank !== "owner" || actor.rank !== "owner" || actor.impersonating || actor.invalidImpersonation) {
+    throw new ApiError("forbidden", "Only the Owner can perform this operation.");
+  }
+}

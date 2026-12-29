@@ -41,7 +41,8 @@ describe("boolValue / intValue / dateValue", () => {
     expect(() => boolValue({ a: "true" }, "a")).toThrow(ApiError);
     expect(intValue({ a: 3.9 }, "a")).toBe(3);
     expect(() => intValue({ a: "3" }, "a")).toThrow(ApiError);
-    expect(dateValue({ a: "2026-01-01" }, "a")).toBeInstanceOf(Date);
+    expect(dateValue({ a: "2026-01-01T00:00:00Z" }, "a")).toBeInstanceOf(Date);
+    expect(() => dateValue({ a: "2026-01-01" }, "a")).toThrow(ApiError);
     expect(() => dateValue({ a: "not-a-date" }, "a")).toThrow(ApiError);
   });
 });
@@ -194,12 +195,12 @@ describe("nullableStr", () => {
 });
 
 describe("assertBirthday", () => {
-  it("accepts real MM-DD dates (including Feb 29)", () => {
-    for (const ok of ["01-01", "02-29", "12-31", "06-30"]) expect(assertBirthday(ok)).toBe(ok);
+  it("accepts real MM-DD-YYYY dates (including Feb 29)", () => {
+    for (const ok of ["01-01-2000", "02-29-2000", "12-31-1998", "06-30-1999"]) expect(assertBirthday(ok)).toBe(ok);
   });
 
   it("rejects impossible or malformed dates", () => {
-    for (const bad of ["00-10", "13-01", "02-30", "04-31", "1-1", "01/01", "2001-01-01", "ab-cd", ""]) {
+    for (const bad of ["00-10-2000", "13-01-2000", "02-29-1900", "04-31-2001", "02-29", "00-10", "13-01", "02-30", "04-31", "1-1", "01/01", "2001-01-01", "ab-cd", ""]) {
       expect(() => assertBirthday(bad), bad).toThrow(ApiError);
     }
   });

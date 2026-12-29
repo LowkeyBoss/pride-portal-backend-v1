@@ -1,0 +1,253 @@
+--- a/src/app/(portal)/dashboard/management/page.tsx
++++ b/src/app/(portal)/dashboard/management/page.tsx
+@@ -490,12 +490,10 @@
+               <Field label="Rank" htmlFor="add-role" required error={errors.role}>
+                 <SelectMenu<Role> ariaLabel="Rank" value={form.role} onChange={(v) => set("role", v)} options={assignableRoles(me.role).map((r) => ({ value: r, label: ROLE_META[r].label, icon: ROLE_META[r].icon, iconSrc: ROLE_META[r].customIcon, color: ROLE_META[r].hex, description: ROLE_META[r].description }))} />
+               </Field>
+-              <Field label="Birthday (MM-DD)" htmlFor="add-bday" required error={errors.birthday}>
+-                <Input id="add-bday" value={form.birthday} onChange={(ev) => set("birthday", ev.target.value)} invalid={!!errors.birthday} placeholder="09-12" />
+-              </Field>
+-              <Field label="Birth year (optional)" htmlFor="add-byear" error={errors.birthYear} hint="Used to show the age they're turning.">
+-                <Input id="add-byear" inputMode="numeric" invalid={!!errors.birthYear} value={form.birthYear} onChange={(ev) => set("birthYear", ev.target.value)} placeholder="2005" />
++              <Field label="Birthday (MM-DD-YYYY)" htmlFor="add-bday" required error={errors.birthday}>
++                <Input id="add-bday" value={form.birthday} onChange={(ev) => set("birthday", ev.target.value)} invalid={!!errors.birthday} placeholder="09-12-2005" />
+               </Field>
++
+               <Field label="Staff join date (MM-DD-YYYY)" htmlFor="add-since" required error={errors.staffSince} className="sm:col-span-2">
+                 <Input id="add-since" value={form.staffSince} onChange={(ev) => set("staffSince", ev.target.value)} invalid={!!errors.staffSince} placeholder="09-12-2026" />
+               </Field>
+--- a/src/app/(portal)/dashboard/tools/permissions/page.tsx
++++ b/src/app/(portal)/dashboard/tools/permissions/page.tsx
+@@ -1,5 +1,6 @@
+ "use client";
+ 
++import { ManagerPolicyPanel } from "@/components/domain/manager-policy";
+ import { useEffect, useMemo, useState } from "react";
+ import { Check, KeyRound, RotateCcw, ShieldCheck, Trash2, Undo2, Wrench, X } from "lucide-react";
+ import type { OverrideEffect, OverrideScope, PermissionOverride } from "@/lib/types";
+@@ -30,7 +31,7 @@
+   return (
+     <RequirePermission permission="manage:permissions">
+       <ToolPage title="Global Permissions Manager" description="Authoritative control over what every rank and every individual can see and do across the entire dashboard." icon={ShieldCheck}>
+-        <Tools />
++        {IS_PRODUCTION ? <ManagerPolicyPanel /> : <Tools />}
+       </ToolPage>
+     </RequirePermission>
+   );
+--- /dev/null
++++ b/src/components/domain/manager-policy.tsx
+@@ -0,0 +1,27 @@
++'use client';
++import {useEffect,useState} from 'react';
++import {loadManagerPolicy,type ManagerPolicy} from '@/services/api/permissions';
++import {ROLE_META} from '@/lib/permissions';
++import type {Role} from '@/lib/types';
++import {Button} from '@/components/ui/button';
++import {Card} from '@/components/ui/card';
++
++export function ManagerPolicyPanel(){
++  const [policy,setPolicy]=useState<ManagerPolicy|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
++  const [scope,setScope]=useState<'rank'|'user'>('rank'),[rank,setRank]=useState<Role>('admin'),[staff,setStaff]=useState('');
++  const refresh=async()=>{setBusy(true);try{setPolicy(await loadManagerPolicy());setError('')}catch(e){setPolicy(null);setError(String(e))}finally{setBusy(false)}};
++  useEffect(()=>{let active=true;loadManagerPolicy().then(p=>{if(active)setPolicy(p)}).catch(e=>{if(active)setError(String(e))});return()=>{active=false}},[]);
++  const member=policy?.members.find(m=>m.id===staff),target=scope==='rank'?rank:staff,role=scope==='rank'?rank:member?.role;
++  const name=(id:string)=>policy?.members.find(m=>m.id===id)?.displayName??id;
++  const set=async(permission:string,effect:string,id?:string)=>{
++    if(!policy||!target||busy)return;
++    if(scope==='rank'&&permission==='manage:staff_termination'&&effect!=='inherit'&&!window.confirm('Apply to all Admins and clear their individual exceptions?'))return;
++    setBusy(true);setError('');try{setPolicy(await loadManagerPolicy({method:effect==='inherit'?'DELETE':'PUT',headers:{'If-Match':policy.revision},body:JSON.stringify(effect==='inherit'?{id}:{scope,target,permission,effect})}))}
++    catch(e){setError(`${String(e)} Refresh the policy before retrying.`);setPolicy(null)}finally{setBusy(false)}
++  };
++  return <div className="space-y-5"><Card><h2>Staff access policy</h2><p>Owner access cannot be removed. Only the Owner may terminate an Admin or archive or delete a changelog. Admin termination grants apply only to lower ranks.</p><Button disabled={busy} onClick={refresh}>Refresh policy</Button>{error&&<p role="alert">{error}</p>}
++  {policy&&<><label>Scope <select value={scope} onChange={e=>setScope(e.target.value as typeof scope)}><option value="rank">Rank</option><option value="user">Individual</option></select></label>{scope==='rank'?<label>Rank <select value={rank} onChange={e=>setRank(e.target.value as Role)}>{policy.ranks.map(r=><option key={r} value={r}>{ROLE_META[r].label}</option>)}</select></label>:<label>Staff member <select value={staff} onChange={e=>setStaff(e.target.value)}><option value="">Select staff</option>{policy.members.map(m=><option key={m.id} value={m.id}>{m.displayName} · {ROLE_META[m.role].label}</option>)}</select></label>}
++  <p>Admins currently authorized to terminate lower staff: {policy.members.filter(m=>m.role==='admin'&&m.effective.includes('manage:staff_termination')).map(m=>m.displayName).join(', ')||'None'}</p></>}</Card>
++  {policy&&role&&policy.catalog.map(group=><Card key={group.id}><h3>{group.label}</h3>{group.items.map(p=>{const keys=policy.aliases[p.id]??[p.id];const override=policy.overrides.find(o=>o.target===target&&o.scope===scope&&keys.includes(o.permission));const inherited=(scope==='rank'?policy.baseline:policy.effectiveByRank)[role].includes(p.id);const granted=(scope==='rank'?policy.effectiveByRank[role]:member?.effective)?.includes(p.id);return <div className="border-b border-border py-3" key={p.id}><label>{p.id} <select disabled={busy||role==='owner'||policy.ownerOnly.includes(p.id)||(policy.adminOnly.includes(p.id)&&role!=='admin')} value={override?.effect??'inherit'} onChange={e=>void set(p.id,e.target.value,override?.id)}><option value="inherit">Inherit</option><option value="allow">Grant</option><option value="deny">Revoke</option></select></label><p>Inherited: {inherited?'allowed':'denied'} · Effective: {granted?'allowed':'denied'}{override&&` · ${name(override.updatedBy??'Unknown issuer')} · ${new Date(override.updatedAt).toLocaleString()}`}</p></div>})}</Card>)}
++  {policy&&<Card><h3>Latest policy changes</h3>{policy.history.map(h=><p key={h.id}>{new Date(h.createdAt).toLocaleString()} · {name(h.actorId)} · {h.action} · {name(h.entityId)} · {String(h.metadata.permission??'')} {String(h.metadata.effect??'')}</p>)}</Card>}</div>;
++}
+--- /dev/null
++++ b/src/lib/dates.ts
+@@ -0,0 +1,40 @@
++/** Shared civil calendar rules. Calendar values are never parsed by Date.parse. */
++export const DATE_FORMATS = ["MM-DD-YYYY", "DD-MM-YYYY", "YYYY-MM-DD"] as const;
++export type DateFormat = (typeof DATE_FORMATS)[number];
++export const DEFAULT_DATE_FORMAT: DateFormat = "MM-DD-YYYY";
++export function isDateFormat(value: unknown): value is DateFormat {
++  return DATE_FORMATS.some((format) => format === value);
++}
++
++/** Convert only from a declared format. No locale guessing, pivot years or rollover. */
++export function canonicalDate(value: unknown, format: DateFormat = DEFAULT_DATE_FORMAT): string | null {
++  if (typeof value !== "string" || !isDateFormat(format) || value.length !== 10) return null;
++  const match = (format === "YYYY-MM-DD" ? /^(\d{4})-(\d\d)-(\d\d)$/ : /^(\d\d)-(\d\d)-(\d{4})$/).exec(value);
++  if (!match) return null;
++  const [, a, b, c] = match;
++  const [mm, dd, yyyy] = format === "YYYY-MM-DD" ? [b,c,a] : format === "DD-MM-YYYY" ? [b,a,c] : [a,b,c];
++  const y = Number(yyyy), m = Number(mm), d = Number(dd);
++  const leap = y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0);
++  if (!y || !m || m > 12 || !d || d > [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m-1]) return null;
++  return `${mm}-${dd}-${yyyy}`;
++}
++
++export function displayDate(value: string, format: DateFormat = DEFAULT_DATE_FORMAT): string {
++  if (!canonicalDate(value)) return "";
++  const [mm, dd, yyyy] = value.split("-");
++  return format === "YYYY-MM-DD" ? `${yyyy}-${mm}-${dd}` : format === "DD-MM-YYYY" ? `${dd}-${mm}-${yyyy}` : value;
++}
++/** Chronological keys are for comparison and native input controls, not persistence. */
++export function dayKey(value: string): string { return displayDate(value, "YYYY-MM-DD"); }
++export function utcDay(instant: Date): string {
++  return canonicalDate(instant.toISOString().slice(0, 10), "YYYY-MM-DD")!;
++}
++export function parseInstant(value: unknown): Date | null {
++  if (typeof value !== "string" || !/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,3})?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(value)) return null;
++  if (!canonicalDate(value.slice(0,10), "YYYY-MM-DD")) return null;
++  const result = new Date(value);
++  return Number.isFinite(result.getTime()) ? result : null;
++}
++export function temporalKey(value: Date | string): string {
++  return value instanceof Date ? value.toISOString() : dayKey(value) || parseInstant(value)?.toISOString() || "";
++}
+--- a/src/lib/new-staff.ts
++++ b/src/lib/new-staff.ts
+@@ -1,3 +1,4 @@
++import { canonicalDate, dayKey, utcDay } from "./dates";
+ import { IS_PRODUCTION } from "@/config/app.config";
+ import type { Role } from "@/lib/types";
+ import type { NewStaffInput } from "@/services/types";
+@@ -23,13 +24,6 @@
+   };
+ }
+ 
+-/** Compare UTC components to reject rollover (e.g. April 31), not to serialize dates. */
+-function calendarDate(month: number, day: number, year: number): number | null {
+-  const date = new Date(Date.UTC(year, month - 1, day));
+-  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+-    ? date.getTime() : null;
+-}
+-
+ export function prepareNewStaff(form: ReturnType<typeof newStaffForm>, allowed: readonly Role[], now = new Date()): {
+   input: NewStaffInput | null;
+   errors: Record<string, string>;
+@@ -55,26 +49,10 @@
+ 
+   const birthday = form.birthday.trim();
+   const staffSince = form.staffSince.trim();
+-  const year = form.birthYear.trim();
+-  const birthYear = year ? Number(year) : null;
+-  const [month, day] = birthday.split("-").map(Number);
+-  // February 29 is valid without a birth year; validate it against a leap year.
+-  if (!/^\d{2}-\d{2}$/.test(birthday) || calendarDate(month, day, 2000) === null) {
+-    errors.birthday = "Enter a valid MM-DD birthday (e.g. 09-12).";
+-  }
+-  const [joinMonth, joinDay, joinYear] = staffSince.split("-").map(Number);
+-  const joined = calendarDate(joinMonth, joinDay, joinYear);
+-  if (!/^\d{2}-\d{2}-\d{4}$/.test(staffSince) || joined === null || joined > now.getTime()) {
+-    errors.staffSince = "Enter a valid MM-DD-YYYY date that is not in the future.";
+-  }
+-  if (birthYear !== null) {
+-    const born = calendarDate(month, day, birthYear);
+-    if (!/^\d{4}$/.test(year) || birthYear < 1900 || birthYear > now.getUTCFullYear()) {
+-      errors.birthYear = "Enter a year from 1900 to the current year, or leave it blank.";
+-    } else if (!errors.birthday && (born === null || (joined !== null && born > joined))) {
+-      errors.birthYear = "The birthday must exist in this year and be on or before the staff join date.";
+-    }
+-  }
++  const birthYear = Number(birthday.slice(-4));
++  if (!canonicalDate(staffSince) || dayKey(staffSince)>dayKey(utcDay(now))) errors.staffSince = "Enter a valid join date not in the future.";
++  if (!canonicalDate(birthday) || birthYear < 1900 || dayKey(birthday)>dayKey(staffSince)) errors.birthday = "Enter a full birthday on or before the join date.";
++
+   if (tempPassword.trim().length < 10 || tempPassword.length > 200 || !/[A-Za-z]/.test(tempPassword) || !/\d/.test(tempPassword)) {
+     errors.tempPassword = "Use 10–200 characters with letters and numbers.";
+   }
+--- a/src/services/api/audit.ts
++++ b/src/services/api/audit.ts
+@@ -1,7 +1,7 @@
+ import type { AuditEntry, AuditSeverity } from "@/lib/types";
+ import type { AuditService, AuditStats } from "../types";
+ import { governanceRequest } from "./permissions";
+-import { requireApiEntityArray } from "./client";
++import { ApiError, requireApiObject, requireApiEntityArray } from "./client";
+ 
+ export function auditStats(entries: AuditEntry[]): AuditStats {
+   const counts = (values: string[]) => [...new Set(values)].map((value) => ({ value, count: values.filter((v) => v === value).length })).sort((a, b) => b.count - a.count);
+@@ -21,9 +21,27 @@
+ }
+ export const apiAuditService: AuditService = {
+   async list(filters) {
+-    const payload = await governanceRequest<unknown>(`/audit?limit=${Math.min(800, Math.max(1, filters?.limit ?? 800))}`);
+-    const entries = requireApiEntityArray<AuditEntry>(payload, "entries", "Audit service");
+-    return entries.filter((e) => (!filters?.actorId || e.actorId === filters.actorId) && (!filters?.targetId || e.targetId === filters.targetId) && (!filters?.severity || filters.severity === "all" || e.severity === filters.severity) && (!filters?.action || filters.action === "all" || e.action === filters.action) && (!filters?.query || `${e.summary} ${e.actorName}`.toLowerCase().includes(filters.query.toLowerCase())));
++    const entries: AuditEntry[] = [];
++    const seen = new Set<string>();
++    const severityMap: Record<string, AuditSeverity> = {low:'info',moderate:'notice',high:'warning',critical:'critical'};
++    let cursor = '';
++    do {
++      const params = new URLSearchParams({limit:'100'});
++      if(cursor) params.set('cursor',cursor);
++      if(filters?.actorId) params.set('actorId',filters.actorId);
++      if(filters?.action && filters.action!=='all') params.set('action',filters.action);
++      const payload = requireApiObject(await governanceRequest<unknown>(`/audit?${params}`),'Audit');
++      for(const row of requireApiEntityArray<Record<string,unknown>>(payload,'items','Audit')) {
++        if(typeof row.id!=='string'||typeof row.createdAt!=='string'||typeof row.action!=='string'||!severityMap[String(row.severity)]) throw new ApiError(502,'Unexpected audit event.','invalid_response');
++        const text=(value:unknown)=>typeof value==='string'?value:null;
++        const entry: AuditEntry={id:row.id,at:row.createdAt,actorId:text(row.actorId),actorName:text(row.actorId)??'System',impersonating:text(row.impersonatedId),action:row.action as AuditEntry['action'],targetType:text(row.entityType) as AuditEntry['targetType'],targetId:text(row.entityId),targetName:text(row.entityId),severity:severityMap[String(row.severity)],summary:row.action,detail:row.metadata?JSON.stringify(row.metadata):null,ip:text(row.ip)};
++        if ((!filters?.targetId||filters.targetId===entry.targetId)&&(!filters?.severity||filters.severity==='all'||entry.severity===filters.severity)&&(!filters?.query||`${entry.summary} ${entry.actorName}`.toLowerCase().includes(filters.query.toLowerCase()))) entries.push(entry);
++        if(filters?.limit && entries.length>=filters.limit) return entries;
++      }
++      if(payload.nextCursor!==null && (typeof payload.nextCursor!=='string'||!payload.nextCursor||seen.has(payload.nextCursor))) throw new ApiError(502,'Invalid audit continuation.','invalid_response');
++      cursor=payload.nextCursor??''; seen.add(cursor);
++    } while(cursor);
++    return entries;
+   },
+   async stats() { return auditStats(await apiAuditService.list()); },
+   async record() { throw new Error("Audit events are recorded by authorized server operations, not supplied by clients."); },
+--- a/src/services/api/calendar.ts
++++ b/src/services/api/calendar.ts
+@@ -1,3 +1,4 @@
++import { canonicalDate, dayKey, parseInstant } from "@/lib/dates";
+ /** Candidate calendar adapter. Only the unauthenticated GET protection has
+  * been observed; success DTOs, writes, and server authorization are unverified. */
+ import type { CalendarEvent } from "@/lib/types";
+@@ -16,7 +17,8 @@
+     const events = await this.listEvents();
+     const startOfToday = new Date();
+     startOfToday.setHours(0, 0, 0, 0);
+-    return events.filter((e) => new Date(e.start) >= startOfToday).slice(0, limit);
++    const today = [startOfToday.getFullYear(), String(startOfToday.getMonth()+1).padStart(2,"0"), String(startOfToday.getDate()).padStart(2,"0")].join("-");
++    return events.filter(e=>canonicalDate(e.start) ? dayKey(e.start)>=today : (parseInstant(e.start)?.getTime() ?? -Infinity)>=startOfToday.getTime()).slice(0,limit);
+   },
+   async createEvent(input: CalendarEventInput) {
+     return requireApiEntity<CalendarEvent>(await request<unknown>("/calendar-events", { method: "POST", body: JSON.stringify(input) }), "event", SERVICE);
+--- a/src/services/api/permissions.ts
++++ b/src/services/api/permissions.ts
+@@ -73,3 +73,19 @@
+   }
+   return payload.accounts as { id: string; modId: string; displayName: string; role: Role }[];
+ }
++
++export interface ManagerPolicy {
++  revision: string; ranks: Role[]; catalog: PermissionGroup[]; ownerOnly: string[]; adminOnly: string[];
++  aliases: Record<string,string[]>; baseline: Record<Role,string[]>; effectiveByRank: Record<Role,string[]>;
++  members: { id:string; displayName:string; role:Role; status:string; effective:string[]; assigned:string[] }[];
++  overrides: PermissionOverride[];
++  history: {id:string; action:string; actorId:string; entityId:string; createdAt:string; metadata:Record<string,unknown>}[];
++}
++export async function loadManagerPolicy(init?:RequestInit):Promise<ManagerPolicy> {
++  const row=requireApiObject(await apiRequest<unknown>('/permissions',init),'Permissions manager');
++  for(const key of ['catalog','ownerOnly','adminOnly','ranks','members','history','overrides']) {
++    if(!Array.isArray(row[key])) throw new ApiError(502,'Incomplete policy snapshot.','invalid_response');
++  }
++  if(typeof row.revision!=='string'||!row.baseline||!row.aliases||!row.effectiveByRank) throw new ApiError(502,'Incomplete policy revision.','invalid_response');
++  return row as unknown as ManagerPolicy;
++}
+--- a/src/services/api/staff.ts
++++ b/src/services/api/staff.ts
+@@ -21,7 +21,7 @@
+     const staff = requireApiEntityArray<StaffMember>(await governanceRequest<unknown>("/staff"), "staff", "Staff service");
+     const q = filters?.query?.toLowerCase();
+     return staff.filter((member) =>
+-      (!filters?.includeTerminated ? member.account.status !== "terminated" : true) &&
++      (!filters?.includeTerminated ? member.account?.status !== "terminated" : true) &&
+       (!filters?.role || filters.role === "all" || member.role === filters.role) &&
+       (!filters?.status || filters.status === "all" || member.status === filters.status) &&
+       (!q || `${member.displayName} ${member.username} ${member.modId}`.toLowerCase().includes(q)));

@@ -1,3 +1,4 @@
+import { optionalDay } from "@/lib/http";
 import {
   deleteOneDoc,
   findById,
@@ -53,7 +54,7 @@ const TYPES = [
 const SEVERITIES = ["low", "moderate", "high", "critical"] as const;
 const STATUSES = ["open", "resolved", "archived"] as const;
 
-function recordDto(row: StaffRecord) {
+function recordDto(row: StaffRecord, notes: boolean) {
   const status = row.archivedAt ? "archived" : row.status === "resolved" || row.resolvedAt ? "resolved" : "open";
   const occurredAt = row.occurredAt ?? row.createdAt;
   return {
@@ -70,8 +71,8 @@ function recordDto(row: StaffRecord) {
     resolvedBy: row.resolvedBy ?? null,
     resolvedAt: row.resolvedAt ? new Date(row.resolvedAt).toISOString() : null,
     archivedAt: row.archivedAt ? new Date(row.archivedAt).toISOString() : null,
-    followUpAt: row.followUpAt ? new Date(row.followUpAt).toISOString() : null,
-    internalNotes: row.internalNotes ?? "",
+    followUpAt: row.followUpAt ?? null,
+    ...(notes ? { internalNotes: row.internalNotes ?? "" } : {}),
     ...(row.sourceWarningId ? { sourceWarningId: row.sourceWarningId } : {}),
     createdAt: new Date(row.createdAt).toISOString(),
     updatedAt: new Date(row.updatedAt).toISOString(),
@@ -86,12 +87,7 @@ function parseInput(body: Record<string, unknown>) {
   const description = str(body, "description", { required: true, max: 5000 })!;
   const occurredAt = dateValue(body, "occurredAt");
   if (!occurredAt) throw new ApiError("bad_request", "`occurredAt` is required.");
-  const followUpAt = body.followUpAt === undefined || body.followUpAt === null || body.followUpAt === ""
-    ? null
-    : dateValue(body, "followUpAt");
-  if (body.followUpAt !== undefined && body.followUpAt !== null && body.followUpAt !== "" && !followUpAt) {
-    throw new ApiError("bad_request", "`followUpAt` must be a valid date or null.");
-  }
+  const followUpAt = optionalDay(body.followUpAt, "followUpAt");
   const internalNotes = str(body, "internalNotes", { max: 5000 }) ?? "";
   return { staffId, type, title, severity, description, occurredAt, followUpAt, internalNotes };
 }
@@ -122,22 +118,24 @@ export const GET = route(async (req: Request) => {
   else if (status === "open") clauses.push({ archivedAt: null, $or: [{ status: "open" }, { status: { $exists: false } }] });
   if (q) {
     const expression = { $regex: escapeRegex(q), $options: "i" };
-    clauses.push({ $or: [{ title: expression }, { description: expression }, { body: expression }, { internalNotes: expression }, { type: expression }] });
+    clauses.push({ $or: [{ title: expression }, { description: expression }, { body: expression }, ...(actor.permissions.has("view:staff_notes") ? [{ internalNotes: expression }] : []), { type: expression }] });
   }
   const rows = await findMany<StaffRecordDoc>(
     "staffRecords",
     { $and: clauses },
     { sort: { occurredAt: -1, createdAt: -1, _id: -1 } },
   );
-  return json(req, { records: rows.map(recordDto) });
+  return json(req, { records: rows.map(row => recordDto(row, actor.permissions.has("view:staff_notes"))) });
 });
 
 export const POST = route(async (req: Request) => {
   const actor = await requireActor(req);
   assertMutationAllowed(req, actor);
   requirePermission(actor, "create:records");
-  const input = parseInput(await readJson(req));
-  await assertCanActOnStaff(actor, input.staffId);
+  const body = await readJson(req);
+  const staffId = str(body, "staffId", { required: true, max: 120 })!;
+  await assertCanActOnStaff(actor, staffId);
+  const input = parseInput(body);
   const now = new Date();
   const row = await insertDoc<StaffRecordDoc>("staffRecords", {
     _id: newId("rec"),
@@ -168,12 +166,13 @@ export const POST = route(async (req: Request) => {
     updatedBy: actor.realAccount.id,
   });
   await audit({ req, actor, action: "staff_records.created", severity: input.severity === "critical" ? "high" : "moderate", entityType: "staff_record", entityId: row.id, metadata: { type: input.type, staffId: input.staffId } });
-  return json(req, { record: recordDto(row) }, 201);
+  return json(req, { record: recordDto(row, actor.permissions.has("view:staff_notes")) }, 201);
 });
 
 export const PATCH = route(async (req: Request) => {
   const actor = await requireActor(req);
   assertMutationAllowed(req, actor);
+  requirePermission(actor, "view:records_private");
   const body = await readJson(req);
   const action = enumValue(body, "action", ["edit", "resolve", "archive", "restore"] as const, true)!;
   const id = str(body, "id", { required: true, max: 120 })!;
@@ -253,7 +252,7 @@ export const PATCH = route(async (req: Request) => {
   }
   if (!updated) throw new ApiError("not_found", "Internal record not found.");
   await audit({ req, actor, action: `staff_records.${action}`, severity: action === "archive" || action === "resolve" ? "high" : "moderate", entityType: "staff_record", entityId: id });
-  return json(req, { record: recordDto(updated) });
+  return json(req, { record: recordDto(updated, actor.permissions.has("view:staff_notes")) });
 });
 
 export const DELETE = route(async (req: Request) => {

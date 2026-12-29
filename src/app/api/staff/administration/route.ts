@@ -1,19 +1,18 @@
+import { terminate } from "@/lib/termination";
 import {
   insertManyDocs,
-  updateById,
-  updateManyDocs,
+  findOneAndUpdateGet,
   withTransaction,
   type StaffAccountDoc,
   type StaffHistoryDoc,
-  type StaffSessionDoc,
 } from "@/db";
 import type { ClientSession } from "mongodb";
 import { ApiError, enumValue, json, newId, nullableStr, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, requireActor, requirePermission } from "@/lib/auth";
 import { assignableRanks, canActOn, isRank, RANK_ORDER, type Rank } from "@/lib/permissions";
-import { audit, getStaffOrThrow, notifyStaff, recordActivity } from "@/lib/services";
-import { staffProfile } from "@/lib/staff-dto";
+import { writeAudit, getStaffOrThrow, notifyStaff, recordActivity } from "@/lib/services";
+import { visibleStaff } from "@/lib/staff-dto";
 
 export { OPTIONS } from "@/lib/route";
 export const runtime = "nodejs";
@@ -39,8 +38,13 @@ export const PATCH = route(async (req: Request) => {
     throw new ApiError("bad_request", "`action` must be role, standing, leave or remove.");
   }
 
+  if (action === "remove" || body.status === "terminated") {
+    if (action !== "remove" || legacyRank || legacyStanding) throw new ApiError("bad_request", "Send one administrative action at a time.");
+    return terminate(req, actor, staffId, body);
+  }
   const target = await getStaffOrThrow(staffId);
-  const targetRank = isRank(target.rank) ? target.rank : "junior_mod";
+  const targetRank = target.rank;
+  if (!isRank(targetRank) || target.archivedAt || target.status === "terminated" || targetRank === "owner") throw new ApiError("forbidden", "This account is protected.");
   if (target.id === actor.realAccount.id) throw new ApiError("forbidden", "You cannot administer your own account.");
   if (!canActOn(actor.rank, targetRank)) throw new ApiError("forbidden", "Target is at or above your rank.");
 
@@ -99,26 +103,14 @@ export const PATCH = route(async (req: Request) => {
     historyFrom = target.staffStatus ?? "active";
     historyTo = "on_leave";
     activityMessage = "Staff status changed to on_leave";
-  } else {
-    requirePermission(actor, "manage:staff_termination");
-    patch = {
-      status: "terminated",
-      staffStatus: "inactive",
-      statusSince: new Date(),
-      statusReason: note,
-      tokenVersion: target.tokenVersion + 1,
-    };
-    historyKind = "status";
-    historyFrom = target.status;
-    historyTo = "terminated";
-    activityMessage = "Staff account terminated";
   }
 
   patch.updatedAt = now;
   patch.updatedBy = actor.realAccount.id;
-  const revokeSessions = action === "remove";
   const updated = await withTransaction(async (session: ClientSession | undefined) => {
-    const row = await updateById<StaffAccountDoc>("staffAccounts", staffId, patch, session);
+    const row = await findOneAndUpdateGet<StaffAccountDoc>("staffAccounts", {
+      _id: staffId, rank: targetRank, archivedAt: null, status: target.status, tokenVersion: target.tokenVersion,
+    }, patch, session);
     if (!row) throw new ApiError("not_found", "Staff account not found.");
     const event: StaffHistoryDoc = {
       _id: newId("hist"),
@@ -134,26 +126,16 @@ export const PATCH = route(async (req: Request) => {
       updatedBy: null,
     };
     await insertManyDocs<StaffHistoryDoc>("staffHistory", [event], session);
-    if (revokeSessions) {
-      await updateManyDocs<StaffSessionDoc>("staffSessions", { staffId, revokedAt: null }, { revokedAt: now }, session);
-    }
+    await writeAudit({ req, actor, action: `staff.${action}`, severity: "high",
+      entityType: "staff", entityId: staffId,
+      metadata: { role: patch.rank, standing: patch.standing, status: patch.staffStatus, note } }, session);
     return row;
   });
 
-  await recordActivity({ staffId, kind: `staff_${action}`, message: activityMessage, actorId: actor.realAccount.id });
+  await recordActivity({ staffId, kind: `staff_${action}`, message: activityMessage, actorId: actor.realAccount.id, visibility: action === "standing" ? "private" : "staff" });
   if (notification) {
     await notifyStaff({ staffId, actorId: actor.realAccount.id, kind: notification.kind, title: notification.title });
   }
-  await audit({
-    req,
-    actor,
-    action: `staff.${action}`,
-    severity: action === "remove" ? "critical" : "high",
-    entityType: "staff",
-    entityId: staffId,
-    metadata: { role: patch.rank, standing: patch.standing, status: patch.staffStatus ?? patch.status, note },
-  });
-
-  if (action === "leave" || action === "remove") return json(req, { ok: true });
-  return json(req, { staff: await staffProfile(updated, { includePrivate: true, includeContact: true }) });
+  if (action === "leave") return json(req, { ok: true });
+  return json(req, { staff: (await visibleStaff(actor, [updated]))[0] });
 });

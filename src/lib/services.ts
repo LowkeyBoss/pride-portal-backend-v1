@@ -19,7 +19,7 @@ import type { ClientSession } from "mongodb";
 
 export type Severity = "info" | "low" | "moderate" | "high" | "critical";
 
-export async function audit(params: {
+type AuditInput = {
   req?: Request;
   actor?: Actor | null;
   actorId?: string | null;
@@ -28,20 +28,27 @@ export async function audit(params: {
   entityId?: string;
   severity?: Severity;
   metadata?: Record<string, unknown>;
-}) {
+};
+
+/** Required lifecycle audits participate in the same transaction as their write. */
+export async function writeAudit(params: AuditInput, session?: ClientSession) {
+  await insertDoc<AuditLogDoc>("auditLogs", {
+    _id: newId("aud"),
+    actorId: params.actor?.realAccount.id ?? params.actorId ?? null,
+    impersonatedId: params.actor?.impersonating ? params.actor.account.id : null,
+    action: params.action,
+    entityType: params.entityType ?? null,
+    entityId: params.entityId ?? null,
+    severity: params.severity ?? "info",
+    metadata: params.metadata ?? {},
+    ip: params.req ? clientIp(params.req) : null,
+    createdAt: new Date(),
+  }, session);
+}
+
+export async function audit(params: AuditInput) {
   try {
-    await insertDoc<AuditLogDoc>("auditLogs", {
-      _id: newId("aud"),
-      actorId: params.actor?.realAccount.id ?? params.actorId ?? null,
-      impersonatedId: params.actor?.impersonating ? params.actor.account.id : null,
-      action: params.action,
-      entityType: params.entityType ?? null,
-      entityId: params.entityId ?? null,
-      severity: params.severity ?? "info",
-      metadata: params.metadata ?? {},
-      ip: params.req ? clientIp(params.req) : null,
-      createdAt: new Date(),
-    });
+    await writeAudit(params);
   } catch (err) {
     console.error(
       JSON.stringify({
@@ -163,15 +170,18 @@ export async function rateLimit(
   const nowMs = Date.now();
   const windowStartMs = nowMs - (nowMs % windowMs);
   const windowEndMs = windowStartMs + windowMs;
-  const col = await collection<RateLimitBucketDoc>("rateLimitHits");
+  const col = await collection<Omit<RateLimitBucketDoc, "createdAt" | "updatedAt"> & { createdAt: string; updatedAt: string }>("rateLimitHits");
   const doc = await col.findOneAndUpdate(
     { _id: `${bucket}::${windowStartMs}` },
     {
       $inc: { count: 1 },
+      $set: { updatedAt: new Date(nowMs).toISOString() },
       $setOnInsert: {
         bucket,
-        windowStart: new Date(windowStartMs),
-        expiresAt: new Date(windowEndMs),
+        createdAt: new Date(nowMs).toISOString(),
+        windowStart: new Date(windowStartMs).toISOString(),
+        expiresAt: new Date(windowEndMs).toISOString(),
+        purgeAt: new Date(windowEndMs),
       },
     },
     { upsert: true, returnDocument: "after" },
@@ -234,8 +244,7 @@ export async function assertStaffExists(...ids: string[]): Promise<void> {
  */
 export async function assertCanActOnStaff(actor: Actor, staffId: string): Promise<StaffAccount> {
   const target = await getStaffOrThrow(staffId);
-  const targetRank = isRank(target.rank) ? target.rank : "junior_mod";
-  if (!canActOn(actor.rank, targetRank)) {
+  if (!isRank(target.rank) || !canActOn(actor.rank, target.rank)) {
     throw new ApiError("forbidden", "You cannot act on a staff member at or above your rank.");
   }
   return target;

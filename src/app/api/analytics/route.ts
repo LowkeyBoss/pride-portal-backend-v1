@@ -13,9 +13,9 @@ export const GET = route(async (req: Request) => {
   const sensitive = actor.permissions.has("view:analytics_sensitive");
 
   const now = Date.now();
-  const last30 = new Date(now - 30 * 86400000);
-  const last90 = new Date(now - 90 * 86400000);
-  const last7 = new Date(now - 7 * 86400000);
+  const last30 = new Date(now - 30 * 86400000).toISOString();
+  const last90 = new Date(now - 90 * 86400000).toISOString();
+  const last7 = new Date(now - 7 * 86400000).toISOString();
 
   const [staff, documents, training, evaluations, submissions, suggestions] = await Promise.all([
     collection("staffAccounts"),
@@ -38,7 +38,7 @@ export const GET = route(async (req: Request) => {
               active: { $sum: { $cond: [{ $eq: ["$status", "active"] }, 1, 0] } },
               suspended: { $sum: { $cond: [{ $eq: ["$status", "suspended"] }, 1, 0] } },
               goodStanding: { $sum: { $cond: [{ $eq: ["$standing", "good"] }, 1, 0] } },
-              joinedLast30: { $sum: { $cond: [{ $gt: ["$joinedAt", last30] }, 1, 0] } },
+              joinedLast30: { $sum: { $cond: [{ $gt: [{ $dateFromString: { dateString: { $ifNull: ["$staffSince", "$joinedAt"] }, format: "%m-%d-%Y", onError: null, onNull: null } }, new Date(last30)] }, 1, 0] } },
             },
           },
         ])
@@ -83,7 +83,7 @@ export const GET = route(async (req: Request) => {
               completedLast90: {
                 $sum: { $cond: [{ $gt: ["$completedAt", last90] }, 1, 0] },
               },
-              averageScore: { $avg: "$score" },
+              averageScore: { $avg: "$overallScore" },
             },
           },
         ])

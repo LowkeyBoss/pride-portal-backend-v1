@@ -1,3 +1,4 @@
+import { terminate } from "@/lib/termination";
 import {
   findById,
   findMany,
@@ -114,8 +115,10 @@ export const PATCH = route(async (req: Request) => {
   assertMutationAllowed(req, actor);
   const body = await readJson(req);
   const staffId = str(body, "staffId", { required: true, max: 120 })!;
+  if (body.status === "terminated" && body.rotateToken !== true) return terminate(req, actor, staffId, body);
   const target = await getStaffOrThrow(staffId);
-  const targetRank = isRank(target.rank) ? target.rank : "junior_mod";
+  if (!isRank(target.rank) || target.archivedAt || target.status === "terminated") throw new ApiError("forbidden", "This account is protected.");
+  const targetRank = target.rank;
   if (target.id === actor.realAccount.id || !canActOn(actor.rank, targetRank)) {
     throw new ApiError("forbidden", "You cannot manage sessions or account status for this staff member.");
   }
@@ -130,7 +133,7 @@ export const PATCH = route(async (req: Request) => {
     const rotated = await withTransaction(async (session) => {
       const row = await findOneAndUpdateGet<StaffAccountDoc>(
         "staffAccounts",
-        { _id: staffId, tokenVersion: target.tokenVersion },
+        { _id: staffId, rank: targetRank, status: target.status, archivedAt: null, tokenVersion: target.tokenVersion },
         { tokenVersion: nextVersion, updatedAt: now, updatedBy: actor.realAccount.id },
         session,
       );
@@ -142,13 +145,10 @@ export const PATCH = route(async (req: Request) => {
     return json(req, { ok: true, tokenVersion: rotated.tokenVersion });
   }
 
-  const status = enumValue(body, "status", ["active", "disabled", "terminated"] as const, true)!;
+  const status = enumValue(body, "status", ["active", "disabled"] as const, true)!;
   const reason = str(body, "reason", { required: true, max: 1000 })!;
   if (!actor.permissions.has("manage:staff_status") && actor.rank !== "owner") {
     throw new ApiError("forbidden", "Missing required permission: manage:staff_status.");
-  }
-  if (status === "terminated" && !actor.permissions.has("manage:staff_termination") && actor.rank !== "owner") {
-    throw new ApiError("forbidden", "Only an owner may terminate an account.");
   }
 
   const now = new Date();
@@ -156,7 +156,7 @@ export const PATCH = route(async (req: Request) => {
   await withTransaction(async (session) => {
     const row = await findOneAndUpdateGet<StaffAccountDoc>(
       "staffAccounts",
-      { _id: staffId, tokenVersion: target.tokenVersion },
+      { _id: staffId, rank: targetRank, status: target.status, archivedAt: null, tokenVersion: target.tokenVersion },
       {
         status,
         statusReason: reason,

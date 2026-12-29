@@ -1,3 +1,4 @@
+import { utcDay } from "@/lib/dates";
 /**
  * Resource-by-resource persistence and authorization against a real MongoDB,
  * through the real route handlers. Every mutation is verified the same way:
@@ -148,10 +149,10 @@ describe.runIf(db.ready)("calendar", () => {
       expect.arrayContaining([expect.objectContaining({ id, title: "Staff meeting (moved)", location: "Voice 2" })]),
     );
     expect((await call(patch, "PATCH", "/api/calendar-events", as(A.junior, { body: { id, title: "hax" } }))).status).toBe(403);
-    expect((await call(patch, "PATCH", "/api/calendar-events", as(A.senior, { body: { id, allDay: true } }))).status).toBe(200);
+    expect((await call(patch, "PATCH", "/api/calendar-events", as(A.senior, { body: { id, allDay: true, start: "03-01-2030", end: "03-01-2030" } }))).status).toBe(200);
     expect((await call(patch, "PATCH", "/api/calendar-events", as(A.senior, { body: { id: "cal_ghost", title: "x" } }))).status).toBe(404);
 
-    // Archive: creator-but-not-admin is refused; admin succeeds; it disappears.
+    // A creator can archive their event but cannot hard-delete it.
     // `action:"archive"` is the soft delete the contract defines; DELETE is the
     // management hard delete, and it refuses a missing id.
     expect((await call(patch, "PATCH", "/api/calendar-events", as(A.mod, { body: { id, action: "archive" } }))).status).toBe(200);
@@ -162,7 +163,7 @@ describe.runIf(db.ready)("calendar", () => {
     expect((await call(remove, "DELETE", "/api/calendar-events?id=cal_ghost", as(A.admin))).status).toBe(404);
     const gone = await call(remove, "DELETE", `/api/calendar-events?id=${id}`, as(A.admin));
     expect(gone.status, describeResult(gone)).toBe(200);
-    expect(ids(await call(list, "GET", "/api/calendar-events", as(A.junior)))).not.toContain(id);
+    expect(eventsOf(await call(list, "GET", "/api/calendar-events", as(A.junior))).map(e=>e.id)).not.toContain(id);
     expect((await call(patch, "PATCH", "/api/calendar-events", as(A.admin, { body: { id, title: "zombie" } }))).status).toBe(404);
   });
 });
@@ -320,7 +321,7 @@ describe.runIf(db.ready)("staff profiles", () => {
       bio: "Hello there",
       pronouns: "they/them",
       timezone: "America/Tijuana",
-      birthday: "02-29",
+      birthday: "02-29-2000",
       email: "junior@example.test",
       avatarUrl: "https://res.cloudinary.com/demo/image/upload/v1/avatar.png",
     });
@@ -330,15 +331,15 @@ describe.runIf(db.ready)("staff profiles", () => {
       bio: "Hello there",
       pronouns: "they/them",
       timezone: "America/Tijuana",
-      birthday: "02-29",
+      birthday: "02-29-2000",
       email: "junior@example.test",
       avatarUrl: "https://res.cloudinary.com/demo/image/upload/v1/avatar.png",
     });
 
     // Validation.
     for (const [label, body] of [
-      ["impossible birthday", { birthday: "13-40" }],
-      ["Feb 30", { birthday: "02-30" }],
+      ["impossible birthday", { birthday: "13-40-2000" }],
+      ["Feb 30", { birthday: "02-30-2000" }],
       ["bad email", { email: "nope" }],
       ["foreign avatar host", { avatarUrl: "https://evil.example/a.png" }],
       ["http avatar", { avatarUrl: "http://res.cloudinary.com/demo/a.png" }],
@@ -366,11 +367,17 @@ describe.runIf(db.ready)("staff profiles", () => {
     expect(ownEdit.status, describeResult(ownEdit)).toBe(200);
     expect(Object.keys(ownEdit.body)).toEqual(["staff"]);
     expect((ownEdit.body.staff as Row).bio).toBe("my own");
-    expect((await send(A.junior, "staff_ghost", { bio: "x" })).status).toBe(404);
+    expect((await send(A.junior, "staff_ghost", { bio: "x" })).status).toBe(403); // deny before lookup
+    expect((await send(A.admin, "staff_ghost", { bio: "x" })).status).toBe(404);
   });
 
   it("the directory never leaks secrets, and contact details are gated by permission", async () => {
     const { GET: list } = await import("@/app/api/staff/route");
+    const { PATCH: edit } = await import("@/app/api/staff/[id]/route");
+    const missing = await call(list, "GET", "/api/staff", as(A.mod));
+    expect(staffRows(missing).find(s=>s.id === A.owner.id)?.email).toBe("");
+    const changed = await call(edit, "PATCH", `/api/staff/${A.owner.id}`, as(A.owner, { params: { id: A.owner.id }, body: { email: "owner@example.test" } }));
+    expect(changed.status).toBe(200);
     const asJunior = await call(list, "GET", "/api/staff", as(A.junior));
     const asMod = await call(list, "GET", "/api/staff", as(A.mod));
     const asAdmin = await call(list, "GET", "/api/staff?includeArchived=true", as(A.admin));
@@ -382,19 +389,20 @@ describe.runIf(db.ready)("staff profiles", () => {
     const target = (r: CallResult) => staffRows(r).find((s) => s.id === A.owner.id)!;
     // StaffMember always carries the `email` key; only contact-permitted callers
     // get a value in it.
-    expect(target(asJunior).email).toBe(""); // no view:staff_contact
+    expect(target(asJunior)).not.toHaveProperty("email"); // no view:staff_contact
     expect(staffRows(asJunior).length).toBeGreaterThan(0);
     expect(typeof target(asMod).email).toBe("string");
-    expect((target(asMod).email as string).length > 0).toBe(true); // moderator+ may see contact details
+    expect(target(asMod).email).toBe("owner@example.test"); // moderator+ may see contact details
     expect("settings" in target(asMod)).toBe(false); // private fields: admin only
-    expect("settings" in target(asAdmin)).toBe(true);
+    expect(target(asAdmin)).not.toHaveProperty("settings"); // settings are self-only
+    expect(target(asAdmin)).toHaveProperty("statistics");
     // Search and filters.
     const byName = await call(list, "GET", `/api/staff?q=${encodeURIComponent(A.senior.username)}`, as(A.junior));
-    expect(ids(byName)).toEqual([A.senior.id]);
+    expect(staffRows(byName).map(s=>s.id)).toEqual([A.senior.id]);
     const byRank = await call(list, "GET", "/api/staff?rank=owner", as(A.junior));
-    expect(ids(byRank)).toEqual([A.owner.id]);
+    expect(staffRows(byRank).map(s=>s.id)).toEqual([A.owner.id]);
     const regexy = await call(list, "GET", "/api/staff?q=.*", as(A.junior));
-    expect(items(regexy)).toHaveLength(0); // `.*` is searched literally, never as a regex
+    expect(staffRows(regexy)).toHaveLength(0); // `.*` is searched literally, never as a regex
   });
 });
 
@@ -509,9 +517,9 @@ describe.runIf(db.ready)("evaluation schedules", () => {
     expect((await call(upsert, "POST", "/api/evaluation-schedules", as(A.admin, { body: { staffId: "staff_ghost" } }))).status).toBe(404);
     expect((await call(upsert, "POST", "/api/evaluation-schedules", as(A.admin, { body: { staffId: subject.id, assigneeId: "staff_ghost" } }))).status).toBe(404);
 
-    const first = await call(upsert, "POST", "/api/evaluation-schedules", as(A.admin, { body: { staffId: subject.id, cadenceDays: 30, nextDueAt: "2020-01-01T00:00:00Z" } }));
+    const first = await call(upsert, "POST", "/api/evaluation-schedules", as(A.admin, { body: { staffId: subject.id, cadenceDays: 30, nextDueAt: "01-01-2020" } }));
     expect(first.status, describeResult(first)).toBe(201);
-    const again = await call(upsert, "POST", "/api/evaluation-schedules", as(A.admin, { body: { staffId: subject.id, cadenceDays: 45, nextDueAt: "2020-01-01T00:00:00Z" } }));
+    const again = await call(upsert, "POST", "/api/evaluation-schedules", as(A.admin, { body: { staffId: subject.id, cadenceDays: 45, nextDueAt: "01-01-2020" } }));
     expect(asRow(again).id).toBe(asRow(first).id); // upsert: still ONE schedule for this person
     const mine = (r: CallResult) => items(r).filter((s) => s.staffId === subject.id);
     const all = await call(list, "GET", "/api/evaluation-schedules", as(A.senior));
@@ -545,9 +553,7 @@ describe.runIf(db.ready)("evaluation schedules", () => {
     expect(done.status, describeResult(done)).toBe(200);
     const rolled = mine(await call(list, "GET", "/api/evaluation-schedules", as(A.senior)))[0];
     expect(rolled.lastCompletedAt).toBeTruthy();
-    const days = (new Date(rolled.nextDueAt as string).getTime() - Date.now()) / 86_400_000;
-    expect(days).toBeGreaterThan(44);
-    expect(days).toBeLessThan(46);
+    expect(rolled.nextDueAt).toBe(utcDay(new Date(Date.parse(String(rolled.lastCompletedAt)) + 45 * 86_400_000)));
     expect(mine(await call(list, "GET", "/api/evaluation-schedules?due=true", as(A.senior)))).toHaveLength(0);
 
     const tweaked = await call(patch, "PATCH", "/api/evaluation-schedules", as(A.admin, { body: { id: rolled.id, cadenceDays: 60 } }));
@@ -696,7 +702,7 @@ describe.runIf(db.ready)("backgrounds, changelogs, suggestions", () => {
     // no free-form `entries` array and no `releasedAt` on the write surface.
     const entry = (over: Row) => ({
       title: "Launch", category: "added", description: "Everything landed",
-      recordedAt: "2030-01-01T00:00:00Z", precision: "date", version: "1.0.0", ...over,
+      recordedAt: "01-01-2030", precision: "date", version: "1.0.0", ...over,
     });
     expect((await call(create, "POST", "/api/changelogs", as(A.junior, { body: entry({}) }))).status).toBe(403);
     expect((await call(create, "POST", "/api/changelogs", as(A.admin, { body: { version: "1.0.0", title: "x", entries: "nope" } }))).status).toBe(400);
@@ -712,7 +718,7 @@ describe.runIf(db.ready)("backgrounds, changelogs, suggestions", () => {
     const v1Id = (v1.body.entry as Row).id as string;
     expect(v1.body.entry).toMatchObject({ title: "Launch", category: "added", version: "1.0.0", status: "published" });
     const v2 = await call(create, "POST", "/api/changelogs", as(A.admin, {
-      body: entry({ title: "Polish", version: "1.1.0", recordedAt: "2030-02-01T00:00:00Z", status: "published" }),
+      body: entry({ title: "Polish", version: "1.1.0", recordedAt: "02-01-2030", status: "published" }),
     }));
     const v2Id = (v2.body.entry as Row).id as string;
     // A draft is a manager-only artefact: publishing needs manage:changelog and
@@ -748,7 +754,8 @@ describe.runIf(db.ready)("backgrounds, changelogs, suggestions", () => {
     expect((await call(remove, "DELETE", "/api/changelogs?id=chg_ghost", as(A.owner))).status).toBe(404);
     const afterDelete = (await call(list, "GET", "/api/changelogs", as(A.junior))).body.entries as Row[];
     expect(afterDelete.map((e) => e.id)).toEqual([v1Id]);
-    expect((await call(patch, "PATCH", "/api/changelogs", as(A.admin, { body: { id: draftId, status: "archived" } }))).status).toBe(200);
+    expect((await call(patch, "PATCH", "/api/changelogs", as(A.admin, { body: { id: draftId, status: "archived" } }))).status).toBe(403);
+    expect((await call(patch, "PATCH", "/api/changelogs", as(A.owner, { body: { id: draftId, status: "archived" } }))).status).toBe(200);
   });
 
   it("suggestions: managers triage, votes are per person and retractable", async () => {
@@ -779,33 +786,33 @@ describe.runIf(db.ready)("backgrounds, changelogs, suggestions", () => {
 
 describe.runIf(db.ready)("application review flow", () => {
   it("a public submission is stored with an immutable snapshot, reviewed by an admin, and IPs stay hidden without permission", async () => {
-    const { POST: createApp, PATCH: patchApp } = await import("@/app/api/applications/route");
+    const { POST: createApp, PATCH: changeApp } = await import("@/app/api/applications/route");
     const { GET: publicList, POST: submit } = await import("@/app/api/public/applications/route");
     const { GET: submissions, PATCH: review } = await import("@/app/api/applications/submissions/route");
 
     // The applications manager is action-based (contract §5 rows 73-78): a draft
     // form is created, published, activated, and only then can the window open.
-    const tooEarly = await call(createApp, "POST", "/api/applications", as(A.admin, { body: { action: "settings", open: true } }));
+    const tooEarly = await call(changeApp, "PATCH", "/api/applications", as(A.admin, { body: { action: "settings", open: true } }));
     expect(tooEarly.status, describeResult(tooEarly)).toBe(428);
 
     const app = await call(createApp, "POST", "/api/applications", as(A.admin, {
       body: {
         action: "create-form", versionLabel: "2026-Q4", title: "Review me", description: "Moderator applications",
-        questions: [{ id: "why", prompt: "Why?", type: "text", required: true }],
+        questions: [{ id: "why", prompt: "Why?", type: "short_text", required: true }],
         settings: { introMessage: "Hi", confirmationMessage: "Thanks for applying.", allowMultipleSubmissions: false },
       },
     }));
     expect(app.status, describeResult(app)).toBe(201);
     const applicationId = (app.body.forms as Row[])[0].id as string;
-    expect((await call(createApp, "POST", "/api/applications", as(A.admin, { body: { action: "publish", id: applicationId } }))).status).toBe(200);
-    expect((await call(createApp, "POST", "/api/applications", as(A.admin, { body: { action: "activate", id: applicationId } }))).status).toBe(200);
-    expect((await call(createApp, "POST", "/api/applications", as(A.admin, { body: { action: "settings", open: true, closedMessage: "Closed." } }))).status).toBe(200);
+    expect((await call(changeApp, "PATCH", "/api/applications", as(A.admin, { body: { action: "publish", id: applicationId } }))).status).toBe(200);
+    expect((await call(changeApp, "PATCH", "/api/applications", as(A.admin, { body: { action: "activate", id: applicationId } }))).status).toBe(200);
+    expect((await call(changeApp, "PATCH", "/api/applications", as(A.admin, { body: { action: "settings", open: true, closedMessage: "Closed." } }))).status).toBe(200);
 
     const open = await call(publicList, "GET", "/api/public/applications", { origin: FRONTEND });
     expect(open.status).toBe(200);
     expect(Object.keys(open.body).sort()).toEqual(["closedMessage", "form", "open", "opensAt"]);
     expect(open.body.open).toBe(true);
-    expect((open.body.form as Row).questions).toEqual([expect.objectContaining({ id: "why", prompt: "Why?", type: "text" })]);
+    expect((open.body.form as Row).questions).toEqual([expect.objectContaining({ id: "why", prompt: "Why?", type: "short_text" })]);
     expect(open.text).not.toMatch(/createdBy|archivedAt|answers/); // no internals on the public form
 
     const sent = await call(submit, "POST", "/api/public/applications", {
@@ -816,15 +823,19 @@ describe.runIf(db.ready)("application review flow", () => {
     expect(sent.body).toMatchObject({ ok: true, message: "Thanks for applying." });
 
     // Editing the form later never rewrites what the applicant saw and answered.
-    await call(createApp, "POST", "/api/applications", as(A.admin, {
-      body: { action: "save-form", id: applicationId, versionLabel: "2026-Q4", title: "Review me", description: "changed", questions: [{ id: "other", prompt: "Other?", type: "text" }], settings: { introMessage: "Hi", confirmationMessage: "Thanks", allowMultipleSubmissions: false } },
+    const later = await call(changeApp, "PATCH", "/api/applications", as(A.admin, {
+      body: { action: "save-form", id: applicationId, versionLabel: "2026-Q4", title: "Review me", description: "changed", questions: [{ id: "other", prompt: "Other?", type: "short_text" }], settings: { introMessage: "Hi", confirmationMessage: "Thanks", allowMultipleSubmissions: false } },
     }));
+    expect(later.status, describeResult(later)).toBe(200);
     const list = await call(submissions, "GET", "/api/applications/submissions", as(A.admin));
     expect(Object.keys(list.body)).toEqual(["submissions"]);
     expect(submissionsOf(list)).toHaveLength(1);
     const row = submissionsOf(list)[0];
     expect(row).toMatchObject({ applicantName: "Alex Applicant", applicantEmail: "alex@example.test", status: "new", isDemo: false });
-    expect(row.answers).toEqual({ why: "Because", ignored: "extra answers are kept verbatim" });
+    const { collection } = await import("@/db");
+    const stored = await (await collection("applicationSubmissions")).findOne({ applicantEmail: "alex@example.test" });
+    expect(stored?.answers).toEqual({ why: "Because", ignored: "extra answers are kept verbatim" });
+    expect(row.answers).toEqual({ why: "Because" }); // response is the historical form, not the raw transport payload
     // The snapshot keeps the question set as it was at submission time.
     expect((row.formSnapshot as Row).versionLabel).toBe("2026-Q4");
     expect((row.formSnapshot as Row).questions).toEqual([expect.objectContaining({ id: "why", prompt: "Why?" })]);
@@ -850,10 +861,11 @@ describe.runIf(db.ready)("application review flow", () => {
 
     // Closing the window takes the form off the public endpoint and refuses late
     // submissions with 404 — the contract's "not accepting submissions" answer.
-    expect((await call(createApp, "POST", "/api/applications", as(A.admin, { body: { action: "settings", open: false } }))).status).toBe(200);
+    expect((await call(changeApp, "PATCH", "/api/applications", as(A.admin, { body: { action: "settings", open: false } }))).status).toBe(200);
     const closed = await call(publicList, "GET", "/api/public/applications", { origin: FRONTEND });
     expect(closed.status).toBe(200);
     expect(closed.body.open).toBe(false);
+    expect(closed.body.form).toBeNull();
     expect(closed.body.closedMessage).toBe("Closed.");
     const late = await call(submit, "POST", "/api/public/applications", {
       origin: FRONTEND,
@@ -1029,10 +1041,10 @@ describe.runIf(db.ready)("team members and bulletins", () => {
     const roster = await call(members, "GET", `/api/teams/${id}/members`, as(A.junior, { params }));
     expect(items(roster)).toHaveLength(1);
     expect(items(roster)[0]).toMatchObject({ staffId: A.junior.id, role: "lead scout" });
-    // Member cards embed the PUBLIC staff shape: no credentials, and the email
-    // key stays empty for a reader without view:staff_contact.
+    // Member cards embed only working identity, regardless of viewer.
     expect(roster.text).not.toMatch(/passwordHash|scrypt\$/);
-    expect((items(roster)[0] as Row).staff).toMatchObject({ email: "" });
+    expect(items(roster)[0].staff).not.toHaveProperty("email");
+    expect(items(roster)[0].staff).toHaveProperty("id", A.junior.id);
 
     expect((await call(removeMember, "DELETE", `/api/teams/${id}/members`, as(A.admin, { params }))).status).toBe(400);
     expect((await call(removeMember, "DELETE", `/api/teams/${id}/members?staffId=${A.junior.id}`, as(A.admin, { params }))).status).toBe(200);

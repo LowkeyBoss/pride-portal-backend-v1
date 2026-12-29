@@ -35,7 +35,7 @@ type Actors = Awaited<ReturnType<typeof seedActors>>;
 let A: Actors;
 
 const STATISTIC_KEYS = [
-  "reportsHandled", "ticketsHandled", "moderations", "messages30d", "voiceHours30d",
+  "reportsHandled", "ticketsHandled", "ticketsSubmitted", "moderations", "messages30d", "voiceHours30d",
   "activityScore", "activityTrend", "actionMix", "avgResponseMinutes", "hourly",
 ];
 
@@ -57,9 +57,9 @@ describe.runIf(db.ready)("statistics are measured, never fabricated", () => {
     const member = await seedAccount({ username: "metric-fresh", rank: "moderator" });
     const staff = await profileOf(member.id);
 
-    expect(Object.keys(staff.statistics as Row).sort()).toEqual(STATISTIC_KEYS);
+    expect(Object.keys(staff.statistics as Row).sort()).toEqual([...STATISTIC_KEYS].sort());
     const statistics = staff.statistics as Row;
-    for (const key of ["reportsHandled", "ticketsHandled", "moderations", "messages30d", "voiceHours30d", "activityScore", "avgResponseMinutes"]) {
+    for (const key of ["reportsHandled", "ticketsHandled", "ticketsSubmitted", "moderations", "messages30d", "voiceHours30d", "activityScore", "avgResponseMinutes"]) {
       expect(typeof statistics[key], key).toBe("number");
       expect(Number.isFinite(statistics[key]), key).toBe(true);
     }
@@ -145,6 +145,7 @@ describe.runIf(db.ready)("statistics are measured, never fabricated", () => {
     }));
     expect(warning.status, describeResult(warning)).toBe(201);
 
+    const before = (await profileOf(A.admin.id)).statistics as Row;
     const request = await call(postRequest, "POST", "/api/requests", authed(session, {
       body: { type: "leave", title: "Leave", body: "Family" },
     }));
@@ -164,7 +165,12 @@ describe.runIf(db.ready)("statistics are measured, never fabricated", () => {
     expect(resolved.status, describeResult(resolved)).toBeLessThan(300);
 
     const statistics2 = (await profileOf(member.id)).statistics as Row;
-    expect(statistics2.ticketsHandled).toBe(1);
+    expect(statistics2.ticketsHandled).toBe(0);
+    expect(statistics2.ticketsSubmitted).toBe(1);
+    const resolver = (await profileOf(A.admin.id)).statistics as Row;
+    expect(resolver.ticketsHandled).toBe(Number(before.ticketsHandled) + 1);
+    expect(resolver.ticketsSubmitted).toBe(before.ticketsSubmitted);
+    expect(resolver.avgResponseMinutes).toBeGreaterThanOrEqual(0);
     expect(typeof statistics2.avgResponseMinutes).toBe("number");
     expect(statistics2.avgResponseMinutes).toBeGreaterThanOrEqual(0);
   });
@@ -238,7 +244,7 @@ describe.runIf(db.ready)("GET /staff returns the same measured statistics as GET
     expect(rows.length).toBeGreaterThan(0);
     for (const row of rows) {
       const statistics = row.statistics as Row;
-      for (const key of ["reportsHandled", "ticketsHandled", "moderations", "messages30d", "voiceHours30d", "activityScore", "avgResponseMinutes"]) {
+      for (const key of ["reportsHandled", "ticketsHandled", "ticketsSubmitted", "moderations", "messages30d", "voiceHours30d", "activityScore", "avgResponseMinutes"]) {
         expect(Number.isFinite(statistics[key] as number), `${row.username} ${key}`).toBe(true);
       }
       expect(typeof row.trainingProgress).toBe("number");

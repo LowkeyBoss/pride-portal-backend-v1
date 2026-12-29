@@ -1,3 +1,4 @@
+import { canonicalDate, dayKey, parseInstant, utcDay } from "./dates";
 import { randomUUID, randomBytes } from "crypto";
 import { ApiError, type ErrorCode } from "@/lib/errors";
 import { corsHeaders, publicCorsHeaders, PREFLIGHT_VARY } from "@/lib/cors";
@@ -225,16 +226,20 @@ export function safeJsonObject(
   return value as Record<string, unknown>;
 }
 
-/** Validate a MM-DD birthday as a real calendar day (Feb 29 allowed). */
-export function assertBirthday(value: string, key = "birthday"): string {
-  const match = /^(\d{2})-(\d{2})$/.exec(value);
-  const daysInMonth = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
-  if (match) {
-    const month = Number(match[1]);
-    const day = Number(match[2]);
-    if (month >= 1 && month <= 12 && day >= 1 && day <= daysInMonth[month - 1]) return value;
+export function calendarDay(value: unknown, key: string): string {
+  const day = canonicalDate(value);
+  if (!day) throw new ApiError("bad_request", `Invalid ${key}. Use a real MM-DD-YYYY date.`);
+  return day;
+}
+export function optionalDay(value: unknown, key: string): string | null {
+  return value === null || value === undefined || value === "" ? null : calendarDay(value, key);
+}
+export function assertBirthday(value: string, joined?: string): string {
+  const day = calendarDay(value, "birthday");
+  if (dayKey(day) < "1900-01-01" || dayKey(day) > dayKey(joined ?? utcDay(new Date()))) {
+    throw new ApiError("bad_request", "Birthday must be between 1900 and the staff join date.");
   }
-  throw new ApiError("bad_request", `\`${key}\` must be a valid MM-DD date.`);
+  return day;
 }
 
 export function enumValue<T extends string>(
@@ -268,8 +273,8 @@ export function intValue(body: Record<string, unknown>, key: string): number | u
 export function dateValue(body: Record<string, unknown>, key: string): Date | undefined {
   const v = body[key];
   if (v === undefined || v === null || v === "") return undefined;
-  const d = new Date(String(v));
-  if (Number.isNaN(d.getTime())) throw new ApiError("bad_request", `\`${key}\` must be a date.`);
+  const d = parseInstant(v);
+  if (!d) throw new ApiError("bad_request", `\`${key}\` must be a date.`);
   return d;
 }
 

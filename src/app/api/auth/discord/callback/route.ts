@@ -2,7 +2,7 @@ import { timingSafeEqual } from "node:crypto";
 import { findMany, insertDoc, updateById, type LoginEventDoc, type StaffAccountDoc } from "@/db";
 import { ApiError, clientIp, newId } from "@/lib/http";
 import { route } from "@/lib/route";
-import { createSession, csrfCookie, sessionCookie, verifyToken } from "@/lib/auth";
+import { createSession, csrfCookie, isStaffIdentity, sessionCookie, verifyToken } from "@/lib/auth";
 import { cookieDomain, discordClientId, discordClientSecret, discordRedirectUri, frontendBaseUrl } from "@/lib/env";
 import { parseDiscordProfile, parseDiscordTokenResponse } from "@/lib/discord";
 import { audit } from "@/lib/services";
@@ -138,13 +138,13 @@ export const GET = route(async (req: Request) => {
 
   const matches = await findMany<StaffAccountDoc>("staffAccounts", { discordId: me.id });
   const account = matches[0] ?? null;
-  if (!account || account.archivedAt) {
+  if (!isStaffIdentity(account)) {
     await insertDoc<LoginEventDoc>("loginEvents", {
       _id: newId("login"),
       staffId: account?.id ?? null,
       identifier: `discord:${me.id}`,
       success: false,
-      reason: account ? "archived_account" : "unlinked_discord",
+      reason: !account ? "unlinked_discord" : account.archivedAt ? "archived_account" : "invalid_staff_identity",
       ip: clientIp(req),
       userAgent: req.headers.get("user-agent"),
       method: "discord",
@@ -183,7 +183,7 @@ export const GET = route(async (req: Request) => {
     sessionId: session.sessionId,
     createdAt: new Date(),
   });
-  await updateById("staffAccounts", account.id, { lastActiveAt: new Date() });
+  await updateById("staffAccounts", account.id, { lastActiveAt: new Date(), lastLoginAt: new Date() });
   await audit({ req, actorId: account.id, action: "auth.login_discord", severity: "moderate" });
 
   const destination = new URL(next, frontendBase()).toString();

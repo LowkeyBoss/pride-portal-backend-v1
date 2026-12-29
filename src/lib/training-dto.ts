@@ -179,7 +179,7 @@ export function progressDto(row: TrainingProgress): TrainingProgressDto {
     startedAt: isoOrNull(row.startedAt),
     completedAt: isoOrNull(row.completedAt),
     assignedBy: row.assignedBy ?? null,
-    dueDate: isoOrNull(row.dueDate),
+    dueDate: row.dueDate,
   };
 }
 
@@ -191,7 +191,7 @@ export function assignmentDto(row: TrainingAssignment): TrainingAssignmentDto {
     moduleIds: stringsOf(row.moduleIds),
     assignedBy: row.assignedBy ?? null,
     assignedAt: iso(row.assignedAt),
-    dueDate: isoOrNull(row.dueDate),
+    dueDate: row.dueDate,
     note: row.note ?? null,
     status: row.status,
     completedAt: isoOrNull(row.completedAt),

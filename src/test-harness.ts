@@ -1,3 +1,4 @@
+import { utcDay } from "@/lib/dates";
 /**
  * Shared helpers for the MongoDB-backed integration test files.
  * Test-only: never imported by route code.
@@ -14,7 +15,7 @@
  *     blocks are skipped, so unit tests always run.
  */
 import { randomBytes } from "crypto";
-import { MongoMemoryServer } from "mongodb-memory-server";
+import { MongoMemoryReplSet, MongoMemoryServer } from "mongodb-memory-server";
 import { hashPassword } from "@/lib/auth";
 import { insertDoc, isDupKeyError } from "@/db/mongo";
 import { nextStaffCode } from "@/lib/services";
@@ -30,7 +31,8 @@ export type Handler = (req: Request, ctx?: any) => Promise<Response>;
 
 export type TestDatabase = { ready: boolean; stop: () => Promise<void> };
 
-export async function startTestDatabase(): Promise<TestDatabase> {
+/** The isolated replica set always owns a fresh mongod, never an external URI. */
+export async function startTestDatabase({ isolatedReplicaSet = false } = {}): Promise<TestDatabase> {
   const env = process.env as Record<string, string | undefined>;
   env.NODE_ENV = "test";
   env.AUTH_SECRET = "integration-test-secret-long-enough";
@@ -38,11 +40,11 @@ export async function startTestDatabase(): Promise<TestDatabase> {
   delete env.COOKIE_SAMESITE;
   delete env.COOKIE_DOMAIN;
 
-  let memory: MongoMemoryServer | undefined;
+  let memory: MongoMemoryServer | MongoMemoryReplSet | undefined;
   let external = false;
   let ready = false;
   try {
-    const uri = env.TEST_MONGODB_URI?.trim();
+    const uri = isolatedReplicaSet ? undefined : env.TEST_MONGODB_URI?.trim();
     if (uri) {
       const prefix = env.TEST_MONGODB_DB?.trim() || "pridehaven-integration-test";
       // Every test file DROPS its database when it finishes, so the name must
@@ -57,7 +59,9 @@ export async function startTestDatabase(): Promise<TestDatabase> {
       env.MONGODB_DB = `${prefix}-${randomBytes(4).toString("hex")}`;
       external = true;
     } else {
-      memory = await MongoMemoryServer.create();
+      memory = isolatedReplicaSet
+        ? await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: "wiredTiger" } })
+        : await MongoMemoryServer.create();
       env.MONGODB_URI = memory.getUri();
       env.MONGODB_DB = `pridehaven-test-${randomBytes(4).toString("hex")}`;
     }
@@ -203,15 +207,23 @@ export function describeResult(r: CallResult): string {
 
 /* ------------------------------ accounts ------------------------------ */
 
+/** Per-operation test secret. Keep it in memory; never put it in a test title or assertion diff. */
+export function randomPassword(): string {
+  let value: string;
+  do { value = randomBytes(24).toString("base64url"); } while (!/[a-z]/i.test(value) || !/[0-9]/.test(value));
+  return value;
+}
+
 export async function seedAccount(
   overrides: Partial<StaffAccountDoc> & { username: string },
+  { insertOnly = false } = {},
 ): Promise<StaffAccountDoc & { id: string }> {
   const now = new Date();
   const base = {
     _id: `staff_${randomBytes(12).toString("hex")}`,
     email: null,
     displayName: overrides.username,
-    passwordHash: await hashPassword(PASSWORD),
+    passwordHash: overrides.passwordHash ?? await hashPassword(PASSWORD),
     rank: "junior_mod",
     status: "active",
     standing: "good",
@@ -227,7 +239,7 @@ export async function seedAccount(
     timezone: null,
     pronouns: null,
     bio: null,
-    joinedAt: now,
+    joinedAt: utcDay(now),
     lastActiveAt: null,
     settings: {},
     archivedAt: null,
@@ -245,7 +257,7 @@ export async function seedAccount(
       await insertDoc("staffAccounts", doc);
       return { ...doc, id: doc._id };
     } catch (err) {
-      if (!isDupKeyError(err)) throw err;
+      if (insertOnly || !isDupKeyError(err)) throw err;
       const keyPattern = (err as { keyPattern?: Record<string, unknown> }).keyPattern ?? {};
       if ("username" in keyPattern) throw new Error(`duplicate username ${overrides.username}`);
       // The database guarantees exactly one ACTIVE owner (`active_owner_uq`).

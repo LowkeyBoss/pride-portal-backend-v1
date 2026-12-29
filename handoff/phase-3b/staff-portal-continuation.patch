@@ -1,0 +1,2487 @@
+--- a/src/app/(portal)/dashboard/audit/page.tsx
++++ b/src/app/(portal)/dashboard/audit/page.tsx
+@@ -73,7 +73,7 @@
+   const debounced = useDebouncedValue(query, 200);
+ 
+   const { data, loading, error, reload } = useAsync(async () => {
+-    const entries = await auditService.list({ limit: 800 });
++    const entries = await auditService.list();
+     const stats = auditStats(entries);
+     const staff = [...new Map(entries.filter((e) => e.actorId).map((e) => [e.actorId!, { id: e.actorId!, displayName: e.actorName, avatar: null }])).values()];
+     return { entries, stats, staff };
+--- a/src/app/(portal)/dashboard/birthdays/page.tsx
++++ b/src/app/(portal)/dashboard/birthdays/page.tsx
+@@ -50,7 +50,7 @@
+   const todays = sorted.filter((s) => daysUntilBirthday(s.birthday) === 0);
+   const weeks = monthMatrix(cursor.getFullYear(), cursor.getMonth(), appearance.weekStartsOn);
+   const inMonth = (d: Date) => d.getMonth() === cursor.getMonth();
+-  const birthdaysOn = (d: Date) => visible.filter((s) => s.birthday === `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`);
++  const birthdaysOn = (d: Date) => visible.filter((s) => s.birthday?.slice(0,5) === `${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`);
+ 
+   return (
+     <div>
+--- a/src/app/(portal)/dashboard/calendar/page.tsx
++++ b/src/app/(portal)/dashboard/calendar/page.tsx
+@@ -1,4 +1,5 @@
+ "use client";
++import { localCalendarDate } from "@/lib/utils";
+ 
+ import { useMemo, useState } from "react";
+ import { CalendarDays, ChevronLeft, ChevronRight, Clock, MapPin } from "lucide-react";
+@@ -43,7 +44,7 @@
+   const { data, loading, error, reload } = useAsync(() => calendarService.listEvents(), [], { key: "calendar:events" });
+ 
+   const events = useMemo(() => (data ?? []).filter((e) => enabled.has(e.type)), [data, enabled]);
+-  const onDay = (d: Date) => events.filter((e) => isSameDay(new Date(e.start), d));
++  const onDay = (d: Date) => events.filter((e) => isSameDay(localCalendarDate(e.start), d));
+   const toggleType = (t: CalendarEventType) => setEnabled((s) => {
+     const n = new Set(s);
+     if (n.has(t)) n.delete(t);
+@@ -55,8 +56,8 @@
+     const start = new Date(today);
+     start.setHours(0, 0, 0, 0);
+     const groups = new Map<string, CalendarEvent[]>();
+-    events.filter((e) => new Date(e.start) >= start && new Date(e.start) <= addDays(start, 60)).forEach((e) => {
+-      const k = new Date(e.start).toDateString();
++    events.filter((e) => localCalendarDate(e.start) >= start && localCalendarDate(e.start) <= addDays(start, 60)).forEach((e) => {
++      const k = localCalendarDate(e.start).toDateString();
+       groups.set(k, [...(groups.get(k) ?? []), e]);
+     });
+     return [...groups.entries()];
+--- a/src/app/(portal)/dashboard/changelog/page.tsx
++++ b/src/app/(portal)/dashboard/changelog/page.tsx
+@@ -1,4 +1,5 @@
+ "use client";
++import {formatDate} from "@/lib/utils";
+ 
+ import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
+ import { Archive, BookOpen, CheckCircle2, Clock3, GitBranch, MinusCircle, Pencil, Plus, PlusCircle, ShieldCheck, Sparkles, Trash2, Wrench } from "lucide-react";
+@@ -31,12 +32,7 @@
+ 
+ function recordedLabel(entry: DevelopmentLogEntry): string {
+   if (!entry.recordedAt || !entry.precision) return "Date not recorded";
+-  const date = new Date(entry.recordedAt);
+-  if (Number.isNaN(date.getTime())) return "Date not recorded";
+-  // Older release dates were date-only. Never render their UTC midnight as a time.
+-  return entry.precision === "date"
+-    ? date.toLocaleDateString(undefined, { timeZone: "UTC", dateStyle: "medium" })
+-    : date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
++  return formatDate(entry.recordedAt,entry.precision==="time"?"datetime":"medium");
+ }
+ 
+ export default function ChangelogPage() {
+@@ -105,6 +101,7 @@
+ }
+ 
+ function ChangeCard({ entry, manage, busy, onEdit, onArchive, onDelete }: { entry: DevelopmentLogEntry; manage: boolean; busy: boolean; onEdit(): void; onArchive(): void; onDelete(): void }) {
++  const owner=useAuth().can("delete:changelog");
+   const category = entry.category ? CATEGORY_META[entry.category] : null;
+   const Icon = category?.icon ?? BookOpen;
+   return <Card padding="sm" className="overflow-hidden">
+@@ -120,7 +117,7 @@
+       {entry.version && <span>Version {entry.version}</span>}{entry.build && <span>Build {entry.build}</span>}
+       {entry.author && <span>by {entry.author}</span>}{entry.source && <span>Source: {entry.source}</span>}
+     </div>
+-    {manage && <div className="mt-4 flex flex-wrap gap-2 border-t border-border pt-3"><Button size="xs" variant="secondary" leftIcon={<Pencil className="h-3 w-3" />} onClick={onEdit}>Edit</Button><Button size="xs" variant="secondary" loading={busy} leftIcon={entry.status === "published" ? <Archive className="h-3 w-3" /> : <CheckCircle2 className="h-3 w-3" />} onClick={onArchive}>{entry.status === "published" ? "Archive" : "Publish"}</Button><Button size="xs" variant="danger" leftIcon={<Trash2 className="h-3 w-3" />} onClick={onDelete}>Remove</Button></div>}
++    {manage && <div className="mt-4 flex flex-wrap gap-2 border-t border-border pt-3"><Button size="xs" variant="secondary" leftIcon={<Pencil className="h-3 w-3" />} onClick={onEdit}>Edit</Button>{(owner || entry.status==="draft") && <Button size="xs" variant="secondary" loading={busy} leftIcon={entry.status === "published" ? <Archive className="h-3 w-3" /> : <CheckCircle2 className="h-3 w-3" />} onClick={onArchive}>{entry.status === "published" ? "Archive" : "Publish"}</Button>}{owner && <Button size="xs" variant="danger" leftIcon={<Trash2 className="h-3 w-3" />} onClick={onDelete}>Remove</Button>}</div>}
+   </Card>;
+ }
+ 
+@@ -128,6 +125,7 @@
+  * sections, one entry = one version. Single-category mode remains as a fallback
+  * for editing legacy individual rows. */
+ function ChangeEditor({ entry, onClose, onSaved }: { entry: DevelopmentLogEntry | null; onClose(): void; onSaved(): void }) {
++  const owner=useAuth().can("delete:changelog");
+   const bundleMode = entry ? !!entry.sections?.length : true;
+   const [title, setTitle] = useState(entry?.title ?? "");
+   const [category, setCategory] = useState<ChangelogCategory>(entry?.category ?? "added");
+@@ -205,7 +203,7 @@
+         <Field label="Build (optional)" htmlFor="cl-build"><Input id="cl-build" value={build} maxLength={120} onChange={(e) => setBuild(e.target.value)} /></Field>
+         <Field label="Source (optional)" htmlFor="cl-source"><Input id="cl-source" value={source} maxLength={120} onChange={(e) => setSource(e.target.value)} /></Field>
+       </div>
+-      <Field label="Visibility" htmlFor="cl-status"><Select id="cl-status" value={status} onChange={(e) => setStatus(e.target.value as DevelopmentLogEntry["status"])}><option value="published">Published</option><option value="draft">Draft (managers only)</option>{entry && <option value="archived">Archived (managers only)</option>}</Select></Field>
++      <Field label="Visibility" htmlFor="cl-status"><Select id="cl-status" value={status} onChange={(e) => setStatus(e.target.value as DevelopmentLogEntry["status"])}><option value="published">Published</option>{(owner||entry?.status!=="published")&&<option value="draft">Draft (managers only)</option>}{owner&&entry && <option value="archived">Archived (managers only)</option>}</Select></Field>
+     </form>
+   </Modal>;
+ }
+--- a/src/app/(portal)/dashboard/directory/page.tsx
++++ b/src/app/(portal)/dashboard/directory/page.tsx
+@@ -1,6 +1,7 @@
+ "use client";
+ 
+ import { useMemo, useState } from "react";
++import {dayKey} from "@/lib/dates";
+ import { Users } from "lucide-react";
+ import type { Role, StaffStatus } from "@/lib/types";
+ import { compareStaff, ROLE_META, ROLE_ORDER, STATUS_META, STATUS_ORDER } from "@/lib/permissions";
+@@ -42,7 +43,7 @@
+     const list = data.filter((s) => (role === "all" || s.role === role) && (status === "all" || s.status === status) && (!q || `${s.displayName} ${s.username} ${s.discordUsername} ${s.modId}`.toLowerCase().includes(q)));
+     return [...list].sort((a, b) => {
+       if (sort === "name") return a.displayName.localeCompare(b.displayName);
+-      if (sort === "newest") return b.staffSince.localeCompare(a.staffSince);
++      if (sort === "newest") return dayKey(b.staffSince).localeCompare(dayKey(a.staffSince));
+       if (sort === "standing") return (b.standingScore ?? -1) - (a.standingScore ?? -1);
+       return compareStaff(a, b);
+     });
+--- a/src/app/(portal)/dashboard/management/page.tsx
++++ b/src/app/(portal)/dashboard/management/page.tsx
+@@ -1,4 +1,5 @@
+ "use client";
++import {canonicalDate} from "@/lib/dates";
+ 
+ import Link from "next/link";
+ import { useSearchParams } from "next/navigation";
+@@ -181,8 +182,8 @@
+                         {s.status === "on_leave" ? <DropdownItem icon={Play} disabled={!can("manage:staff")} onSelect={() => (can("manage:staff") ? setAction({ kind: "return", staff: s }) : undefined)}>Return from leave</DropdownItem> : <DropdownItem icon={Pause} disabled={!can("manage:staff")} onSelect={() => (can("manage:staff") ? setAction({ kind: "leave", staff: s }) : undefined)}>Place on leave</DropdownItem>}
+                         <DropdownItem icon={ShieldAlert} disabled={!can("manage:account_status")} onSelect={() => (can("manage:account_status") ? setAction({ kind: s.account.status === "disabled" ? "enable" : "disable", staff: s }) : undefined)}>{s.account.status === "disabled" ? "Re-enable account" : "Disable account"}</DropdownItem>
+                         <DropdownItem icon={KeyRound} disabled={!can("manage:sessions")} onSelect={() => (can("manage:sessions") ? setAction({ kind: "rotate", staff: s }) : undefined)}>Rotate token version</DropdownItem>
+-                        <DropdownItem icon={ShieldAlert} danger disabled={!can("manage:account_status")} onSelect={() => (can("manage:account_status") ? setAction({ kind: "terminate", staff: s }) : undefined)}>Terminate account</DropdownItem>
+-                        <DropdownItem icon={Trash2} danger disabled={!can("manage:staff")} onSelect={() => (can("manage:staff") ? setAction({ kind: "remove", staff: s }) : undefined)}>Remove from staff</DropdownItem>
++                        <DropdownItem icon={ShieldAlert} danger disabled={!can("manage:staff_termination")||s.role==="owner"} onSelect={() => (can("manage:staff_termination")&&s.role!=="owner" ? setAction({ kind: "terminate", staff: s }) : undefined)}>Terminate account</DropdownItem>
++                        <DropdownItem icon={Trash2} danger disabled={!can("manage:staff_termination")||s.role==="owner"} onSelect={() => (can("manage:staff_termination")&&s.role!=="owner" ? setAction({ kind: "remove", staff: s }) : undefined)}>Remove from staff</DropdownItem>
+                       </Dropdown>
+                     ) : (
+                       <span className="text-xs text-subtle" title={readOnly ? "Read-only while impersonating" : s.id === me.id ? "You can't manage your own account" : "Above your management authority"}>—</span>
+@@ -326,7 +327,7 @@
+                 void run(async () => {
+                   await trainingService.assign({
+                     staffId: staff.id, trackId: activeTrackId, moduleIds,
+-                    dueDate: new Date(`${dueDate}T23:00:00`).toISOString(), note: null,
++                    dueDate: canonicalDate(dueDate,"YYYY-MM-DD")!, note: null,
+                   });
+                 }, "Training assigned");
+               }}
+--- a/src/app/(portal)/dashboard/mentorship/page.tsx
++++ b/src/app/(portal)/dashboard/mentorship/page.tsx
+@@ -1,4 +1,5 @@
+ "use client";
++import {canonicalDate,utcDay} from "@/lib/dates";
+ 
+ import Link from "next/link";
+ import { useEffect, useMemo, useState } from "react";
+@@ -583,7 +584,7 @@
+     setEditError(null);
+     setBusy(editing.id);
+     try {
+-      onChanged(await teamService.rescheduleSchedule(editing.id, new Date(`${date}T17:00:00`).toISOString(), me.id));
++      onChanged(await teamService.rescheduleSchedule(editing.id, canonicalDate(date,"YYYY-MM-DD")!, me.id));
+       toast.success("Evaluation rescheduled");
+       setEditing(null);
+     } catch (e) {
+@@ -692,7 +693,7 @@
+     setError(null);
+     setBusy(true);
+     try {
+-      const created = await mentorshipService.issueWarning({ staffId, severity, reason: reason.trim(), expectations: expectations.trim(), reviewDate: reviewDays ? new Date(Date.now() + Number(reviewDays) * 86_400_000).toISOString() : null }, me.id);
++      const created = await mentorshipService.issueWarning({ staffId, severity, reason: reason.trim(), expectations: expectations.trim(), reviewDate: reviewDays ? utcDay(new Date(Date.now() + Number(reviewDays) * 86_400_000)) : null }, me.id);
+       setReason("");
+       setExpectations("");
+       onIssued(created);
+@@ -750,7 +751,7 @@
+         staffId,
+         trackId: track.id,
+         moduleIds,
+-        dueDate: dueDate ? new Date(`${dueDate}T23:00:00`).toISOString() : null,
++        dueDate: dueDate ? canonicalDate(dueDate,"YYYY-MM-DD")! : null,
+         note: note.trim() || null,
+       });
+       setModuleIds([]);
+--- a/src/app/(portal)/dashboard/settings/page.tsx
++++ b/src/app/(portal)/dashboard/settings/page.tsx
+@@ -14,6 +14,7 @@
+ import { useAsync } from "@/hooks/use-async";
+ import { useMinuteClock } from "@/hooks/use-clock";
+ import { useAuth } from "@/providers/auth-provider";
++import {canonicalDate,dayKey,DATE_FORMATS} from "@/lib/dates";
+ import { useTheme, useLanguage, useT, accentVars, type ThemeMode } from "@/providers/theme-provider";
+ import { useToast } from "@/components/ui/toast";
+ import { Card, CardHeader, PageHeader } from "@/components/ui/card";
+@@ -133,6 +134,8 @@
+ function AccountProfileSection() {
+   const { user, realUser, readOnly, updateProfile } = useAuth();
+   const toast = useToast();
++  const [birthday,setBirthday]=useState(dayKey(user?.birthday??""));
++  const [email,setEmail]=useState(user?.email??"");
+   const [displayName, setDisplayName] = useState(user?.displayName ?? "");
+   const [pronouns, setPronouns] = useState(user?.pronouns ?? "");
+   const [bio, setBio] = useState(user?.bio ?? "");
+@@ -142,7 +145,7 @@
+   const [error, setError] = useState<string | null>(null);
+   const [busy, setBusy] = useState(false);
+   if (!user) return null;
+-  const dirty = displayName !== user.displayName || pronouns !== user.pronouns || bio !== user.bio || timezone !== user.timezone || (avatar || null) !== user.avatar || (banner || null) !== user.banner;
++  const dirty = birthday!==dayKey(user.birthday)|| email!==user.email || displayName !== user.displayName || pronouns !== user.pronouns || bio !== user.bio || timezone !== user.timezone || (avatar || null) !== user.avatar || (banner || null) !== user.banner;
+ 
+   const save = async (e: FormEvent) => {
+     e.preventDefault();
+@@ -153,7 +156,7 @@
+     setError(null);
+     setBusy(true);
+     try {
+-      await updateProfile({ displayName: displayName.trim(), pronouns: pronouns.trim(), bio: bio.trim(), timezone, avatar: avatar.trim() || null, banner: banner.trim() || null });
++      await updateProfile({ birthday:canonicalDate(birthday,"YYYY-MM-DD")??"",email:email.trim(), displayName: displayName.trim(), pronouns: pronouns.trim(), bio: bio.trim(), timezone, avatar: avatar.trim() || null, banner: banner.trim() || null });
+       toast.success("Settings saved", "Your profile has been updated.");
+     } catch (err) {
+       toast.error("Unable to save changes", err instanceof Error ? err.message : undefined);
+@@ -182,6 +185,8 @@
+             <ToneChip color="#a1a1aa" size="sm">Mod ID {user.modId}</ToneChip>
+           </div>
+           <div className="grid gap-4 sm:grid-cols-2">
++            <Field label="Birthday" htmlFor="st-birthday"><Input id="st-birthday" type="date" value={birthday} onChange={e=>setBirthday(e.target.value)} disabled={readOnly}/></Field>
++            <Field label="Email" htmlFor="st-email"><Input id="st-email" type="email" value={email} onChange={e=>setEmail(e.target.value)} disabled={readOnly}/></Field>
+             <Field label="Display name" htmlFor="st-name" required><Input id="st-name" value={displayName} onChange={(e) => setDisplayName(e.target.value)} disabled={readOnly} /></Field>
+             <Field label="Pronouns" htmlFor="st-pronouns"><Input id="st-pronouns" value={pronouns} onChange={(e) => setPronouns(e.target.value)} disabled={readOnly} /></Field>
+             <Field label="Bio" htmlFor="st-bio" hint={`${bio.length}/240`}><Textarea id="st-bio" rows={3} value={bio} onChange={(e) => setBio(e.target.value)} disabled={readOnly} /></Field>
+@@ -313,7 +318,7 @@
+ /*  Appearance                                                         */
+ /* ------------------------------------------------------------------ */
+ function InterfaceSection() {
+-  const { appearance, setAppearance } = useTheme();
++  const { appearance, setAppearance,dateFormat,setDateFormat } = useTheme();
+   const toast = useToast();
+   return (
+     <>
+@@ -326,6 +331,7 @@
+           <Field label="Density">
+             <SelectMenu ariaLabel="Interface density" value={appearance.density} onChange={(v) => setAppearance({ density: v })} options={[{ value: "comfortable", label: "Comfortable", description: "Default spacing" }, { value: "compact", label: "Compact", description: "Tighter spacing, more on screen" }]} />
+           </Field>
++          <Field label="Date format" hint="Changes display only, never the saved dates."><SelectMenu ariaLabel="Date format" value={dateFormat} options={DATE_FORMATS.map(value=>({value,label:value}))} onChange={v=>void setDateFormat(v).catch(e=>window.dispatchEvent(new CustomEvent('ph:settings-load-error',{detail:{message:String(e)}})))} /></Field>
+           <Field label="Time format" hint="Examples show your device's actual local time and update every minute.">
+             <TimeFormatSelect value={appearance.timeFormat} onChange={(v) => setAppearance({ timeFormat: v })} />
+           </Field>
+--- a/src/app/(portal)/dashboard/tools/calendar/page.tsx
++++ b/src/app/(portal)/dashboard/tools/calendar/page.tsx
+@@ -1,4 +1,5 @@
+ "use client";
++import {canonicalDate,dayKey,utcDay} from "@/lib/dates";
+ 
+ import { useCallback, useEffect, useMemo, useState } from "react";
+ import { CalendarCog, CalendarPlus, CalendarX2, Clock, Copy, MapPin, Pencil, Trash2 } from "lucide-react";
+@@ -106,14 +107,14 @@
+       event: null,
+     });
+     // Pre-fill the create form with the event's values one week later.
+-    const week = new Date(new Date(event.start).getTime() + 7 * 86_400_000);
++    const plusWeek=(value:string)=>{const next=new Date(Date.parse(event.allDay?dayKey(value)+"T12:00:00Z":value)+7*86400000);return event.allDay?utcDay(next):next.toISOString()};
+     setEditor({
+       event: {
+         ...event,
+         id: "",
+         title: `${event.title} (copy)`,
+-        start: week.toISOString(),
+-        end: event.end ? new Date(new Date(event.end).getTime() + 7 * 86_400_000).toISOString() : null,
++        start: plusWeek(event.start),
++        end: event.end ? plusWeek(event.end) : null,
+         archivedAt: null,
+       },
+     });
+@@ -301,13 +302,14 @@
+       setError("Choose a date.");
+       return;
+     }
+-    const start = zonedTimeToUtc(date, allDay ? "09:00" : startTime, timezone);
+-    if (!start) {
++    const day=canonicalDate(date,"YYYY-MM-DD");
++    const start = allDay?null:zonedTimeToUtc(date,startTime,timezone);
++    if (allDay?!day:!start) {
+       setError("That date or time is not valid.");
+       return;
+     }
+     const end = !allDay && endTime ? zonedTimeToUtc(date, endTime, timezone) : null;
+-    if (end && end.getTime() < start.getTime()) {
++    if (end && start && end.getTime() < start.getTime()) {
+       setError("The end time cannot be before the start time.");
+       return;
+     }
+@@ -315,7 +317,7 @@
+       title: title.trim(),
+       type,
+       description,
+-      start: start.toISOString(),
++      start: allDay?day!:start!.toISOString(),
+       end: end ? end.toISOString() : null,
+       allDay,
+       location: location.trim() || null,
+--- a/src/app/(portal)/dashboard/tools/permissions/page.tsx
++++ b/src/app/(portal)/dashboard/tools/permissions/page.tsx
+@@ -1,260 +1,15 @@
+ "use client";
+-
+-import { ManagerPolicyPanel } from "@/components/domain/manager-policy";
+-import { useEffect, useMemo, useState } from "react";
+-import { Check, KeyRound, RotateCcw, ShieldCheck, Trash2, Undo2, Wrench, X } from "lucide-react";
+-import type { OverrideEffect, OverrideScope, PermissionOverride } from "@/lib/types";
+-import { APP_CONFIG, IS_PRODUCTION } from "@/config/app.config";
+-import { ROLE_META, ROLE_ORDER, PERMISSION_KEYS, OWNER_ONLY, evaluatePermission } from "@/lib/permissions";
+-import { PERMISSION_CATALOG } from "@/config/permissions.catalog";
+-import { cn, formatDate, formatRelative } from "@/lib/utils";
+-import { permissionsService, sessionService, staffService } from "@/services";
+-import { useAsync } from "@/hooks/use-async";
+-import { loadPermissionTargets } from "@/services/api/permissions";
+-import { useAuth, useCurrentUser } from "@/providers/auth-provider";
+-import { useToast } from "@/components/ui/toast";
+-import { Card, CardHeader, PageHeader } from "@/components/ui/card";
+-import { Button } from "@/components/ui/button";
+-import { Badge } from "@/components/ui/badge";
+-import { Field, Input, Textarea } from "@/components/ui/form";
+-import { SelectMenu } from "@/components/ui/select-menu";
+-import { ConfirmDialog } from "@/components/ui/modal";
+-import { EmptyState, ErrorState, SkeletonList } from "@/components/ui/feedback";
+-import { Avatar } from "@/components/ui/avatar";
+-import { RoleBadge, ToneChip } from "@/components/domain/badges";
+-import { RequirePermission } from "@/components/domain/require-permission";
+-import { ToolPage } from "@/components/domain/tool-page";
+-
+-type Scope = OverrideScope;
+-
++import {ShieldCheck} from 'lucide-react';
++import {ToolPage} from '@/components/domain/tool-page';
++import {RequirePermission} from '@/components/domain/require-permission';
++import {ManagerPolicyPanel} from '@/components/domain/manager-policy';
+ export default function PermissionsToolPage() {
+   return (
+     <RequirePermission permission="manage:permissions">
+       <ToolPage title="Global Permissions Manager" description="Authoritative control over what every rank and every individual can see and do across the entire dashboard." icon={ShieldCheck}>
+-        {IS_PRODUCTION ? <ManagerPolicyPanel /> : <Tools />}
++        <ManagerPolicyPanel />
+       </ToolPage>
+     </RequirePermission>
+   );
+ }
+ 
+-function Tools() {
+-  const me = useCurrentUser();
+-  const { reloadOverrides } = useAuth();
+-  const toast = useToast();
+-  const { data: targetAccounts, error: targetError } = useAsync(() => IS_PRODUCTION ? loadPermissionTargets() : staffService.list(), [], { key: "permissions:targets" });
+-  const staff = useMemo(() => targetAccounts ?? [], [targetAccounts]);
+-
+-  const [scope, setScope] = useState<Scope>("rank");
+-  const [target, setTarget] = useState<string>(ROLE_ORDER[0]!);
+-  const [note, setNote] = useState("");
+-  const [busy, setBusy] = useState(false);
+-  const [confirmReset, setConfirmReset] = useState(false);
+-  const [rotateFor, setRotateFor] = useState<string | null>(null);
+-
+-  const { data, loading, error, reload, setData } = useAsync(() => permissionsService.list(), [], { key: "permissions:overrides" });
+-  const overrides = useMemo(() => data ?? [], [data]);
+-
+-  useEffect(() => {
+-    // eslint-disable-next-line react-hooks/set-state-in-effect -- A scope change or async staff load resets the target selector.
+-    setTarget(scope === "rank" ? ROLE_ORDER[0]! : staff[0]?.id ?? "");
+-  }, [scope, staff]);
+-
+-  const targetLabel = scope === "rank" ? ROLE_META[target as keyof typeof ROLE_META]?.label ?? target : staff.find((s) => s.id === target)?.displayName ?? target;
+-  const targetRole = scope === "rank" ? (target as (typeof ROLE_ORDER)[number]) : staff.find((s) => s.id === target)?.role ?? "junior_mod";
+-
+-  const stateFor = (permission: string): OverrideEffect | "default" => {
+-    const matches = overrides.filter((o) => o.scope === scope && o.target === target && o.permission === permission);
+-    if (matches.length) return matches.some((o) => o.effect !== "allow") ? "deny" : "allow";
+-    return "default";
+-  };
+-
+-  const setOverride = async (permission: string, effect: OverrideEffect | "default") => {
+-    setBusy(true);
+-    try {
+-      if (effect === "default") {
+-        const existing = overrides.find((o) => o.scope === scope && o.target === target && o.permission === permission);
+-        if (existing) setData(await permissionsService.removeOverride(existing.id, me.id));
+-        else toast.info("No override to remove", "This permission already uses the rank default.");
+-      } else {
+-        setData(await permissionsService.setOverride({ scope, target, permission, effect, note: note.trim() || null }, me.id));
+-      }
+-      await reloadOverrides();
+-      toast.success(effect === "default" ? "Override removed" : `Permission ${effect === "allow" ? "granted" : "revoked"}`, `${permission} for ${targetLabel}.`);
+-    } catch (e) {
+-      toast.error("Unable to update permission", e instanceof Error ? e.message : undefined);
+-      reload();
+-    } finally {
+-      setBusy(false);
+-    }
+-  };
+-
+-  const rotate = async () => {
+-    if (!rotateFor) return;
+-    setBusy(true);
+-    try {
+-      const version = await sessionService.rotateTokenVersion(rotateFor, me.id);
+-      toast.success("Token version rotated", `All sessions for ${staff.find((s) => s.id === rotateFor)?.displayName ?? rotateFor} are now closed (v${version}).`);
+-      setRotateFor(null);
+-    } catch (e) {
+-      toast.error("Unable to rotate tokens", e instanceof Error ? e.message : undefined);
+-    } finally {
+-      setBusy(false);
+-    }
+-  };
+-
+-  const effective = useMemo(() => {
+-    const preview = { role: targetRole, id: scope === "user" ? target : undefined };
+-    return new Set(PERMISSION_KEYS.filter((p) => evaluatePermission(preview, p, overrides)));
+-  }, [targetRole, scope, target, overrides]);
+-
+-  return (
+-    <div>
+-      {targetError && <p role="alert" className="mb-4 text-danger">Unable to load account targets. Reload before editing individual permissions.</p>}
+-      <Card>
+-        <CardHeader title="Overrides" description="Override what a rank (or one specific person) can view and do. Defaults → rank override → individual override. Owner authority is non-delegable. Server requests use current policy; active screens check every 15 seconds." icon={ShieldCheck} />
+-        <div className="grid gap-4 border-b border-border pb-5 lg:grid-cols-[200px_minmax(0,1fr)_minmax(0,1fr)]">
+-          <Field label="Scope" htmlFor="pm-scope">
+-            <SelectMenu<Scope> ariaLabel="Override scope" value={scope} onChange={setScope} options={[{ value: "rank", label: "By rank", description: "Applies to everyone with this rank" }, { value: "user", label: "By person", description: "Applies to one staff member" }]} />
+-          </Field>
+-          <Field label={scope === "rank" ? "Rank" : "Staff member"} htmlFor="pm-target">
+-            {scope === "rank" ? (
+-              <SelectMenu ariaLabel="Rank" value={target} onChange={setTarget} options={ROLE_ORDER.map((r) => ({ value: r, label: ROLE_META[r].label, icon: ROLE_META[r].icon, iconSrc: ROLE_META[r].customIcon, color: ROLE_META[r].hex }))} />
+-            ) : (
+-              <SelectMenu ariaLabel="Staff member" value={target} onChange={setTarget} options={staff.map((s) => ({ value: s.id, label: s.displayName, description: `${ROLE_META[s.role].label} · ${s.modId}`, color: ROLE_META[s.role].hex }))} />
+-            )}
+-          </Field>
+-          <Field label="Note (shown in the audit log)" htmlFor="pm-note"><Input id="pm-note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. Q3 analytics pilot" /></Field>
+-        </div>
+-
+-        <div className="mt-4 flex flex-wrap items-center gap-2">
+-          <span className="text-sm text-muted">Editing overrides for</span>
+-          {scope === "rank" ? <RoleBadge role={targetRole} size="sm" /> : <ToneChip color={ROLE_META[targetRole].hex} size="sm">{targetLabel}</ToneChip>}
+-          <span className="text-sm text-muted">· {effective.size} permissions currently effective</span>
+-          {overrides.filter((o) => o.target === target).length > 0 && (
+-            <Button size="xs" variant="ghost" className="ml-auto" leftIcon={<Undo2 className="h-3.5 w-3.5" />} onClick={() => setConfirmReset(true)}>Clear overrides for this {scope === "rank" ? "rank" : "person"}</Button>
+-          )}
+-        </div>
+-
+-        <div className="mt-5 space-y-6">
+-          {PERMISSION_CATALOG.map((group) => (
+-            <div key={group.id}>
+-              <p className="mb-1 text-[11px] font-semibold uppercase tracking-wider text-subtle">{group.label}</p>
+-              <p className="mb-3 text-xs text-muted">{group.description}</p>
+-              <div className="grid gap-2 md:grid-cols-2">
+-                {group.items.map((p) => {
+-                  const state = stateFor(p.id);
+-                  const allowed = effective.has(p.id);
+-                  return (
+-                    <div key={p.id} className={cn("rounded-xl border p-3 transition", state !== "default" ? "border-accent/40 bg-accent/5" : "border-border")}>
+-                      <div className="flex items-start justify-between gap-3">
+-                        <div className="min-w-0">
+-                          <p className="flex flex-wrap items-center gap-2 text-sm font-medium text-fg">
+-                            {p.label}
+-                            <Badge tone={p.kind === "do" ? "accent" : "neutral"} size="sm">{p.kind === "do" ? "Action" : "View"}</Badge>
+-                            {state !== "default" && <Badge tone={state === "allow" ? "success" : "danger"} size="sm">{state === "allow" ? "Forced allow" : "Forced deny"}</Badge>}
+-                          </p>
+-                          <p className="mt-0.5 text-xs leading-5 text-muted">{p.description}</p>
+-                          <code className="mt-1 block text-[10px] text-subtle">{p.id}</code>
+-                        </div>
+-                        <div className="flex shrink-0 items-center gap-1">
+-                          <TriState value={state} onChange={(v) => void setOverride(p.id, v)} disabled={busy || loading || targetRole === "owner" || OWNER_ONLY.includes(p.id)} label={p.label} />
+-                        </div>
+-                      </div>
+-                      <p className={cn("mt-2 text-[11px] font-semibold", allowed ? "text-emerald-500" : "text-subtle")}>{allowed ? "Currently allowed" : "Currently denied"}</p>
+-                    </div>
+-                  );
+-                })}
+-              </div>
+-            </div>
+-          ))}
+-        </div>
+-      </Card>
+-
+-      <div className="mt-6 grid gap-6 xl:grid-cols-2">
+-        <Card>
+-          <CardHeader title="Active overrides" description={`${overrides.length} in effect`} icon={Wrench} />
+-          {loading ? <SkeletonList rows={3} /> : error ? <ErrorState onRetry={reload} /> : overrides.length === 0 ? (
+-            <EmptyState compact icon={ShieldCheck} title="No overrides" description="Every rank is using its default permission set." />
+-          ) : (
+-            <ul className="divide-y divide-border">
+-              {overrides.map((o: PermissionOverride) => (
+-                <li key={o.id} className="flex flex-wrap items-center gap-2 py-2.5 first:pt-0 last:pb-0">
+-                  <Badge tone={o.effect === "allow" ? "success" : "danger"} size="sm">{o.effect === "allow" ? "Allow" : "Deny"}</Badge>
+-                  <code className="text-xs text-muted">{o.permission}</code>
+-                  <span className="text-xs text-subtle">·</span>
+-                  <span className="text-sm font-medium text-fg">{o.scope === "rank" ? ROLE_META[o.target as keyof typeof ROLE_META]?.label ?? o.target : staff.find((s) => s.id === o.target)?.displayName ?? o.target}</span>
+-                  <span className="ml-auto flex items-center gap-2">
+-                    <span className="hidden text-[11px] text-subtle sm:inline">{formatRelative(o.updatedAt)}</span>
+-                    <Button size="icon-sm" variant="ghost" aria-label="Remove override" onClick={async () => { try { setData(await permissionsService.removeOverride(o.id, me.id)); await reloadOverrides(); toast.success("Override removed"); } catch (e) { toast.error("Unable to remove override", e instanceof Error ? e.message : undefined); reload(); } }}><Trash2 className="h-3.5 w-3.5" /></Button>
+-                  </span>
+-                  {o.note && <span className="w-full text-xs text-muted">{o.note}</span>}
+-                </li>
+-              ))}
+-            </ul>
+-          )}
+-        </Card>
+-
+-        <Card>
+-          <CardHeader title="Token rotation" description="Force a staff member to re-authenticate on every device by invalidating their issued tokens." icon={KeyRound} />
+-          <p className="mb-4 text-sm leading-6 text-muted">Permission changes do not require token rotation. Rotating increments the account&apos;s token version. Any access token carrying an older version is rejected immediately, so the member is signed out and must sign in again.</p>
+-          <div className="flex flex-col gap-3 sm:flex-row sm:items-end">
+-            <Field label="Staff member" htmlFor="tr-staff" className="flex-1">
+-              <SelectMenu ariaLabel="Staff member" value={rotateFor ?? ""} onChange={(v) => setRotateFor(v || null)} options={[{ value: "", label: "Select a staff member" }, ...staff.map((s) => ({ value: s.id, label: s.displayName, description: ROLE_META[s.role].label, color: ROLE_META[s.role].hex }))]} />
+-            </Field>
+-            <Button variant="danger" disabled={!rotateFor} loading={busy} leftIcon={<RotateCcw className="h-4 w-4" />} onClick={() => void rotate()}>Rotate tokens</Button>
+-          </div>
+-          {rotateFor && (
+-            <div className="mt-4 flex items-center gap-3 rounded-xl border border-danger/30 bg-danger/8 p-3">
+-              <Avatar name={staff.find((s) => s.id === rotateFor)?.displayName ?? "?"} src={null} size="sm" />
+-              <p className="text-xs leading-5 text-muted">You are about to sign <span className="font-medium text-fg">{staff.find((s) => s.id === rotateFor)?.displayName}</span> out of every device.</p>
+-            </div>
+-          )}
+-        </Card>
+-
+-        <Card className="xl:col-span-2">
+-          <CardHeader title="Environment" description="How this deployment is configured" />
+-          <dl className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+-            {[
+-              ["Environment", APP_CONFIG.environment],
+-              ["Auth mode", IS_PRODUCTION ? "External Pride Haven API (backend-managed session)" : "Mock service layer"],
+-              ["Access token TTL", IS_PRODUCTION ? "Managed by backend" : `${APP_CONFIG.auth.accessTokenTtlMinutes} minutes`],
+-              ["Session lifetime", IS_PRODUCTION ? "Managed by backend" : `${APP_CONFIG.auth.sessionTtlHours} hours`],
+-              ["Idle timeout", IS_PRODUCTION ? "Managed by backend" : `${APP_CONFIG.auth.idleTimeoutMinutes} minutes`],
+-              ["Expiry warning", IS_PRODUCTION ? `When API reports expiry (${APP_CONFIG.auth.expiryWarningMinutes} minute warning)` : `${APP_CONFIG.auth.expiryWarningMinutes} minutes before`],
+-              ["Discord sign-in", APP_CONFIG.features.discordLogin ? "Enabled" : "Disabled"],
+-              ["Demo login", APP_CONFIG.features.demoLogin ? "Enabled" : "Disabled"],
+-            ].map(([k, v]) => (
+-              <div key={k} className="rounded-xl border border-border bg-surface-2/60 p-3">
+-                <dt className="text-[11px] font-semibold uppercase tracking-wider text-subtle">{k}</dt>
+-                <dd className="mt-1 text-sm font-medium text-fg">{v}</dd>
+-              </div>
+-            ))}
+-          </dl>
+-          <p className="mt-4 text-xs leading-5 text-muted">Switch environments with <code className="rounded bg-surface-3 px-1 py-0.5 font-mono">NEXT_PUBLIC_APP_ENV</code> (see <code className="rounded bg-surface-3 px-1 py-0.5 font-mono">src/config/app.config.ts</code> and <code className="rounded bg-surface-3 px-1 py-0.5 font-mono">.env.example</code>). Last config read {formatDate(new Date().toISOString(), "datetime")}.</p>
+-        </Card>
+-      </div>
+-
+-      <ConfirmDialog open={confirmReset} onClose={() => setConfirmReset(false)} tone="danger" confirmLabel="Clear overrides" title={`Remove every override for ${targetLabel}?`} description="They will return to the default permission set for their rank." onConfirm={async () => { const remaining = overrides.filter((o) => o.target !== target || o.scope !== scope); for (const o of overrides.filter((x) => x.target === target && x.scope === scope)) await permissionsService.removeOverride(o.id, me.id); setData(remaining); await reloadOverrides(); setConfirmReset(false); toast.success("Overrides cleared"); }} />
+-    </div>
+-  );
+-}
+-
+-function TriState({ value, onChange, disabled, label }: { value: OverrideEffect | "default"; onChange(v: OverrideEffect | "default"): void; disabled?: boolean; label: string }) {
+-  const options: Array<{ id: OverrideEffect | "default"; title: string; icon: typeof Check; cls: string }> = [
+-    { id: "default", title: `Use rank default for ${label}`, icon: Undo2, cls: "text-subtle" },
+-    { id: "allow", title: `Force allow ${label}`, icon: Check, cls: "text-emerald-500" },
+-    { id: "deny", title: `Force deny ${label}`, icon: X, cls: "text-red-500" },
+-  ];
+-  return (
+-    <div role="group" aria-label={`Permission override for ${label}`} className="flex items-center gap-0.5 rounded-xl border border-border bg-surface-2 p-0.5">
+-      {options.map((o) => {
+-        const active = value === o.id;
+-        return (
+-          <button key={o.id} type="button" disabled={disabled} title={o.title} aria-label={o.title} aria-pressed={active} onClick={() => onChange(o.id)} className={cn("grid h-7 w-7 place-items-center rounded-lg transition", active ? "bg-surface shadow-sm" : "hover:bg-surface-3", active ? o.cls : "text-subtle")}>
+-            <o.icon className="h-3.5 w-3.5" />
+-          </button>
+-        );
+-      })}
+-    </div>
+-  );
+-}
+--- a/src/app/(portal)/dashboard/tools/sessions/page.tsx
++++ b/src/app/(portal)/dashboard/tools/sessions/page.tsx
+@@ -33,7 +33,7 @@
+  */
+ export default function SessionsToolPage() {
+   return (
+-    <RequirePermission permission="view:sessions">
++    <RequirePermission permission="view:admin_sessions">
+       <ToolPage
+         title="Sessions & Tokens"
+         description="Active sessions across every account you're permitted to administer, with revocation and token rotation."
+--- a/src/app/(portal)/dashboard/tools/staff-history/page.tsx
++++ b/src/app/(portal)/dashboard/tools/staff-history/page.tsx
+@@ -1,4 +1,5 @@
+ "use client";
++import {canonicalDate,dayKey} from "@/lib/dates";
+ 
+ import { useMemo, useState, type FormEvent } from "react";
+ import { Archive, Clock3, Eye, History, Pencil, Plus, RotateCcw, Search, Trash2 } from "lucide-react";
+@@ -144,7 +145,7 @@
+   const [title, setTitle] = useState(event?.title ?? (event ? historyTitle(event.type, event.from, event.to) : ""));
+   const [description, setDescription] = useState(event?.description ?? event?.note ?? "");
+   const [icon, setIcon] = useState<IconName>(event?.icon ?? HISTORY_TYPES[event?.type ?? "joined_server"].icon);
+-  const [date, setDate] = useState(event?.timeKnown === false ? event.date.slice(0, 10) : event ? localDateTime(event.date).slice(0, 10) : today());
++  const [date, setDate] = useState(event?.timeKnown === false ? dayKey(event.date) : event ? localDateTime(event.date).slice(0, 10) : today());
+   const [time, setTime] = useState(event?.timeKnown === false ? "" : event ? localDateTime(event.date).slice(11, 16) : "");
+   const [reference, setReference] = useState(event?.reference ?? "");
+   const [metadata, setMetadata] = useState(event?.metadata ? JSON.stringify(event.metadata, null, 2) : "");
+@@ -157,7 +158,7 @@
+     setBusy(true);
+     try {
+       const parsed = metadata.trim() ? JSON.parse(metadata) as Record<string, string> : null;
+-      const input: HistoryInput = { staffId, type, title, description, icon, date: time ? new Date(`${date}T${time}:00`).toISOString() : date,
++      const input: HistoryInput = { staffId, type, title, description, icon, date: time ? new Date(`${date}T${time}:00`).toISOString() : canonicalDate(date,"YYYY-MM-DD")!,
+         timeKnown: !!time, reference: reference || null, metadata: parsed };
+       if (event) await staffHistoryManagerService.edit(event.id, input);
+       else await staffHistoryManagerService.create(input);
+--- a/src/app/(portal)/dashboard/tools/staff-records/page.tsx
++++ b/src/app/(portal)/dashboard/tools/staff-records/page.tsx
+@@ -1,4 +1,5 @@
+ "use client";
++import {canonicalDate,dayKey} from "@/lib/dates";
+ 
+ import { useEffect, useMemo, useState, type FormEvent } from "react";
+ import { Archive, FileLock2, Plus, RotateCcw, Search, ShieldAlert, Trash2 } from "lucide-react";
+@@ -291,7 +292,7 @@
+   const [title, setTitle] = useState(record?.title ?? "");
+   const [description, setDescription] = useState(record?.description ?? "");
+   const [occurredAt, setOccurredAt] = useState(localDateTime(record?.occurredAt ?? new Date().toISOString()));
+-  const [followUpAt, setFollowUpAt] = useState(record?.followUpAt?.slice(0, 10) ?? "");
++  const [followUpAt, setFollowUpAt] = useState(dayKey(record?.followUpAt??""));
+   const [internalNotes, setInternalNotes] = useState(record?.internalNotes ?? "");
+   const [busy, setBusy] = useState(false);
+   const [error, setError] = useState<string | null>(null);
+@@ -311,7 +312,7 @@
+     setBusy(true);
+     try {
+       const input: InternalRecordInput = { staffId, type, severity, title, description,
+-        occurredAt: new Date(occurredAt).toISOString(), followUpAt: followUpAt || null, internalNotes };
++        occurredAt: new Date(occurredAt).toISOString(), followUpAt: canonicalDate(followUpAt,"YYYY-MM-DD"), internalNotes };
+       if (record) await staffRecordsManagerService.edit(record.id, input);
+       else await staffRecordsManagerService.create(input);
+       onSaved();
+--- a/src/components/domain/application-form-renderer.tsx
++++ b/src/components/domain/application-form-renderer.tsx
+@@ -1,4 +1,5 @@
+ "use client";
++import {canonicalDate,dayKey} from "@/lib/dates";
+ 
+ import { useState, type FormEvent } from "react";
+ import type { ApplicationQuestion, ApplicationSubmitInput } from "@/lib/applications";
+@@ -166,7 +167,7 @@
+           ))}
+         </div>
+       ) : question.type === "date" ? (
+-        <input id={id} type="date" value={typeof value === "string" ? value : ""} onChange={(event) => onChange(event.target.value)} className={textClass} aria-invalid={!!error} aria-describedby={describedBy} disabled={disabled} />
++        <input id={id} type="date" value={typeof value === "string" ? dayKey(value) : ""} onChange={(event) => onChange(canonicalDate(event.target.value,"YYYY-MM-DD")??"")} className={textClass} aria-invalid={!!error} aria-describedby={describedBy} disabled={disabled} />
+       ) : (
+         <input id={id} type="number" value={typeof value === "number" ? value : ""} min={question.min} max={question.max} step="any" onChange={(event) => onChange(event.target.value === "" ? undefined : Number(event.target.value))} className={textClass} aria-invalid={!!error} aria-describedby={describedBy} disabled={disabled} />
+       )}
+--- a/src/components/domain/evaluation-forms.tsx
++++ b/src/components/domain/evaluation-forms.tsx
+@@ -1,4 +1,5 @@
+ "use client";
++import {canonicalDate} from "@/lib/dates";
+ 
+ import { useEffect, useState, type FormEvent } from "react";
+ import type { Evaluation, EvaluationScores, StaffMember } from "@/lib/types";
+@@ -41,7 +42,7 @@
+     if (period.trim().length < 3) return setError("Give the evaluation a period name.");
+     setBusy(true);
+     try {
+-      const created = await evaluationService.schedule({ staffId, evaluatorId: me.id, date: new Date(`${date}T17:00:00`).toISOString(), period: period.trim() });
++      const created = await evaluationService.schedule({ staffId, evaluatorId: me.id, date: canonicalDate(date,"YYYY-MM-DD")!, period: period.trim() });
+       toast.success("Evaluation scheduled", `${staff.find((s) => s.id === staffId)?.displayName} has been notified.`);
+       onScheduled(created);
+       onClose();
+--- a/src/components/domain/manager-policy.tsx
++++ b/src/components/domain/manager-policy.tsx
+@@ -1,11 +1,14 @@
+ 'use client';
+ import {useEffect,useState} from 'react';
+-import {loadManagerPolicy,type ManagerPolicy} from '@/services/api/permissions';
++import {IS_PRODUCTION} from '@/config/app.config';
++import {mockManagerPolicy} from '@/services/mock/manager-policy';
++import {loadManagerPolicy as externalPolicy,type ManagerPolicy} from '@/services/api/permissions';
+ import {ROLE_META} from '@/lib/permissions';
+ import type {Role} from '@/lib/types';
+ import {Button} from '@/components/ui/button';
+ import {Card} from '@/components/ui/card';
+ 
++const loadManagerPolicy=IS_PRODUCTION?externalPolicy:mockManagerPolicy;
+ export function ManagerPolicyPanel(){
+   const [policy,setPolicy]=useState<ManagerPolicy|null>(null),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+   const [scope,setScope]=useState<'rank'|'user'>('rank'),[rank,setRank]=useState<Role>('admin'),[staff,setStaff]=useState('');
+--- a/src/components/domain/staff-card.tsx
++++ b/src/components/domain/staff-card.tsx
+@@ -24,7 +24,7 @@
+                   {staff.displayName}
+                   {isSelf && <span className="ml-1.5 text-xs font-medium text-accent">(you)</span>}
+                 </h3>
+-                <p className="truncate text-[13px] text-subtle">@{staff.username} · {staff.pronouns}</p>
++                <p className="truncate text-[13px] text-subtle">{staff.username ? `@${staff.username} · ` : ""}{staff.pronouns}</p>
+               </div>
+               <ArrowUpRight className="h-4 w-4 shrink-0 text-subtle opacity-0 transition group-hover:opacity-100" />
+             </div>
+@@ -38,9 +38,9 @@
+         <div className="mt-4 flex items-center justify-between gap-3 border-t border-border pt-3.5 text-xs text-muted">
+           <span className="inline-flex items-center gap-1.5">
+             <CalendarDays className="h-3.5 w-3.5" />
+-            Since {formatDate(staff.staffSince, "short")} {new Date(staff.staffSince).getFullYear()}
++            {staff.staffSince?`Since ${formatDate(staff.staffSince)}`:staff.modId}
+           </span>
+-          <StandingBadge standing={staff.standing} score={showScore ? staff.standingScore : undefined} size="sm" />
++          {staff.standing!==undefined && <StandingBadge standing={staff.standing} score={showScore ? staff.standingScore : undefined} size="sm" />}
+         </div>
+       </article>
+     </Link>
+--- a/src/components/domain/staff-profile-view.tsx
++++ b/src/components/domain/staff-profile-view.tsx
+@@ -1,4 +1,5 @@
+ "use client";
++import {canonicalDate} from "@/lib/dates";
+ 
+ import Link from "next/link";
+ import { useMemo, useState } from "react";
+@@ -153,7 +154,7 @@
+   return (
+     <Modal open onClose={onClose} title="New record" description="Warnings, concerns and private admin notes. Notes are never shown to the member." size="sm"
+       footer={<><Button variant="ghost" onClick={onClose}>Cancel</Button><Button type="submit" form="record-form" loading={busy}>Save record</Button></>}>
+-      <form id="record-form" onSubmit={async (e) => { e.preventDefault(); if (title.trim().length < 4 || body.trim().length < 4) return setError("Give the record a title and details."); setError(null); setBusy(true); try { await onSave({ kind, severity: kind === "warning" ? severity : null, title: title.trim(), body: body.trim(), reviewAt: reviewAt || null }); } catch (err) { setError(err instanceof Error ? err.message : "Unable to save."); setBusy(false); } }} noValidate className="space-y-4">
++      <form id="record-form" onSubmit={async (e) => { e.preventDefault(); if (title.trim().length < 4 || body.trim().length < 4) return setError("Give the record a title and details."); setError(null); setBusy(true); try { await onSave({ kind, severity: kind === "warning" ? severity : null, title: title.trim(), body: body.trim(), reviewAt: canonicalDate(reviewAt,"YYYY-MM-DD") }); } catch (err) { setError(err instanceof Error ? err.message : "Unable to save."); setBusy(false); } }} noValidate className="space-y-4">
+         {error && <p role="alert" className="rounded-xl border border-danger/30 bg-danger/8 px-3 py-2 text-sm text-danger">{error}</p>}
+         <Field label="Kind" htmlFor="rec-kind">
+           <SelectMenu ariaLabel="Record kind" id="rec-kind" value={kind} onChange={(v: string) => setKind(v as "warning" | "concern" | "note")} options={[{ value: "warning", label: "Warning" }, { value: "concern", label: "Concern" }, { value: "note", label: "Admin note (private)" }]} />
+@@ -179,7 +180,7 @@
+   const isSelf = me.id === staffId;
+   const canSeeEvaluations = isSelf || can("view:team_evaluations");
+   const canSeeScore = isSelf || can("view:team_standings");
+-  const canSeeSensitive = isSelf || can("view:sensitive_info");
++  const canSeeSensitive = isSelf || can("view:staff_contact");
+   const canSeeHistory = can("view:staff_history");
+   const canSeePrivateRecords = can("view:staff_records");
+   const [tab, setTab] = useState<Tab>("overview");
+@@ -227,6 +228,7 @@
+   if (!data) return <EmptyState emoji="" title="Staff member not found" description="They may have left the team or the link is out of date." action={<LinkButton href="/dashboard/directory" variant="primary">Back to directory</LinkButton>} />;
+ 
+   const { staff, evaluations, progress, history, links, team, sectionErrors } = data;
++  if (!staff.statistics) return <Card><h1>{staff.displayName}</h1><RoleBadge role={staff.role}/><p>{staff.modId} · {staff.pronouns}</p><p>{staff.bio}</p>{staff.staffSince&&<p>Joined {formatDate(staff.staffSince)}</p>}{staff.birthday&&<p>Birthday {formatDate(staff.birthday)}</p>}{staff.email&&<p>{staff.email}</p>}</Card>;
+   const standing = standingMeta(staff.standing);
+   const role = ROLE_META[staff.role];
+   const completedEvals = evaluations.filter((e) => e.status === "completed");
+--- a/src/config/permissions.catalog.ts
++++ b/src/config/permissions.catalog.ts
+@@ -1,3 +1,4 @@
++import { frontendPermissionCatalog } from "@/lib/server-policy";
+ import type { Permission } from "@/lib/permissions";
+ 
+ export interface PermissionInfo {
+@@ -198,6 +199,11 @@
+   },
+ ];
+ 
++const listed = new Set(PERMISSION_CATALOG.flatMap(g=>g.items.map(i=>i.id)));
++for(const group of frontendPermissionCatalog()) {
++ const items=group.items.filter(i=>!listed.has(i.id));
++ if(items.length) PERMISSION_CATALOG.push({...group,id:`backend-${group.id}`,items});
++}
+ export const ALL_PERMISSIONS: PermissionInfo[] = PERMISSION_CATALOG.flatMap((g) => g.items);
+ 
+ export function permissionInfo(id: Permission): PermissionInfo {
+--- a/src/lib/applications.ts
++++ b/src/lib/applications.ts
+@@ -1,3 +1,4 @@
++import {canonicalDate} from "./dates";
+ import type { StaffApplicationSettings } from "@/lib/types";
+ 
+ export const APPLICATION_SOURCE_NAMES = ["dashboard_builder", "google_forms", "custom_website", "legacy"] as const;
+@@ -215,8 +216,7 @@
+         if (typeof value !== "boolean") errors[question.id] = "Choose yes or no.";
+         break;
+       case "date": {
+-        const parsed = typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) ? new Date(`${value}T00:00:00.000Z`) : null;
+-        if (!parsed || Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== value) errors[question.id] = "Choose a valid date.";
++        if(!canonicalDate(value)) errors[question.id] = "Choose a valid date.";
+         break;
+       }
+       case "number":
+--- a/src/lib/development-log.ts
++++ b/src/lib/development-log.ts
+@@ -5,6 +5,7 @@
+  * built-in shape); a single individual change carries one `category` instead.
+  * Older release bundles may have a known date but no exact time or category. */
+ export interface DevelopmentLogEntry {
++  deletedAt?:string|null;
+   id: string;
+   title: string;
+   category: ChangelogCategory | null;
+--- a/src/lib/new-staff.ts
++++ b/src/lib/new-staff.ts
+@@ -50,6 +50,7 @@
+   const birthday = form.birthday.trim();
+   const staffSince = form.staffSince.trim();
+   const birthYear = Number(birthday.slice(-4));
++  if(form.birthYear && form.birthYear !== String(birthYear)) errors.birthYear="Birth year must match the full birthday.";
+   if (!canonicalDate(staffSince) || dayKey(staffSince)>dayKey(utcDay(now))) errors.staffSince = "Enter a valid join date not in the future.";
+   if (!canonicalDate(birthday) || birthYear < 1900 || dayKey(birthday)>dayKey(staffSince)) errors.birthday = "Enter a full birthday on or before the join date.";
+ 
+--- a/src/lib/permissions.ts
++++ b/src/lib/permissions.ts
+@@ -1,3 +1,4 @@
++import * as policy from "./server-policy";
+ import type { AccountStatus, PermissionOverride, Role, StaffStatus, Standing } from "./types";
+ import { RANKS } from "@/config/ranks";
+ import type { IconName } from "@/config/icons";
+@@ -116,160 +117,8 @@
+ /* ------------------------------------------------------------------ */
+ /*  Permissions                                                        */
+ /* ------------------------------------------------------------------ */
+-export type Permission =
+-  | "view:staff_records"
+-  | "create:staff_records"
+-  | "edit:staff_records"
+-  | "resolve:staff_records"
+-  | "archive:staff_records"
+-  | "delete:staff_records"
+-  | "create:staff_history"
+-  | "edit:staff_history"
+-  | "archive:staff_history"
+-  | "delete:staff_history"
+-  | "manage:staff_records"
+-  | "manage:standing"
+-  | "manage:mentorship"
+-  | "manage:changelog"
+-  | "manage:animated_backgrounds"
+-  | "view:ip_details"
+-  | "view:sessions"
+-  | "view:login_history"
+-  | "manage:sessions"
+-  | "manage:account_status"
+-  | "view:dashboard"
+-  | "view:profile"
+-  | "view:directory"
+-  | "view:birthdays"
+-  | "view:calendar"
+-  | "view:announcements"
+-  | "view:handbook"
+-  | "view:resources"
+-  | "view:moderation"
+-  | "view:handbook_manager"
+-  | "manage:handbook"
+-  | "publish:handbook"
+-  | "restore:handbook_versions"
+-  | "view:resource_manager"
+-  | "create:resources"
+-  | "publish:own_resources"
+-  | "manage:resources"
+-  | "restore:resource_versions"
+-  | "view:article_manager"
+-  | "manage:other_authors_articles"
+-  | "view:calendar_manager"
+-  | "manage:calendar_events"
+-  | "view:training"
+-  | "view:standing"
+-  | "view:evaluations"
+-  | "view:activity"
+-  | "view:suggestions"
+-  | "create:suggestions"
+-  | "view:requests"
+-  | "create:requests"
+-  | "export:data"
+-  | "view:notifications"
+-  | "view:settings"
+-  | "view:staff_history"
+-  | "view:team_standings"
+-  | "view:audit"
+-  | "view:mentorship"
+-  | "view:sensitive_info"
+-  | "view:analytics"
+-  | "view:management"
+-  | "view:impersonation"
+-  | "view:master_impersonation"
+-  | "manage:requests"
+-  | "manage:suggestions"
+-  | "manage:warnings"
+-  | "view:team_evaluations"
+-  | "manage:staff"
+-  | "manage:evaluations"
+-  | "manage:training"
+-  | "manage:announcements"
+-  | "manage:admins"
+-  | "manage:permissions"
+-  | "manage:portal"
+-  | "view:tools"
+-  | "view:teams"
+-  | "manage:teams"
+-  | "view:application_forms"
+-  | "create:application_forms"
+-  | "edit:application_forms"
+-  | "publish:application_forms"
+-  | "manage:application_availability"
+-  | "manage:application_versions"
+-  | "restore:application_versions"
+-  | "view:application_submissions"
+-  | "manage:application_submissions"
+-  | "view:staff_applications"
+-  | "view:staff_applications_bypass"
+-  | "team:edit_profile"
+-  | "team:post_bulletin"
+-  | "team:assign_training"
+-  | "team:issue_warning"
+-  | "team:commend"
+-  | "team:change_rank"
+-  | "team:schedule_evaluation"
+-  | "team:publish_evaluation"
+-  /* Training system (Training Builder + team training management) */
+-  | "view:team_training"
+-  | "view:training_builder"
+-  | "create:training_tracks"
+-  | "edit:training_tracks"
+-  | "publish:training_tracks"
+-  | "archive:training_tracks"
+-  | "create:training_modules"
+-  | "edit:training_modules"
+-  | "publish:training_modules"
+-  | "archive:training_modules"
+-  | "assign:training"
+-  | "unassign:training";
+-
+-const BASE: Permission[] = [
+-  "view:teams",
+-  "view:dashboard", "view:profile", "view:directory", "view:birthdays", "view:calendar", "view:announcements",
+-  "view:handbook", "view:resources", "view:moderation", "view:training", "view:standing", "view:evaluations",
+-  "view:activity", "view:suggestions", "create:suggestions", "view:requests", "create:requests",
+-  "view:notifications", "view:settings",
+-];
+-const SENIOR: Permission[] = [
+-  ...BASE, "view:tools", "view:staff_history", "view:team_standings", "view:mentorship", "manage:requests", "manage:warnings", "team:post_bulletin", "team:commend",
+-  // Mentors read their team's training log; assigning stays an Admin grant.
+-  "view:team_training",
+-  // Resource authoring: Senior Moderator and above may create and publish their own resources.
+-  "view:resource_manager", "create:resources", "publish:own_resources", "restore:resource_versions",
+-  "view:staff_applications",
+-];
+-const ADMIN: Permission[] = [
+-  ...SENIOR, "view:sessions", "manage:sessions", "export:data", "manage:account_status", "view:staff_records", "create:staff_records", "edit:staff_records", "resolve:staff_records", "archive:staff_records", "create:staff_history", "edit:staff_history", "archive:staff_history", "manage:standing", "manage:mentorship", "view:team_evaluations", "view:analytics", "view:management", "view:sensitive_info", "view:audit",
+-  "view:impersonation", "manage:staff", "manage:evaluations", "manage:training", "manage:announcements", "manage:suggestions",
+-  "view:tools", "team:edit_profile", "team:assign_training", "team:issue_warning", "team:change_rank",
+-  "team:schedule_evaluation", "team:publish_evaluation",
+-  // Handbook is maintained by the Admin team; Resources/Articles oversight is administrative.
+-  "view:handbook_manager", "manage:handbook", "publish:handbook", "restore:handbook_versions",
+-  "manage:resources", "view:article_manager", "manage:other_authors_articles",
+-  "view:calendar_manager", "manage:calendar_events",
+-  "view:staff_applications_bypass",
+-  // Training system: start-to-finish authority over curriculum and assignments.
+-  "view:training_builder", "create:training_tracks", "edit:training_tracks", "publish:training_tracks", "archive:training_tracks",
+-  "create:training_modules", "edit:training_modules", "publish:training_modules", "archive:training_modules",
+-  "assign:training", "unassign:training",
+-];
+-const OWNER: Permission[] = [
+-  ...ADMIN, "view:ip_details", "view:login_history", "manage:staff_records", "delete:staff_records", "delete:staff_history", "manage:changelog", "manage:animated_backgrounds", "manage:admins", "manage:permissions", "manage:portal", "manage:teams", "view:master_impersonation",
+-  "view:application_forms", "create:application_forms", "edit:application_forms", "publish:application_forms",
+-  "manage:application_availability", "manage:application_versions", "restore:application_versions",
+-  "view:application_submissions", "manage:application_submissions",
+-];
+-
+-export const ROLE_PERMISSIONS: Record<Role, ReadonlySet<Permission>> = {
+-  junior_mod: new Set(BASE),
+-  moderator: new Set(BASE),
+-  senior_mod: new Set(SENIOR),
+-  admin: new Set(ADMIN),
+-  owner: new Set(OWNER),
+-};
++export type Permission = string;
++export const ROLE_PERMISSIONS = Object.fromEntries(ROLE_ORDER.map(role => [role,new Set(policy.BASELINE_PERMISSIONS[role])])) as unknown as Record<Role,ReadonlySet<string>>;
+ 
+ /* ---- Runtime overrides (Global Permissions Manager) ---------------- */
+ let overrides: PermissionOverride[] = [];
+@@ -283,7 +132,7 @@
+ }
+ 
+ /** Registered keys only; unknown/removed keys fail closed. */
+-export const PERMISSION_KEYS: readonly Permission[] = [...new Set(OWNER)];
++export const PERMISSION_KEYS: readonly Permission[] = policy.PERMISSION_CATALOG;
+ /**
+  * Permissions that must not even be *listed* to someone who doesn't hold them.
+  * The read-only Permissions page and the effective-permissions API both filter
+@@ -292,7 +141,7 @@
+  */
+ export const SENSITIVE_PERMISSIONS: readonly Permission[] = ["view:ip_details", "view:login_history", "view:master_impersonation"];
+ 
+-export const OWNER_ONLY: readonly Permission[] = ["manage:permissions", "manage:admins", "manage:portal", "manage:teams"];
++export const OWNER_ONLY: readonly Permission[] = policy.OWNER_ONLY;
+ export function isPermission(value: unknown): value is Permission {
+   return typeof value === "string" && PERMISSION_KEYS.includes(value as Permission);
+ }
+@@ -310,14 +159,8 @@
+   list: readonly Pick<PermissionOverride, "scope" | "target" | "permission" | "effect">[],
+ ): boolean {
+   if (!user || !isRole(user.role) || !isPermission(permission) || (user.status !== undefined && user.status !== "active")) return false;
+-  if (user.role === "owner") return true;
+-  if (OWNER_ONLY.includes(permission)) return false;
+-  let allowed = ROLE_PERMISSIONS[user.role].has(permission);
+-  for (const scope of ["rank", "user"] as const) {
+-    const matches = list.filter((o) => o.scope === scope && o.target === (scope === "rank" ? user.role : user.id) && o.permission === permission);
+-    if (matches.length) allowed = matches.every((o) => o.effect === "allow");
+-  }
+-  return allowed;
++  const selected = list.filter(o=>o.target===(o.scope==='rank'?user.role:user.id) && (o.permission!==policy.TERMINATION||o.effect==='deny'||!!(o as PermissionOverride).permissionGrantedAt));
++  return policy.computeEffectivePermissions(user.role,selected).has(permission);
+ }
+ 
+ /** UI convenience only. Production may carry an authoritative snapshot on identity. */
+@@ -332,7 +175,7 @@
+ 
+ /** Effective permission set for a user, after overrides — used by the Permissions settings panel. */
+ export function effectivePermissions(user: { role: Role; id?: string; effectivePermissions?: readonly Permission[] }): Permission[] {
+-  const all = new Set<Permission>([...BASE, ...SENIOR, ...ADMIN, ...OWNER]);
++  const all = new Set<Permission>(PERMISSION_KEYS);
+   return [...all].filter((p) => hasPermission(user, p));
+ }
+ 
+--- /dev/null
++++ b/src/lib/server-policy.ts
+@@ -0,0 +1,542 @@
++export const RANKS = ["junior_mod", "moderator", "senior_mod", "admin", "owner"] as const;
++export type Rank = (typeof RANKS)[number];
++export const RANK_ORDER: Record<Rank, number> = {
++  junior_mod: 1,
++  moderator: 2,
++  senior_mod: 3,
++  admin: 4,
++  owner: 5,
++};
++
++export function isRank(v: string): v is Rank {
++  return (RANKS as readonly string[]).includes(v);
++}
++
++/** Server-enforced permission names retained by the original route layer. */
++const BACKEND_PERMISSION_CATALOG = [
++  // staff
++  "view:staff_profile",
++  "view:staff_notes",
++  "view:staff",
++  "view:staff_private",
++  "view:staff_contact",
++  "manage:staff",
++  "create:staff",
++  "manage:staff_status",
++  "manage:staff_standing",
++  "manage:staff_rank",
++  "manage:staff_termination",
++  "view:staff_history",
++  "manage:staff_history",
++  "view:staff_activity",
++  "view:staff_activity_all",
++  // records
++  "view:records",
++  "view:records_private",
++  "create:records",
++  "manage:records",
++  "delete:records",
++  // evaluations
++  "view:evaluations",
++  "view:evaluations_all",
++  "create:evaluations",
++  "manage:evaluations",
++  "view:evaluation_schedules",
++  "manage:evaluation_schedules",
++  // training
++  "view:training",
++  "view:training_all",
++  "manage:training",
++  "manage:training_catalog",
++  "assign:training",
++  "complete:training",
++  // documents
++  "view:documents",
++  "view:documents_drafts",
++  "create:documents",
++  "manage:documents",
++  "publish:documents",
++  "delete:documents",
++  "manage:document_collaborators",
++  "manage:document_order",
++  "view:document_revisions",
++  "restore:document_revisions",
++  // moderation content
++  "view:moderation_procedures",
++  "manage:moderation_procedures",
++  "view:punishment_guidelines",
++  "manage:punishment_guidelines",
++  // teams
++  "view:teams",
++  "manage:teams",
++  "manage:team_members",
++  "view:team_bulletins",
++  "manage:team_bulletins",
++  "view:commendations",
++  "create:commendations",
++  "manage:commendations",
++  // announcements
++  "view:announcements",
++  "create:announcements",
++  "manage:announcements",
++  "delete:announcements",
++  // requests
++  "view:requests",
++  "view:requests_all",
++  "create:requests",
++  "manage:requests",
++  // suggestions
++  "view:suggestions",
++  "create:suggestions",
++  "vote:suggestions",
++  "manage:suggestions",
++  // calendar
++  "view:calendar",
++  "create:calendar",
++  "manage:calendar",
++  "delete:calendar",
++  // notifications
++  "view:notifications",
++  "manage:notifications",
++  // changelog
++  "view:changelog",
++  "create:changelog",
++  "manage:changelog",
++  "delete:changelog",
++  // applications
++  "view:applications",
++  "manage:applications",
++  "view:application_submissions",
++  "manage:application_submissions",
++  "manage:application_privacy",
++  // dashboard / search / analytics
++  "view:dashboard",
++  "view:search",
++  "view:analytics",
++  "view:analytics_sensitive",
++  // settings / profile
++  "view:settings",
++  "manage:own_profile",
++  "manage:profile_links",
++  "manage:appearance",
++  "manage:other_profiles",
++  // media
++  "view:backgrounds",
++  "upload:media",
++  "manage:backgrounds",
++  "delete:backgrounds",
++  // security / admin
++  "view:audit",
++  "view:audit_sensitive",
++  "view:sessions",
++  "manage:sessions",
++  "view:admin_sessions",
++  "manage:admin_sessions",
++  "view:ip_details",
++  "view:login_history",
++  "view:health",
++  "view:permissions",
++  "manage:permissions",
++  "manage:admins",
++  "manage:portal",
++  // impersonation
++  "view:impersonation",
++  "use:impersonation",
++  "view:master_impersonation",
++  "use:master_impersonation",
++  // misc
++  "view:profile_links",
++  "view:staff_directory",
++  "export:data",
++] as const;
++
++/** Permission vocabulary read by the production frontend (frontendcontract §8.4). */
++export const FRONTEND_PERMISSION_KEYS = [
++  "view:dashboard", "view:profile", "view:directory", "view:birthdays", "view:calendar", "view:announcements",
++  "view:notifications", "view:settings", "view:teams", "view:handbook", "view:resources", "view:moderation",
++  "view:standing", "view:evaluations", "view:activity", "view:suggestions", "view:requests", "view:management",
++  "view:mentorship", "view:analytics", "view:audit", "view:tools", "view:training", "view:training_builder",
++  "view:team_training", "view:team_evaluations", "view:team_standings", "view:sensitive_info", "view:impersonation",
++  "view:master_impersonation", "view:ip_details", "view:login_history", "view:sessions", "view:staff_records",
++  "view:staff_history", "view:staff_applications", "view:staff_applications_bypass", "view:application_forms",
++  "view:application_submissions", "view:handbook_manager", "view:resource_manager", "view:article_manager",
++  "view:calendar_manager", "create:requests", "create:suggestions", "create:resources", "create:staff_records",
++  "create:staff_history", "create:training_tracks", "create:training_modules", "create:application_forms",
++  "edit:staff_records", "edit:staff_history", "edit:training_tracks", "edit:training_modules", "edit:application_forms",
++  "archive:staff_records", "archive:staff_history", "archive:training_tracks", "archive:training_modules",
++  "delete:staff_records", "delete:staff_history", "resolve:staff_records", "publish:handbook", "publish:own_resources",
++  "publish:training_tracks", "publish:training_modules", "publish:application_forms", "restore:handbook_versions",
++  "restore:resource_versions", "restore:application_versions", "assign:training", "unassign:training", "export:data",
++  "manage:staff", "manage:admins", "manage:standing", "manage:evaluations", "manage:warnings", "manage:mentorship",
++  "manage:teams", "manage:training", "manage:announcements", "manage:requests", "manage:suggestions", "manage:handbook",
++  "manage:resources", "manage:other_authors_articles", "manage:changelog", "manage:calendar_events", "manage:permissions",
++  "manage:sessions", "manage:account_status", "manage:portal", "manage:staff_records", "manage:animated_backgrounds",
++  "manage:application_availability", "manage:application_versions", "manage:application_submissions", "team:change_rank",
++  "team:edit_profile", "team:issue_warning", "team:commend", "team:post_bulletin", "team:assign_training",
++  "team:schedule_evaluation", "team:publish_evaluation",
++] as const;
++
++/** Combined server + frontend vocabulary; unknown keys always fail closed. */
++export const PERMISSION_CATALOG = [...new Set<string>([
++  ...BACKEND_PERMISSION_CATALOG,
++  ...FRONTEND_PERMISSION_KEYS,
++])] as readonly string[];
++
++export type PermissionCatalogItem = {
++  id: string;
++  label: string;
++  description: string;
++  kind: "view" | "do";
++};
++export type PermissionCatalogGroup = {
++  id: string;
++  label: string;
++  description: string;
++  items: PermissionCatalogItem[];
++};
++
++export function frontendPermissionCatalog(): PermissionCatalogGroup[] {
++  const labels: Record<string, string> = {
++    view: "View access",
++    create: "Create actions",
++    edit: "Edit actions",
++    archive: "Archive actions",
++    delete: "Delete actions",
++    resolve: "Resolution actions",
++    publish: "Publishing actions",
++    restore: "Restore actions",
++    assign: "Assignment actions",
++    unassign: "Unassignment actions",
++    export: "Export actions",
++    manage: "Management actions",
++    team: "Team-scoped actions",
++  };
++  const groups = new Map<string, PermissionCatalogGroup>();
++  for (const id of PERMISSION_CATALOG) {
++    const [prefix, name] = id.split(":", 2);
++    const label = name.split("_").map((word) => word[0]?.toUpperCase() + word.slice(1)).join(" ");
++    const group = groups.get(prefix) ?? {
++      id: prefix,
++      label: labels[prefix] ?? prefix,
++      description: `${labels[prefix] ?? prefix} available in the staff portal.`,
++      items: [],
++    };
++    group.items.push({
++      id,
++      label,
++      description: prefix === "view"
++        ? `Allows access to ${label.toLowerCase()} content.`
++        : `Allows the ${label.toLowerCase()} action.`,
++      kind: prefix === "view" ? "view" : "do",
++    });
++    groups.set(prefix, group);
++  }
++  return [...groups.values()];
++}
++
++export type Permission = string;
++const CATALOG_SET = new Set<string>(PERMISSION_CATALOG);
++export function isKnownPermission(p: string): p is Permission {
++  return CATALOG_SET.has(p);
++}
++
++export const TERMINATION = "manage:staff_termination";
++export const OWNER_ONLY: readonly string[] = [
++  "delete:changelog",
++  "view:permissions",
++  "manage:permissions",
++  "manage:admins",
++  "manage:portal",
++  "manage:teams",
++];
++
++/** Frontend UI keys mapped to the corresponding server-side route permission. */
++export const FRONTEND_PERMISSION_ALIASES: Record<string, string[]> = {
++  "view:directory": ["view:staff_directory"],
++  "view:handbook": ["view:documents"],
++  "view:resources": ["view:documents"],
++  "view:moderation": ["view:moderation_procedures"],
++  "view:activity": ["view:staff_activity"],
++  "view:management": ["manage:staff"],
++  "view:mentorship": ["view:staff_history"],
++  "view:training_builder": ["manage:training_catalog"],
++  "view:team_training": ["view:training_all"],
++  "view:team_evaluations": ["view:evaluations_all"],
++  "view:team_standings": ["view:staff_history"],
++  "view:sensitive_info": ["view:staff_private"],
++  "view:staff_records": ["view:records_private"],
++  "view:application_forms": ["view:applications"],
++  "view:application_submissions": ["view:application_submissions"],
++  "view:handbook_manager": ["manage:documents"],
++  "view:resource_manager": ["manage:documents"],
++  "view:article_manager": ["manage:documents"],
++  "view:calendar_manager": ["manage:calendar"],
++  "create:resources": ["create:documents"],
++  "create:staff_records": ["create:records"],
++  "create:staff_history": ["manage:staff_history"],
++  "create:training_tracks": ["manage:training_catalog"],
++  "create:training_modules": ["manage:training_catalog"],
++  "create:application_forms": ["manage:applications"],
++  "edit:staff_records": ["manage:records"],
++  "edit:staff_history": ["manage:staff_history"],
++  "edit:training_tracks": ["manage:training_catalog"],
++  "edit:training_modules": ["manage:training_catalog"],
++  "edit:application_forms": ["manage:applications"],
++  "archive:staff_records": ["delete:records"],
++  "archive:staff_history": ["manage:staff_history"],
++  "archive:training_tracks": ["manage:training_catalog"],
++  "archive:training_modules": ["manage:training_catalog"],
++  "delete:staff_records": ["delete:records"],
++  "delete:staff_history": ["manage:staff_history"],
++  "resolve:staff_records": ["manage:records"],
++  "publish:handbook": ["publish:documents"],
++  "publish:own_resources": ["publish:documents"],
++  "publish:training_tracks": ["manage:training_catalog"],
++  "publish:training_modules": ["manage:training_catalog"],
++  "publish:application_forms": ["manage:applications"],
++  "restore:handbook_versions": ["restore:document_revisions"],
++  "restore:resource_versions": ["restore:document_revisions"],
++  "restore:application_versions": ["manage:applications"],
++  "unassign:training": ["assign:training"],
++  "manage:standing": ["manage:staff_standing"],
++  "manage:warnings": ["manage:records"],
++  "manage:mentorship": ["view:staff_history"],
++  "manage:handbook": ["manage:documents"],
++  "manage:resources": ["manage:documents"],
++  "manage:other_authors_articles": ["manage:documents"],
++  "manage:training": ["manage:training"],
++  "manage:calendar_events": ["manage:calendar"],
++  "manage:account_status": ["manage:staff_status"],
++  "manage:staff_records": ["manage:records"],
++  "manage:animated_backgrounds": ["manage:backgrounds"],
++  "manage:application_availability": ["manage:applications"],
++  "manage:application_versions": ["manage:applications"],
++  "manage:application_submissions": ["manage:application_submissions"],
++  "team:change_rank": ["manage:staff_rank"],
++  "team:edit_profile": ["manage:other_profiles"],
++  "team:issue_warning": ["create:records"],
++  "team:commend": ["create:commendations"],
++  "team:post_bulletin": ["manage:team_bulletins"],
++  "team:assign_training": ["assign:training"],
++  "team:schedule_evaluation": ["manage:evaluation_schedules"],
++  "team:publish_evaluation": ["manage:evaluations"],
++};
++
++const FRONTEND_DIRECT_BASELINE: Record<Rank, string[]> = {
++  junior_mod: ["view:profile"],
++  moderator: ["view:profile"],
++  senior_mod: ["view:profile", "view:staff_applications", "view:mentorship"],
++  admin: ["view:profile", "view:staff_applications", "view:management", "view:tools"],
++  owner: [...FRONTEND_PERMISSION_KEYS],
++};
++
++const JUNIOR: string[] = [
++  "view:standing",
++  "view:staff",
++  "view:staff_directory",
++  "view:staff_activity",
++  "view:evaluations",
++  "view:training",
++  "complete:training",
++  "view:documents",
++  "view:moderation_procedures",
++  "view:punishment_guidelines",
++  "view:teams",
++  "view:team_bulletins",
++  "view:commendations",
++  "view:announcements",
++  "view:requests",
++  "create:requests",
++  "view:suggestions",
++  "create:suggestions",
++  "vote:suggestions",
++  "view:calendar",
++  "view:notifications",
++  "manage:notifications",
++  "view:changelog",
++  "view:dashboard",
++  "view:search",
++  "view:settings",
++  "manage:own_profile",
++  "manage:profile_links",
++  "view:profile_links",
++  "manage:appearance",
++  "view:backgrounds",
++  "upload:media",
++  "view:sessions",
++  "manage:sessions",
++  "view:records",
++];
++
++const MODERATOR: string[] = [
++  ...JUNIOR,
++  "view:staff_profile",
++  "view:birthdays",
++  "create:commendations",
++  "create:calendar",
++  "view:staff_contact",
++  "view:analytics",
++];
++
++const SENIOR: string[] = [
++  ...MODERATOR,
++  "view:application_submissions",
++  "create:records",
++  "view:records_private",
++  "view:staff_history",
++  "view:evaluations_all",
++  "view:training_all",
++  "assign:training",
++  "create:documents",
++  "view:documents_drafts",
++  "view:document_revisions",
++  "create:announcements",
++  "view:requests_all",
++  "manage:requests",
++  "manage:calendar",
++  "view:evaluation_schedules",
++  "create:evaluations",
++  "view:staff_activity_all",
++  "view:impersonation",
++];
++
++const ADMIN: string[] = [
++  ...SENIOR,
++  "view:staff_private",
++  "manage:staff",
++  "create:staff",
++  "manage:staff_status",
++  "manage:staff_standing",
++  "manage:staff_rank",
++  "manage:staff_history",
++  "manage:records",
++  "manage:evaluations",
++  "manage:evaluation_schedules",
++  "manage:training",
++  "manage:training_catalog",
++  "manage:documents",
++  "publish:documents",
++  "manage:document_collaborators",
++  "manage:document_order",
++  "restore:document_revisions",
++  "manage:moderation_procedures",
++  "manage:punishment_guidelines",
++  "manage:team_members",
++  "manage:team_bulletins",
++  "manage:commendations",
++  "manage:announcements",
++  "delete:announcements",
++  "manage:suggestions",
++  "delete:calendar",
++  "create:changelog",
++  "manage:changelog",
++  "view:applications",
++  "manage:applications",
++  "view:application_submissions",
++  "manage:application_submissions",
++  "manage:application_privacy",
++  "view:analytics_sensitive",
++  "manage:other_profiles",
++  "manage:backgrounds",
++  "delete:backgrounds",
++  "view:audit",
++  "view:admin_sessions",
++  "manage:admin_sessions",
++  // Network identifiers and login history require a separate Owner grant.
++  "view:health",
++  "view:staff_notes",
++  "use:impersonation",
++  "export:data",
++];
++
++function frontendExpandedPermissions(rank: Rank, base: string[]): string[] {
++  const expanded = new Set([...base, ...FRONTEND_DIRECT_BASELINE[rank]]);
++  // Keep the exported baseline identical to what computeEffectivePermissions
++  // returns before overrides. Some frontend-only baseline keys are aliases of
++  // route-enforcement keys (and vice versa), so expanding in only one direction
++  // makes audits and permission snapshots disagree.
++  let changed = true;
++  while (changed) {
++    changed = false;
++    for (const [frontendKey, backendKeys] of Object.entries(FRONTEND_PERMISSION_ALIASES)) {
++      const group = [frontendKey, ...backendKeys];
++      if (!group.some((key) => expanded.has(key))) continue;
++      for (const key of group) {
++        if (OWNER_ONLY.includes(key) || expanded.has(key)) continue;
++        expanded.add(key);
++        changed = true;
++      }
++    }
++  }
++  return [...expanded];
++}
++
++export const BASELINE_PERMISSIONS: Record<Rank, string[]> = {
++  junior_mod: frontendExpandedPermissions("junior_mod", unique(JUNIOR)),
++  moderator: frontendExpandedPermissions("moderator", unique(MODERATOR)),
++  senior_mod: frontendExpandedPermissions("senior_mod", unique(SENIOR)),
++  admin: frontendExpandedPermissions("admin", unique(ADMIN)),
++  owner: [...PERMISSION_CATALOG],
++};
++
++function unique(v: string[]) {
++  return [...new Set(v)];
++}
++
++export type Override = { scope: "rank" | "user"; permission: string; effect: "allow" | "deny" };
++
++/** Alias groups are capabilities, not additional ways around a denial. */
++export function permissionGroup(key: string): string[] {
++  const group = new Set([key]);
++  for (const name of group) {
++    for (const [alias, keys] of Object.entries(FRONTEND_PERMISSION_ALIASES)) {
++      if (alias === name || keys.includes(name)) for (const k of [alias, ...keys]) group.add(k);
++    }
++  }
++  return [...group];
++}
++
++export function computeEffectivePermissions(rank: Rank, overrides: Override[]): Set<string> {
++  if (rank === "owner") return new Set(PERMISSION_CATALOG);
++  const effective = new Set(BASELINE_PERMISSIONS[rank]);
++  // Denies win across both scopes for optional capabilities. Termination has
++  // an explicit Admin-wide switch and per-Admin exceptions, never other ranks.
++  for (const effect of ["allow", "deny"] as const) {
++    for (const o of overrides) {
++      if (o.effect !== effect || !isKnownPermission(o.permission) || o.permission === TERMINATION) continue;
++      for (const key of permissionGroup(o.permission)) {
++        if (effect === "deny") effective.delete(key);
++        else effective.add(key);
++      }
++    }
++  }
++  for (const key of OWNER_ONLY) effective.delete(key);
++  const termination = overrides.filter(o => o.permission === TERMINATION);
++  const policy = termination.find(o => o.scope === "user") ?? termination.find(o => o.scope === "rank");
++  if (rank === "admin" && policy?.effect === "allow") effective.add(TERMINATION);
++  else effective.delete(TERMINATION);
++  return effective;
++}
++
++export const READ_ONLY_IMPERSONATION_STRIPPED = [
++  "view:impersonation",
++  "view:master_impersonation",
++  "view:ip_details",
++  "view:login_history",
++  "view:staff_records",
++  "view:staff_notes",
++  "view:application_submissions",
++  "view:staff_applications",
++  "view:audit_sensitive",
++];
++
++/** Highest rank an actor may assign to someone else (strictly below own rank, except owner). */
++export function assignableRanks(actorRank: Rank): Rank[] {
++  if (actorRank === "owner") return RANKS.filter((r) => r !== "owner");
++  return RANKS.filter((r) => RANK_ORDER[r] < RANK_ORDER[actorRank]);
++}
++
++export function canActOn(actorRank: Rank, targetRank: Rank): boolean {
++  if (actorRank === "owner") return targetRank !== "owner";
++  return RANK_ORDER[actorRank] > RANK_ORDER[targetRank];
++}
+--- a/src/lib/staff-governance.ts
++++ b/src/lib/staff-governance.ts
+@@ -1,3 +1,4 @@
++import {canonicalDate,temporalKey} from "./dates";
+ import { ICONS, type IconName } from "@/config/icons";
+ import type { HistoryEvent, HistoryEventType } from "./types";
+ 
+@@ -126,7 +127,7 @@
+     severity: value.severity as InternalRecordSeverity,
+     description: requiredText(value.description, "Description", 8000),
+     occurredAt: requiredDateTime(value.occurredAt, "Date and time").toISOString(),
+-    followUpAt: optionalDateTime(value.followUpAt, "Follow-up date")?.toISOString() ?? null,
++    followUpAt: value.followUpAt ? canonicalDate(value.followUpAt) ?? (()=>{throw new Error("Invalid follow-up date.")})() : null,
+     internalNotes: optionalText(value.internalNotes, "Internal notes", 8000),
+   };
+ }
+@@ -184,7 +185,7 @@
+ 
+ /** Actual event date/time wins. Stable ID tie-breaker, never insertion order. */
+ export function newestHistoryFirst<T extends Pick<HistoryEvent, "date" | "id">>(events: readonly T[]): T[] {
+-  return [...events].sort((a, b) => Date.parse(b.date) - Date.parse(a.date) || b.id.localeCompare(a.id));
++  return [...events].sort((a, b) => temporalKey(b.date).localeCompare(temporalKey(a.date)) || b.id.localeCompare(a.id));
+ }
+ 
+ export interface HistoryInput {
+@@ -210,9 +211,8 @@
+   if (typeof value.timeKnown !== "boolean") throw new Error("Specify whether the event time is known.");
+   const date = value.timeKnown ? requiredDateTime(value.date, "Event date").toISOString() : (() => {
+     const text = value.date;
+-    if (typeof text !== "string" || !/^\d{4}-\d\d-\d\d$/.test(text)) throw new Error("Provide the known event date without guessing a time.");
+-    const d = optionalDateTime(text, "Event date")!;
+-    return d.toISOString();
++    if(!canonicalDate(text))throw new Error("Invalid civil event day.");
++    return String(text);
+   })();
+   const reference = value.reference ? optionalText(value.reference, "Reference", 500) : null;
+   let metadata: Record<string, string> | null = null;
+--- a/src/lib/types.ts
++++ b/src/lib/types.ts
+@@ -389,6 +389,7 @@
+ 
+ export type CalendarEventType = "meeting" | "evaluation" | "birthday" | "training" | "server_event" | "important" | "maintenance";
+ export interface CalendarEvent {
++  createdBy?:string;
+   id: string;
+   title: string;
+   type: CalendarEventType;
+@@ -529,6 +530,7 @@
+ export type OverrideScope = "rank" | "user";
+ export type OverrideEffect = "allow" | "deny";
+ export interface PermissionOverride {
++  permissionGrantedAt?:string|null; permissionRevokedAt?:string|null;
+   id: string;
+   scope: OverrideScope;
+   /** Role key or staff id. */
+@@ -705,6 +707,7 @@
+ 
+ /** Everything persisted per-account (mirrored to the backend so it follows the user). */
+ export interface UserSettings {
++  dateFormat?: import("./dates").DateFormat;
+   /** Interface language (lib/i18n codes); English is the default. */
+   language: string;
+   appearance: AppearanceSettings;
+--- a/src/lib/utils.ts
++++ b/src/lib/utils.ts
+@@ -1,3 +1,10 @@
++import {canonicalDate,dayKey,displayDate,type DateFormat} from './dates';
++let dateFormat: DateFormat='MM-DD-YYYY';
++export function setDateFormatPreference(format:DateFormat){dateFormat=format;}
++export function localCalendarDate(value:string){
++ const key=dayKey(value); if(!key) return new Date(value);
++ const [year,month,day]=key.split('-').map(Number);const local=new Date(0);local.setFullYear(year,month-1,day);local.setHours(0,0,0,0);return local;
++}
+ export function cn(...inputs: Array<string | number | bigint | boolean | null | undefined>): string {
+   return inputs.filter((x): x is string => typeof x === "string" && x.length > 0).join(" ");
+ }
+@@ -52,7 +59,7 @@
+ 
+ /** Format a time explicitly as 12h or 24h, ignoring the saved interface preference. */
+ export function formatClock(input: string | Date, format: "12h" | "24h"): string {
+-  const d = typeof input === "string" ? new Date(input) : input;
++  const d = typeof input === "string" ? localCalendarDate(input) : input;
+   if (Number.isNaN(d.getTime())) return "—";
+   return new Intl.DateTimeFormat(
+     "en-US",
+@@ -61,8 +68,11 @@
+ }
+ 
+ export function formatDate(input: string | Date, style: DateStyle = "medium"): string {
+-  const d = typeof input === "string" ? new Date(input) : input;
++  const d = typeof input === "string" ? localCalendarDate(input) : input;
+   if (Number.isNaN(d.getTime())) return "—";
++  if(typeof input==="string" && canonicalDate(input))return displayDate(input,dateFormat);
++  const local = `${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}-${d.getFullYear()}`;
++  if(style!=="time")return displayDate(local,dateFormat)+(style==="datetime"?" "+formatClock(d,timeFormat):"");
+   const opts: Record<DateStyle, Intl.DateTimeFormatOptions> = {
+     short: { month: "short", day: "numeric" },
+     medium: { month: "short", day: "numeric", year: "numeric" },
+@@ -76,7 +86,7 @@
+ }
+ 
+ export function formatRelative(input: string | Date, now = new Date()): string {
+-  const d = typeof input === "string" ? new Date(input) : input;
++  const d = typeof input === "string" ? localCalendarDate(input) : input;
+   const diff = d.getTime() - now.getTime();
+   const abs = Math.abs(diff);
+   const future = diff > 0;
+@@ -219,8 +229,9 @@
+ 
+ /** Formats an instant as wall-clock fields in an IANA zone (default: browser zone). */
+ export function formatInTimeZone(input: string | Date, timeZone: string | undefined, opts: Intl.DateTimeFormatOptions): string {
+-  const d = typeof input === "string" ? new Date(input) : input;
++  const d = typeof input === "string" ? localCalendarDate(input) : input;
+   if (Number.isNaN(d.getTime())) return "—";
++  if(typeof input==="string" && canonicalDate(input))return displayDate(input,dateFormat);
+   try {
+     return new Intl.DateTimeFormat("en-US", { timeZone: timeZone && isValidTimeZone(timeZone) ? timeZone : undefined, ...opts }).format(d);
+   } catch {
+@@ -230,8 +241,9 @@
+ 
+ /** Local YYYY-MM-DD for an instant in the given zone, for <input type="date">. */
+ export function dateInputValue(input: string | Date, timeZone?: string): string {
+-  const d = typeof input === "string" ? new Date(input) : input;
++  const d = typeof input === "string" ? localCalendarDate(input) : input;
+   if (Number.isNaN(d.getTime())) return "";
++  if(typeof input==="string" && canonicalDate(input))return dayKey(input);
+   const zone = timeZone && isValidTimeZone(timeZone) ? timeZone : undefined;
+   const parts = new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(d);
+   const get = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+@@ -240,7 +252,7 @@
+ 
+ /** Local HH:MM for an instant in the given zone, for <input type="time">. */
+ export function timeInputValue(input: string | Date, timeZone?: string): string {
+-  const d = typeof input === "string" ? new Date(input) : input;
++  const d = typeof input === "string" ? localCalendarDate(input) : input;
+   if (Number.isNaN(d.getTime())) return "";
+   const zone = timeZone && isValidTimeZone(timeZone) ? timeZone : undefined;
+   return new Intl.DateTimeFormat("en-GB", { timeZone: zone, hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(d);
+--- a/src/providers/auth-provider.tsx
++++ b/src/providers/auth-provider.tsx
+@@ -59,7 +59,7 @@
+   canAny(permissions: Permission[]): boolean;
+   demoRole: Role | null;
+   setDemoRole(role: Role | null): Promise<void>;
+-  updateProfile(patch: Partial<Pick<StaffMember, "displayName" | "pronouns" | "bio" | "timezone" | "birthdayVisible" | "avatar" | "banner">>): Promise<void>;
++  updateProfile(patch: Partial<Pick<StaffMember, "displayName" | "pronouns" | "bio" | "timezone" | "birthdayVisible" | "birthday" | "email" | "avatar" | "banner">>): Promise<void>;
+ 
+   /* Impersonation (read-only + master) */
+   impersonating: StaffMember | null;
+@@ -431,7 +431,7 @@
+   );
+ 
+   const updateProfile = useCallback(
+-    async (patch: Partial<Pick<StaffMember, "displayName" | "pronouns" | "bio" | "timezone" | "birthdayVisible" | "avatar" | "banner">>) => {
++    async (patch: Partial<Pick<StaffMember, "displayName" | "pronouns" | "bio" | "timezone" | "birthdayVisible" | "birthday" | "email" | "avatar" | "banner">>) => {
+       if (!realUser) return;
+       const updated = await authService.updateProfile(realUser.id, patch);
+       setRealUser(updated);
+--- a/src/providers/theme-provider.tsx
++++ b/src/providers/theme-provider.tsx
+@@ -12,6 +12,8 @@
+ import { translate } from "@/lib/i18n";
+ import { darken, isHex, lighten, readableAccent, shiftHue } from "@/lib/color";
+ import { setTimeFormatPreference } from "@/lib/utils";
++import {setDateFormatPreference} from "@/lib/utils";
++import {type DateFormat} from "@/lib/dates";
+ import { settingsService } from "@/services";
+ 
+ export type ThemeMode = "dark" | "light" | "system";
+@@ -44,6 +46,7 @@
+   reduceMotion: boolean;
+   setReduceMotion(v: boolean): void;
+ 
++  dateFormat:DateFormat; setDateFormat(value:DateFormat):Promise<void>;
+   language: string;
+   setLanguage(code: string): void;
+ }
+@@ -140,6 +143,8 @@
+   const saveQueue = useRef<Promise<void>>(Promise.resolve());
+   // Language always starts as English so server rendered markup and the first
+   // client render match exactly; the saved preference applies right after mount.
++  const [dateFormat,setFormatState]=useState<DateFormat>("MM-DD-YYYY");
++  const adoptFormat=(format:DateFormat)=>{setDateFormatPreference(format);setFormatState(format);};
+   const [language, setLanguageState] = useState<string>("en");
+ 
+   const accent = useMemo<AccentDef>(() => {
+@@ -168,6 +173,7 @@
+       setAccentCustom(remote.accentCustom ?? null);
+       if (remote.paletteId) setPaletteId(remote.paletteId);
+       setPaletteCustom(remote.paletteCustom ?? null);
++      adoptFormat(remote.dateFormat??"MM-DD-YYYY");
+       if (remote.language) setLanguageState(remote.language);
+     }).catch((cause: unknown) => {
+       if (activeAppearanceAccount.current !== accountId || request !== loadSequence.current) return;
+@@ -181,6 +187,7 @@
+ 
+   const activateAppearance = useCallback((accountId: string) => {
+     if (!accountId || activeAppearanceAccount.current === accountId) return;
++    adoptFormat("MM-DD-YYYY");
+     activeAppearanceAccount.current = accountId;
+     ++appearanceSession.current;
+     ++loadSequence.current;
+@@ -197,6 +204,7 @@
+ 
+   const deactivateAppearance = useCallback(() => {
+     if (activeAppearanceAccount.current === null) return;
++    adoptFormat("MM-DD-YYYY");
+     activeAppearanceAccount.current = null;
+     ++appearanceSession.current;
+     ++loadSequence.current;
+@@ -332,6 +340,7 @@
+     if (accountId === activeAppearanceAccount.current && version === appearanceVersion.current) adoptAppearance(next);
+   }, [adoptAppearance, persistAppearance]);
+   const setReduceMotion = useCallback((v: boolean) => setAppearance({ reduceMotion: v }), [setAppearance]);
++  const setDateFormat=useCallback(async(value:DateFormat)=>{const id=activeAppearanceAccount.current;if(!id)return;await settingsService.saveDateFormat(value);if(id===activeAppearanceAccount.current)adoptFormat(value);},[]);
+   const setLanguage = useCallback((code: string) => {
+     write(APP_CONFIG.storage.language, code);
+     setLanguageState(code);
+@@ -339,8 +348,8 @@
+   }, []);
+ 
+   const value = useMemo<ThemeContextValue>(
+-    () => ({ theme, resolvedTheme, setTheme, accentId, accentCustom, accent, setAccent, paletteId, paletteCustom, setPalette, appearance, activateAppearance, deactivateAppearance, setAppearance, saveAppearance, adoptAppearance, reduceMotion: appearance.reduceMotion, setReduceMotion, language, setLanguage }),
+-    [theme, resolvedTheme, setTheme, accentId, accentCustom, accent, setAccent, paletteId, paletteCustom, setPalette, appearance, activateAppearance, deactivateAppearance, setAppearance, saveAppearance, adoptAppearance, setReduceMotion, language, setLanguage],
++    () => ({ theme, resolvedTheme, setTheme, accentId, accentCustom, accent, setAccent, paletteId, paletteCustom, setPalette, appearance, activateAppearance, deactivateAppearance, setAppearance, saveAppearance, adoptAppearance, reduceMotion: appearance.reduceMotion, setReduceMotion, dateFormat, setDateFormat, language, setLanguage }),
++    [theme, resolvedTheme, setTheme, accentId, accentCustom, accent, setAccent, paletteId, paletteCustom, setPalette, appearance, activateAppearance, deactivateAppearance, setAppearance, saveAppearance, adoptAppearance, setReduceMotion, dateFormat, setDateFormat, language, setLanguage],
+   );
+   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
+ }
+--- a/src/services/api/auth.ts
++++ b/src/services/api/auth.ts
+@@ -73,7 +73,7 @@
+     && (value.birthYear === null || isFiniteNumber(value.birthYear))
+     && typeof value.birthdayVisible === "boolean"
+     && isText(value.timezone)
+-    && isText(value.bio)
++    && isNullableText(value.bio)
+     && (value.standing === null || (typeof value.standing === "string" && STANDINGS.includes(value.standing as (typeof STANDINGS)[number])) )
+     && (value.standingScore === null || isFiniteNumber(value.standingScore))
+     && Array.isArray(value.standingHistory)
+--- a/src/services/api/settings.ts
++++ b/src/services/api/settings.ts
+@@ -1,3 +1,4 @@
++import { isDateFormat } from "@/lib/dates";
+ import { DEFAULT_APPEARANCE } from "@/lib/i18n";
+ import type { AppearanceSettings, ProfileLink, UserPreferences, UserSettings } from "@/lib/types";
+ import type { SettingsService } from "../types";
+@@ -48,6 +49,7 @@
+       throw new ApiError(502, "The settings service returned an incomplete or unsupported response.", "invalid_response");
+     }
+     return {
++      dateFormat: isDateFormat(row.dateFormat) ? row.dateFormat : "MM-DD-YYYY",
+       language: row.language,
+       appearance: { ...DEFAULT_APPEARANCE, ...(row.appearance as Record<string, unknown>) } as AppearanceSettings,
+       notifications: { ...EMPTY_NOTIFICATIONS, ...(row.notifications as Record<string, boolean>) } as UserPreferences["notifications"],
+@@ -68,6 +70,7 @@
+   async saveNotifications(notifications: UserPreferences["notifications"]) {
+     await apiRequestOk("/settings", { method: "PUT", body: JSON.stringify({ notifications }) });
+   },
++  async saveDateFormat(dateFormat) { await apiRequestOk("/settings",{method:"PUT",body:JSON.stringify({dateFormat})}); },
+   async saveLanguage(language: string) {
+     await apiRequestOk("/settings", { method: "PUT", body: JSON.stringify({ language }) });
+   },
+--- a/src/services/api/staff.ts
++++ b/src/services/api/staff.ts
+@@ -81,7 +81,7 @@
+     return requireApiEntity<Evaluation>(await governanceRequest<unknown>("/evaluations", { method: "POST", body: JSON.stringify({ action: "acknowledge", evaluationId: id }) }), "evaluation", "Evaluation service");
+   },
+   async schedule(input) {
+-    return requireApiEntity<Evaluation>(await governanceRequest<unknown>("/evaluations", { method: "POST", body: JSON.stringify({ action: "assign", staffId: input.staffId, evaluatorId: input.evaluatorId, period: input.period, dueAt: input.date ? new Date(input.date).toISOString() : null }) }), "evaluation", "Evaluation service");
++    return requireApiEntity<Evaluation>(await governanceRequest<unknown>("/evaluations", { method: "POST", body: JSON.stringify({ action: "assign", staffId: input.staffId, evaluatorId: input.evaluatorId, period: input.period, dueAt: input.date || null }) }), "evaluation", "Evaluation service");
+   },
+   // Scores are sent, but the external backend's contract and standing behavior are unverified.
+   async complete(id, input: { scores: EvaluationScores; strengths: string[]; improvements: string[]; notes: string }) {
+--- a/src/services/mock/auth.ts
++++ b/src/services/mock/auth.ts
+@@ -1,6 +1,8 @@
+ import { APP_CONFIG } from "@/config/app.config";
+ import type { Role, Session, SessionInfo, StaffMember } from "@/lib/types";
+ import { uid } from "@/lib/utils";
++import {canonicalDate,dayKey} from "@/lib/dates";
++import {requireDemoNotImpersonating,demoActor,assertDemoStrictlyAbove,requireDemoPermission} from "./security";
+ import { AuthError } from "@/lib/auth-error";
+ import type { AuthService } from "../types";
+ import { clone, commit, delay, findStaff, getState, nowIso, pushAudit } from "./store";
+@@ -133,7 +135,14 @@
+     await delay();
+     const user = findStaff(userId);
+     if (!user) throw new Error("Staff member not found.");
+-    Object.assign(user, patch, { updatedAt: nowIso() });
++    requireDemoNotImpersonating();const self=demoActor().id===userId;
++    requireDemoPermission(self?'manage:own_profile':'manage:other_profiles');if(!self)assertDemoStrictlyAbove(userId,'edit');
++    const allowed=['displayName','pronouns','bio','timezone','birthdayVisible','birthday','email','avatar','banner'];
++    const safe:Record<string,unknown>=Object.fromEntries(Object.entries(patch).filter(([key])=>allowed.includes(key)));
++    if(patch.birthday!==undefined){if(!self)requireDemoPermission('view:staff_private');if(patch.birthday&&(!canonicalDate(patch.birthday)||dayKey(patch.birthday)>dayKey(user.staffSince)))throw new Error('Invalid birthday.');safe.birthYear=patch.birthday?Number(patch.birthday.slice(-4)):null;}
++    if(patch.email!==undefined){if(!self)requireDemoPermission('view:staff_contact');if(patch.email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(patch.email))throw new Error('Invalid email.');}
++    if(!self && patch.birthdayVisible!==undefined)throw new Error('Personal setting.');
++    Object.assign(user, safe, { updatedAt: nowIso() });
+     pushAudit({ actorId: userId, action: "staff.profile_updated", targetType: "staff", targetId: userId, severity: "info", summary: "Profile updated", detail: Object.keys(patch).join(", ") });
+     commit();
+     return withRole(user);
+--- a/src/services/mock/changelog.ts
++++ b/src/services/mock/changelog.ts
+@@ -2,7 +2,7 @@
+ import { DEVELOPMENT_CATEGORIES, newestChangesFirst, type DevelopmentLogEntry, type DevelopmentLogInput, type DevelopmentLogSection } from "@/lib/development-log";
+ import { uid } from "@/lib/utils";
+ import type { ChangelogService } from "../types";
+-import { clone, commit, delay, getState, nowIso } from "./store";
++import { clone, commit, delay, getState, nowIso,pushAudit } from "./store";
+ import { demoActor, DemoAccessError, requireDemoPermission } from "./security";
+ 
+ /** Keep old release bundles readable; a date-only release never becomes a
+@@ -58,7 +58,7 @@
+     await delay();
+     const manager = demoActor().permissions.includes("manage:changelog");
+     const entries = [...(getState().developmentLog ?? []), ...(getState().changelog ?? []).map(legacy)];
+-    return clone(newestChangesFirst(entries.filter((entry) => manager || entry.status === "published")));
++    return clone(newestChangesFirst(entries.filter((entry) => !entry.deletedAt && (manager || entry.status === "published"))));
+   },
+   async create(input) {
+     requireDemoPermission("manage:changelog");
+@@ -83,10 +83,11 @@
+   async update(id, patch) {
+     requireDemoPermission("manage:changelog");
+     await delay();
+-    const entry = getState().developmentLog.find((row) => row.id === id);
++    const entry = getState().developmentLog.find((row) => row.id === id&&!row.deletedAt);
+     // Demo legacy bundles live in developmentLog too — they ARE editable;
+     // only built-ins (not stored here) and non-managers are blocked.
+     if (!entry) throw new DemoAccessError("Entry not found.", "not_found");
++    if ((entry.status==="archived"||patch.status==="archived"||(entry.status==="published"&&patch.status==="draft"))&&demoActor().role!=="owner")throw new DemoAccessError("Owner required.");
+     if (patch.status !== undefined && !["draft", "published", "archived"].includes(patch.status)) throw new DemoAccessError("Invalid status.", "invalid_input");
+     const sections = validateSections(patch.sections);
+     const next = { ...entry, ...patch, ...(sections ? { sections } : {}) } as DevelopmentLogEntry;
+@@ -101,14 +102,18 @@
+       version: next.version?.trim() || null, build: next.build?.trim() || null, source: next.source?.trim() || null,
+       status: next.status, updatedAt: nowIso(),
+     });
++    if(patch.status==="archived")pushAudit({actorId:demoActor().id,action:"changelogs.archived" as import("@/lib/types").AuditAction,targetId:id,summary:"Archived changelog entry",severity:"warning"});
+     commit();
+     return clone(entry);
+   },
+   async remove(id) {
++    requireDemoPermission("delete:changelog");
+     requireDemoPermission("manage:changelog");
+     await delay();
+     if (!getState().developmentLog.some((entry) => entry.id === id)) throw new DemoAccessError("Entry not found.", "not_found");
+-    getState().developmentLog = getState().developmentLog.filter((entry) => entry.id !== id);
++    const entry=getState().developmentLog.find(e=>e.id===id&&!e.deletedAt);if(!entry)throw new DemoAccessError("Entry not found.","not_found");
++    entry.deletedAt=nowIso();entry.updatedAt=entry.deletedAt;entry.status="archived";
++    pushAudit({actorId:demoActor().id,action:"changelogs.deleted" as import("@/lib/types").AuditAction,targetId:id,summary:"Deleted changelog entry",severity:"critical"});
+     commit();
+   },
+ };
+--- a/src/services/mock/feed.ts
++++ b/src/services/mock/feed.ts
+@@ -1,9 +1,10 @@
+ import type { Announcement, CalendarEvent, CalendarEventType } from "@/lib/types";
+-import { daysUntilBirthday, nextBirthday, uid } from "@/lib/utils";
++import {canonicalDate,parseInstant,temporalKey} from "@/lib/dates";
++import {localCalendarDate, uid } from "@/lib/utils";
+ import { EVENT_TYPE_META } from "@/config/event-meta";
+ import type { AnnouncementService, CalendarEventInput, CalendarService, DashboardService, NotificationService } from "../types";
+ import { clone, commit, delay, findStaff, getState, nowIso, pushActivity, pushAudit, pushNotification } from "./store";
+-import { demoActor, requireDemoPermission } from "./security";
++import { requireDemoNotImpersonating,demoActor, requireDemoPermission } from "./security";
+ 
+ export const mockAnnouncementService: AnnouncementService = {
+   async list() {
+@@ -60,22 +61,9 @@
+   },
+ };
+ 
+-/** Birthdays become calendar events for the current and next year.
+- *  Members without a shared birthday (empty value) are skipped. */
+-function birthdayEvents(): CalendarEvent[] {
+-  const year = new Date().getFullYear();
+-  return getState().staff.filter((s) => s.birthdayVisible && s.birthday).flatMap((s) => {
+-    const [m, d] = s.birthday.split("-").map(Number);
+-    return [year - 1, year, year + 1].map((y) => {
+-      const date = new Date(y, (m ?? 1) - 1, d ?? 1, 0, 0, 0, 0);
+-      return { id: `BD-${s.id}-${y}`, title: `${s.displayName}'s birthday `, type: "birthday" as const, start: date.toISOString(), end: null, allDay: true, description: s.birthYear ? `Turning ${y - s.birthYear}` : "Happy birthday!", location: null, relatedStaffId: s.id };
+-    });
+-  });
+-}
+-
+ function allEvents(): CalendarEvent[] {
+-  // Reader scope never includes archived events; birthdays are synthesized.
+-  return [...clone(getState().calendar).filter((e) => !e.archivedAt), ...birthdayEvents()].sort((a, b) => a.start.localeCompare(b.start));
++  requireDemoPermission('view:calendar');
++  return clone(getState().calendar.filter(e=>!e.archivedAt)).sort((a,b)=>temporalKey(a.start).localeCompare(temporalKey(b.start))||a.id.localeCompare(b.id));
+ }
+ 
+ /** Categories are validated against the same EVENT_TYPE_META the calendar renders. */
+@@ -97,20 +85,12 @@
+   if (input.location !== undefined) patch.location = input.location?.trim() ? input.location.trim().slice(0, 160) : null;
+   if (input.allDay !== undefined) patch.allDay = Boolean(input.allDay);
+   if (input.start !== undefined || !partial) {
+-    const start = new Date(input.start ?? "");
+-    if (Number.isNaN(start.getTime())) throw new Error("Start date is not valid.");
+-    patch.start = start.toISOString();
+-  }
+-  if (input.end !== undefined) {
+-    if (input.end === null || input.end === "") patch.end = null;
+-    else {
+-      const end = new Date(input.end);
+-      if (Number.isNaN(end.getTime())) throw new Error("End time is not valid.");
+-      patch.end = end.toISOString();
+-    }
++    const start=input.allDay?canonicalDate(input.start):parseInstant(input.start)?.toISOString();
++    if(!start)throw new Error('Invalid event start.');patch.start=start;
+   }
++  if(input.end!==undefined){const end=input.allDay?canonicalDate(input.end):parseInstant(input.end)?.toISOString();if(input.end&&!end)throw new Error('Invalid event end.');patch.end=end??null;}
+   if (input.relatedStaffId !== undefined) patch.relatedStaffId = input.relatedStaffId?.trim() ? input.relatedStaffId.trim() : null;
+-  if (patch.start && patch.end && new Date(patch.end).getTime() < new Date(patch.start).getTime()) {
++  if (patch.start && patch.end && temporalKey(patch.end) < temporalKey(patch.start)) {
+     throw new Error("The end time cannot be before the start time.");
+   }
+   return patch;
+@@ -122,7 +102,7 @@
+     if (scope === "manage") {
+       requireDemoPermission("manage:calendar_events");
+       // Management reads include archived events but still exclude synthesized birthdays.
+-      return clone(getState().calendar).sort((a, b) => a.start.localeCompare(b.start));
++      return clone(getState().calendar).sort((a, b) => temporalKey(a.start).localeCompare(temporalKey(b.start)));
+     }
+     return allEvents();
+   },
+@@ -130,14 +110,14 @@
+     await delay(0.5);
+     const today = new Date();
+     today.setHours(0, 0, 0, 0);
+-    return allEvents().filter((e) => new Date(e.start) >= today).slice(0, limit);
++    return allEvents().filter((e) => localCalendarDate(e.start) >= today).slice(0, limit);
+   },
+   async createEvent(input) {
+-    requireDemoPermission("manage:calendar_events");
++    requireDemoPermission("create:calendar");
+     await delay(0.8);
+     const values = readEventInput(input, false);
+     const event: CalendarEvent = {
+-      id: uid("EV"),
++      id: uid("EV"), createdBy:demoActor().id,
+       title: values.title!,
+       type: values.type!,
+       description: values.description ?? "",
+@@ -154,27 +134,32 @@
+     return clone(event);
+   },
+   async updateEvent(id, patch) {
+-    requireDemoPermission("manage:calendar_events");
++    requireDemoNotImpersonating();
+     await delay(0.6);
+     const event = getState().calendar.find((e) => e.id === id);
+     if (!event) throw new Error("Event not found.");
+-    Object.assign(event, readEventInput(patch, true));
++    requireDemoPermission(event.createdBy===demoActor().id?'create:calendar':'manage:calendar');
++    if(patch.allDay!==undefined && patch.allDay!==event.allDay && (!patch.start||event.end&&patch.end===undefined))throw new Error('Supply new event boundaries when changing precision.');
++    const values=readEventInput({...patch,allDay:patch.allDay??event.allDay},true);
++    const next={...event,...values};if(next.end&&temporalKey(next.end)<temporalKey(next.start))throw new Error('Event ends before it starts.');
++    Object.assign(event,values);
+     pushAudit({ actorId: demoActor().id, action: "calendar.event_updated", targetType: "calendar", targetId: id, severity: "info", summary: `Updated calendar event “${event.title}”` });
+     commit();
+     return clone(event);
+   },
+   async setEventArchived(id, archived) {
+-    requireDemoPermission("manage:calendar_events");
++    requireDemoNotImpersonating();
+     await delay(0.4);
+     const event = getState().calendar.find((e) => e.id === id);
+     if (!event) throw new Error("Event not found.");
++    requireDemoPermission(archived&&event.createdBy===demoActor().id?"create:calendar":"manage:calendar");
+     event.archivedAt = archived ? nowIso() : null;
+     pushAudit({ actorId: demoActor().id, action: "calendar.event_updated", targetType: "calendar", targetId: id, severity: "warning", summary: `${archived ? "Archived" : "Restored"} calendar event “${event.title}”` });
+     commit();
+     return clone(event);
+   },
+   async deleteEvent(id) {
+-    requireDemoPermission("manage:calendar_events");
++    requireDemoPermission("delete:calendar");
+     await delay(0.4);
+     const state = getState();
+     const event = state.calendar.find((e) => e.id === id);
+@@ -186,26 +171,7 @@
+ };
+ 
+ export const mockDashboardService: DashboardService = {
+-  async getSummary(userId) {
+-    await delay(1.1);
+-    const state = getState();
+-    const user = findStaff(userId);
+-    const quarterStart = new Date();
+-    quarterStart.setMonth(Math.floor(quarterStart.getMonth() / 3) * 3, 1);
+-    const visibleBirthdays = state.staff.filter((s) => s.birthday && s.birthdayVisible && daysUntilBirthday(s.birthday) <= 30);
+-    const today = new Date();
+-    today.setHours(0, 0, 0, 0);
+-    return {
+-      staffOnline: state.staff.filter((s) => s.status === "active").length,
+-      staffTotal: state.staff.length,
+-      evaluationsPending: state.evaluations.filter((e) => e.status !== "completed").length,
+-      evaluationsCompletedThisQuarter: state.evaluations.filter((e) => e.status === "completed" && new Date(e.evaluationDate) >= quarterStart).length,
+-      trainingProgress: user?.trainingProgress ?? 0,
+-      upcomingBirthdays: visibleBirthdays.length,
+-      nextBirthday: clone([...visibleBirthdays].sort((a, b) => nextBirthday(a.birthday).getTime() - nextBirthday(b.birthday).getTime())[0] ?? null),
+-      activity: clone(state.activity).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 8),
+-      announcements: clone(state.announcements).sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.createdAt.localeCompare(a.createdAt)).slice(0, 3),
+-      upcoming: allEvents().filter((e) => new Date(e.start) >= today).slice(0, 7),
+-    };
++  async getSummary() {
++    throw new Error('Dashboard summary is unavailable: online presence and personal panel statistics are not provided by the summary adapter.');
+   },
+ };
+--- a/src/services/mock/governance.ts
++++ b/src/services/mock/governance.ts
+@@ -1,4 +1,5 @@
+ import type { AuditAction, AuditEntry, AuditSeverity, PermissionOverride, StaffWarning, WarningSeverity } from "@/lib/types";
++import {OWNER_ONLY,isKnownPermission,isRank} from "@/lib/server-policy";
+ import { ROLE_META, STANDING_META, STANDING_ORDER, roleRank } from "@/lib/permissions";
+ import { meetsRankRequirement } from "@/lib/training";
+ import { average, round1, uid } from "@/lib/utils";
+@@ -19,13 +20,13 @@
+     await delay();
+     const canSeeIp = can("view:ip_details");
+     const q = params.query?.trim().toLowerCase();
+-    let rows = getState().audit;
++    let rows = getState().audit.filter(row=>demoActor().role==="owner"||!(["staff.removed","permission.override_changed"].includes(row.action)));
+     if (params.action && params.action !== "all") rows = rows.filter((r) => r.action === params.action);
+     if (params.severity && params.severity !== "all") rows = rows.filter((r) => r.severity === params.severity);
+     if (params.actorId) rows = rows.filter((r) => r.actorId === params.actorId);
+     if (params.targetId) rows = rows.filter((r) => r.targetId === params.targetId);
+     if (q) rows = rows.filter((r) => `${r.summary} ${r.actorName} ${r.targetName ?? ""} ${r.action} ${r.detail ?? ""}`.toLowerCase().includes(q));
+-    return clone([...rows].sort((a, b) => b.at.localeCompare(a.at)).slice(0, params.limit ?? 500)).map((row) => {
++    return clone([...rows].sort((a, b) => b.at.localeCompare(a.at)).slice(0, params.limit ?? undefined)).map((row) => {
+       // Network detail is stripped for everyone without view:ip_details — the key
+       // is removed entirely (not left as null) so privacy is testable.
+       if (!canSeeIp) delete (row as Partial<AuditEntry>).ip;
+@@ -41,7 +42,7 @@
+     // gate them exactly like the list (production stats are list-based).
+     requireDemoPermission("view:audit");
+     await delay(0.8);
+-    const rows = getState().audit;
++    const rows = await mockAuditService.list();
+     const today = new Date().toDateString();
+     const byAction = new Map<string, number>();
+     const bySeverity = new Map<AuditSeverity, number>();
+@@ -74,9 +75,14 @@
+ export const mockPermissionsService: PermissionsService = {
+   async list() {
+     await delay(0.4);
+-    return clone(getState().overrides);
++    const me=demoActor();return clone(getState().overrides.filter(o=>me.role==="owner"&&!isDemoImpersonating()||o.target===(o.scope==="rank"?me.role:me.id)));
+   },
+-  async setOverride(input, actorId) {
++  async setOverride(input) {
++    requireDemoPermission('manage:permissions');const actorId=demoActor().id;
++    const rank=input.scope==='rank'?input.target:findStaff(input.target)?.role;
++    if(!rank||!isRank(rank)||rank==='owner'||OWNER_ONLY.includes(input.permission)||!isKnownPermission(input.permission)||input.permission==='manage:staff_termination'&&rank!=='admin')throw new DemoAccessError('Restricted assignment.');
++    if(input.scope==='rank'&&input.permission==='manage:staff_termination')getState().overrides=getState().overrides.filter(o=>o.scope!=='user'||o.permission!==input.permission);
++
+     await delay();
+     const s = getState();
+     const existing = s.overrides.find((o) => o.scope === input.scope && o.target === input.target && o.permission === input.permission);
+@@ -88,11 +94,14 @@
+     } else {
+       s.overrides.push({ id: uid("PO"), scope: input.scope, target: input.target, permission: input.permission, effect: input.effect, note: input.note ?? null, updatedBy: actorId, updatedAt: nowIso() });
+     }
++    const row=s.overrides.find(o=>o.scope===input.scope&&o.target===input.target&&o.permission===input.permission)!;
++    if(input.effect==="allow")row.permissionGrantedAt=row.updatedAt;else row.permissionRevokedAt=row.updatedAt;
+     pushAudit({ actorId, action: "permission.override_changed", targetType: "permission", targetId: input.target, severity: "critical", summary: `${input.effect === "allow" ? "Granted" : "Revoked"} \`${input.permission}\` for ${input.scope === "rank" ? ROLE_META[input.target as keyof typeof ROLE_META]?.label ?? input.target : staffName(input.target)}`, detail: input.note ?? null });
+     commit();
+     return clone(s.overrides);
+   },
+-  async removeOverride(id, actorId) {
++  async removeOverride(id) {
++    requireDemoPermission("manage:permissions");const actorId=demoActor().id;
+     await delay();
+     const s = getState();
+     const target = s.overrides.find((o) => o.id === id);
+@@ -101,7 +110,8 @@
+     commit();
+     return clone(s.overrides);
+   },
+-  async reset(actorId) {
++  async reset() {
++    requireDemoPermission("manage:permissions");const actorId=demoActor().id;
+     await delay();
+     const s = getState();
+     const count = s.overrides.length;
+@@ -171,20 +181,25 @@
+     commit();
+     return target.account.tokenVersion;
+   },
+-  async setAccountStatus(staffId, status, reason, actorId) {
++  async setAccountStatus(staffId, status, reason) {
+     // Account-status control needs an explicit management permission, the rank
+     // ceiling, and a hard self-ban: nobody disables or terminates themselves.
+-    requireDemoPermission("manage:account_status");
++    const actorId=demoActor().id;
++    requireDemoPermission(status==="terminated"?"manage:staff_termination":"manage:account_status");
+     assertDemoCeiling(staffId, "change the account status of");
+     if (staffId === demoActor().id && status !== "active") throw new Error("You can't disable or terminate your own account.");
+     await delay();
+     const target = findStaff(staffId);
+     if (!target) throw new Error("Staff member not found.");
++    if(status==='terminated'){
++      if(!reason.trim()||target.role==='owner'||target.role==='admin'&&demoActor().role!=='owner') throw new DemoAccessError('Cannot terminate this account.');
++      getState().sessions=getState().sessions.filter(s=>sessionOwner(s)!==staffId);
++    }
+     target.account.status = status;
+-    target.account.statusReason = reason || null;
++    target.account.statusReason = status==="terminated"?null:reason||null;
+     target.account.statusSince = nowIso();
+     if (status !== "active") target.account.tokenVersion += 1;
+-    pushAudit({ actorId, action: "staff.status_changed", targetType: "staff", targetId: staffId, severity: status === "terminated" ? "critical" : "warning", summary: `Account ${status} for ${target.displayName}`, detail: reason || null });
++    pushAudit({ actorId, action: status==="terminated"?"staff.removed":"staff.status_changed", targetType: "staff", targetId: staffId, severity: status === "terminated" ? "critical" : "warning", summary: `Account ${status} for ${target.displayName}`, detail: reason || null });
+     commit();
+     return clone(target);
+   },
+--- /dev/null
++++ b/src/services/mock/manager-policy.ts
+@@ -0,0 +1,26 @@
++import type { ManagerPolicy } from '../api/permissions';
++import {BASELINE_PERMISSIONS,OWNER_ONLY,RANKS,TERMINATION,computeEffectivePermissions,frontendPermissionCatalog,permissionGroup} from '@/lib/server-policy';
++import {mockPermissionsService} from './governance';
++import {requireDemoPermission,demoActor} from './security';
++import {getState} from './store';
++
++/** Development fixture only. The external server independently resolves production decisions. */
++export async function mockManagerPolicy(init?:RequestInit):Promise<ManagerPolicy>{
++  requireDemoPermission('manage:permissions');
++  const state=getState();
++  const revision=()=>state.audit.find(e=>e.action==='permission.override_changed')?.id??'initial';
++  if(init){
++    if(new Headers(init.headers).get('If-Match')!==revision()) throw new Error('Permissions changed. Refresh before editing.');
++    const body=JSON.parse(String(init.body));
++    if(init.method==='PUT')await mockPermissionsService.setOverride(body,demoActor().id);
++    else if(init.method==='DELETE')await mockPermissionsService.removeOverride(body.id,demoActor().id);
++    else throw new Error('Unsupported policy operation.');
++  }
++  const overrides=state.overrides.filter(o=>o.permission!==TERMINATION||o.effect==='deny'||o.permissionGrantedAt);
++  const resolve=(rank:typeof RANKS[number],id?:string)=>[...computeEffectivePermissions(rank,overrides.filter(o=>o.target===(o.scope==='rank'?rank:id)))];
++  return {revision:revision(),ranks:[...RANKS],catalog:frontendPermissionCatalog(),ownerOnly:[...OWNER_ONLY],adminOnly:[TERMINATION],overrides,
++    aliases:Object.fromEntries(BASELINE_PERMISSIONS.owner.map(k=>[k,permissionGroup(k)])),baseline:BASELINE_PERMISSIONS,
++    effectiveByRank:Object.fromEntries(RANKS.map(r=>[r,resolve(r)])) as ManagerPolicy['effectiveByRank'],
++    members:state.staff.map(s=>({id:s.id,displayName:s.displayName,role:s.role,status:s.account.status,assigned:resolve(s.role,s.id),effective:s.account.status==='active'&&!s.account.mustChangePassword?resolve(s.role,s.id):[]})),
++    history:state.audit.filter(e=>e.action==='permission.override_changed').map(e=>({id:e.id,action:e.summary,actorId:e.actorId??'',entityId:e.targetId??'',createdAt:e.at,metadata:{}}))};
++}
+--- a/src/services/mock/security.ts
++++ b/src/services/mock/security.ts
+@@ -160,7 +160,7 @@
+ export const mockAdminSessions = {
+   async listAll(): Promise<AdminSessionsSnapshot> {
+     await delay(0.5);
+-    requireDemoPermission("view:sessions");
++    requireDemoPermission("view:admin_sessions");
+     const state = getState();
+     const accounts = permittedAccounts();
+     const me = actor();
+@@ -200,14 +200,14 @@
+         }),
+       ),
+       sessions: clone(sessions),
+-      canManage: can("manage:sessions"),
++      canManage: can("manage:admin_sessions"),
+       canViewIp: can("view:ip_details"),
+     };
+   },
+ 
+   async revokeForAccount(sessionId: string): Promise<void> {
+     await delay();
+-    requireDemoPermission("manage:sessions");
++    requireDemoPermission("manage:admin_sessions");
+     const state = getState();
+     const target = state.sessions.find((s) => s.id === sessionId);
+     if (!target) throw new DemoAccessError("Session not found.");
+@@ -228,7 +228,7 @@
+ 
+   async revokeAccountSessions(staffId: string): Promise<number> {
+     await delay();
+-    requireDemoPermission("manage:sessions");
++    requireDemoPermission("manage:admin_sessions");
+     assertCeiling(staffId);
+     const state = getState();
+     const doomed = state.sessions.filter((s) => ownerOf(s) === staffId && !s.current);
+--- a/src/services/mock/settings.ts
++++ b/src/services/mock/settings.ts
+@@ -97,6 +97,11 @@
+     commit();
+   },
+ 
++  async saveDateFormat(dateFormat) {
++    requireDemoNotImpersonating();requireDemoPermission('manage:own_profile');
++    const id=currentUserId();if(!id) throw new Error('Sign in before changing date format.');
++    const all=readAll();all[id]={...(all[id]??blank()),dateFormat,updatedAt:nowIso()};writeAll(all);
++  },
+   async saveLanguage(language: string) {
+     const id = currentUserId();
+     if (!id) return;
+@@ -238,7 +243,7 @@
+ };
+ 
+ function blank(): DemoSettings {
+-  return { language: "en", appearance: DEFAULT_APPEARANCE, notifications: { announcements: true, evaluations: true, training: true, birthdays: true, requests: true, security: true }, theme: "dark", accentId: "pride", accentCustom: null, paletteId: "midnight", paletteCustom: null, updatedAt: nowIso() };
++  return { dateFormat:"MM-DD-YYYY", language: "en", appearance: DEFAULT_APPEARANCE, notifications: { announcements: true, evaluations: true, training: true, birthdays: true, requests: true, security: true }, theme: "dark", accentId: "pride", accentCustom: null, paletteId: "midnight", paletteCustom: null, updatedAt: nowIso() };
+ }
+ 
+ /**
+--- a/src/services/mock/staff.ts
++++ b/src/services/mock/staff.ts
+@@ -1,5 +1,6 @@
+ import { newestHistoryFirst } from "@/lib/staff-governance";
+-import { assertDemoCeiling, demoActor, requireDemoPermission } from "./security";
++import { mockSessionService } from "./governance";
++import { can, DemoAccessError, assertDemoCeiling, demoActor, requireDemoPermission } from "./security";
+ import type { Role, StaffMember } from "@/lib/types";
+ import { assignableRoles, compareStaff, ROLE_META, ROLE_ORDER, STANDING_META, STANDING_ORDER, roleRank } from "@/lib/permissions";
+ import { meetsRankRequirement } from "@/lib/training";
+@@ -11,8 +12,21 @@
+ const bannerUrl = (seed: string) => `https://api.dicebear.com/9.x/shapes/svg?seed=${encodeURIComponent(seed)}&backgroundColor=c0aede,b6e3f4,ffd5dc,d1d4f9,ffdfbf,ffedb8`;
+ const avatarUrl = (seed: string) => `https://api.dicebear.com/9.x/notionists-neutral/svg?seed=${encodeURIComponent(seed)}&backgroundType=gradientLinear&backgroundColor=c0aede,b6e3f4,ffd5dc,d1d4f9,ffdfbf`;
+ 
++function roster(s:StaffMember,directory:boolean) {
++ const self=s.id===demoActor().id;
++ if(!directory&&self)return clone(s);
++ if(!directory&&!can('view:staff_profile'))throw new DemoAccessError('Staff profile is restricted.');
++ const {id,displayName,modId,avatar,role,status,pronouns}=s;
++ const v:Partial<StaffMember>={id,displayName,modId,avatar,role,status,pronouns};
++ if(can('view:staff_profile')) Object.assign(v,{bio:s.bio,staffSince:s.staffSince,banner:s.banner,createdAt:s.createdAt,updatedAt:s.updatedAt});
++ if(can('view:staff_contact'))Object.assign(v,{email:s.email,discordUsername:s.discordUsername,discordId:s.discordId});
++ if(can('view:staff_private'))Object.assign(v,{timezone:s.timezone,username:s.username,standing:s.standing,standingHistory:s.standingHistory,standingScore:s.standingScore,statistics:s.statistics,trainingProgress:s.trainingProgress,account:{status:s.account.status,statusSince:s.account.statusSince}});
++ if(self||demoActor().role==='owner'||can('view:birthdays')&&s.birthdayVisible)Object.assign(v,{birthday:s.birthday,birthYear:s.birthYear,birthdayVisible:s.birthdayVisible});
++ return clone(v) as StaffMember;
++}
+ export const mockStaffService: StaffService = {
+   async list(filters = {}) {
++    requireDemoPermission("view:staff_directory");
+     await delay();
+     const q = filters.query?.trim().toLowerCase();
+     return clone(
+@@ -22,14 +36,14 @@
+         if (filters.status && filters.status !== "all" && s.status !== filters.status) return false;
+         if (q && !`${s.displayName} ${s.username} ${s.id} ${ROLE_META[s.role].label}`.toLowerCase().includes(q)) return false;
+         return true;
+-      }),
++      }).map(s=>roster(s,true)),
+     ).sort(compareStaff);
+   },
+ 
+   async getById(id) {
+     await delay(0.8);
+     const s = findStaff(id);
+-    return s ? clone(s) : null;
++    return s ? roster(s,false) : null;
+   },
+ 
+   async getHistory(staffId) {
+@@ -130,18 +144,7 @@
+     return clone(s);
+   },
+ 
+-  async remove(staffId, actorId, note) {
+-    requireDemoPermission("manage:staff");
+-    assertDemoCeiling(staffId, "remove");
+-    await delay();
+-    const state = getState();
+-    const s = findStaff(staffId);
+-    if (!s) throw new Error("Staff member not found.");
+-    state.staff = state.staff.filter((m) => m.id !== staffId);
+-    pushHistory({ staffId, actorId, type: "removed", from: s.role, to: null, note: note || "Removed from the staff team." });
+-    pushActivity(staffId, "leave", `${s.displayName} was removed from the staff team`, "/dashboard/history");
+-    commit();
+-  },
++  async remove(staffId,actorId,note){await mockSessionService.setAccountStatus(staffId,'terminated',note,actorId);},
+ 
+   async add(input, actorId) {
+     // New members must be strictly below the actor's own rank.
+--- a/src/services/types.ts
++++ b/src/services/types.ts
+@@ -56,7 +56,7 @@
+   logout(): Promise<void>;
+   getSession(): Session | null;
+   getCurrentUser(): Promise<AuthIdentity | null>;
+-  updateProfile(userId: string, patch: Partial<Pick<StaffMember, "displayName" | "pronouns" | "bio" | "timezone" | "birthdayVisible" | "avatar" | "banner">>): Promise<StaffMember>;
++  updateProfile(userId: string, patch: Partial<Pick<StaffMember, "displayName" | "pronouns" | "bio" | "timezone" | "birthdayVisible" | "birthday" | "email" | "avatar" | "banner">>): Promise<StaffMember>;
+   changePassword(userId: string, current: string, next: string): Promise<void>;
+   getDemoRole(): Role | null;
+   setDemoRole(role: Role | null): Promise<void>;
+@@ -571,6 +571,7 @@
+   saveTheme(patch: Partial<Pick<UserSettings, "theme" | "accentId" | "accentCustom" | "paletteId" | "paletteCustom">>): Promise<void>;
+   saveNotifications(notifications: UserPreferences["notifications"]): Promise<void>;
+   /** Persists the interface language (dictionary codes from lib/i18n). */
++  saveDateFormat(format: import("@/lib/dates").DateFormat): Promise<void>;
+   saveLanguage(language: string): Promise<void>;
+   reset(): Promise<void>;
+   listLinks(staffId: string): Promise<ProfileLink[]>;
+--- a/tests/applications-security-contract.test.mjs
++++ b/tests/applications-security-contract.test.mjs
+@@ -101,7 +101,10 @@
+   assert.match(managerRoute, /authorize\(request, "manage:permissions"\)/);
+   assert.match(managerRoute, /!isPermission\(permission\)/);
+   assert.match(effectiveRoute, /PERMISSION_CATALOG/);
+-  assert.match(managerPage, /PERMISSION_CATALOG\.map/);
++  assert.match(managerPage,/ManagerPolicyPanel/);
++  const panel=await read('src/components/domain/manager-policy.tsx');
++  assert.match(panel,/policy.catalog.map/);
++  assert.match(await read('src/services/api/permissions.ts'),/apiRequest<unknown>\('\/permissions',init\)/);
+   assert.match(settingsPage, /permissionCatalog\.map/);
+   for (const permission of [
+     "view:application_forms", "create:application_forms", "edit:application_forms", "publish:application_forms",
+--- a/tests/auth-security.test.mjs
++++ b/tests/auth-security.test.mjs
+@@ -46,6 +46,7 @@
+   };
+ 
+   const aliases = {
++    "./server-policy": () => run("../src/lib/server-policy.ts"),
+     "@/config/app.config": () => run("../src/config/app.config.ts"),
+     "@/config/ranks": () => run("../src/config/ranks.ts"),
+     "@/server/token": () => run("../src/server/token.ts"),
+--- a/tests/local-staff-creation.test.mjs
++++ b/tests/local-staff-creation.test.mjs
+@@ -8,26 +8,26 @@
+ const { newStaffForm, prepareNewStaff, generateTemporaryPassword } = load("src/lib/new-staff.ts");
+ const allowed = ["junior_mod", "moderator", "senior_mod"];
+ const now = new Date("2024-02-29T23:59:59Z");
+-const form = () => ({ ...newStaffForm(now), username: " Test.Junior_Moderator ", displayName: "Test Junior Moderator", birthday: "02-29" });
++const form = () => ({ ...newStaffForm(now), username: " Test.Junior_Moderator ", displayName: "Test Junior Moderator", birthday: "02-29-2000" });
+ const prepare = (changes) => prepareNewStaff({ ...form(), ...changes }, allowed, now);
+ 
+-test("calendar dates keep their exact wire format; leap birthdays can omit the birth year", () => {
++test("calendar dates keep their exact wire format; the separate birth year is derived from a full leap birthday", () => {
+   const { input } = prepare({});
+   assert.ok(input);
+   assert.equal(input.username, "test.junior_moderator");
+-  assert.equal(input.birthday, "02-29");
++  assert.equal(input.birthday, "02-29-2000");
+   assert.equal(input.staffSince, "02-29-2024");
+-  assert.equal(input.birthYear, null);
++  assert.equal(input.birthYear, 2000);
+   assert.equal("discordId" in input || "discordUsername" in input || "email" in input, false);
+   assert.equal(prepare({ birthYear: "2000" }).input.birthYear, 2000);
+   assert.equal(prepare({ staffSince: "12-31-2023" }).input.staffSince, "12-31-2023");
+-  assert.equal(prepare({ birthday: "01-01" }).input.birthday, "01-01");
++  assert.equal(prepare({ birthday: "01-01-2000" }).input.birthday, "01-01-2000");
+   assert.equal(newStaffForm(new Date("2025-01-01T00:00:00Z")).staffSince, "01-01-2025");
+ });
+ 
+ test("malformed, missing and non-calendar dates, unsafe ranks, invalid profiles and partial links are refused", () => {
+   for (const [field, values] of Object.entries({
+-    birthday: ["", "00-01", "04-31", "02-30", "2-29", "2024-02-29", "13-01", "01-00"],
++    birthday: ["02-29", "02-29-1900", "04-31-2000", "", "00-01", "04-31", "02-30", "2-29", "2024-02-29", "13-01", "01-00"],
+     staffSince: ["", "2-29-2024", "2024-02-29", "02-29-2023", "03-01-2024", "04-31-2020", "13-12-2019"],
+     birthYear: ["1900", "2023", "2025", "2.5", "2000x", "1896"],
+     username: ["", "a", "x".repeat(41), "has spaces", "name@example.invalid"],
+@@ -70,7 +70,7 @@
+     assert.deepEqual(receipt, { id: "staff_test", modId: "PH-0005" });
+     assert.deepEqual(paths, ["POST /api/staff"]);
+     assert.equal(sent.staffSince, "02-29-2024");
+-    assert.equal(sent.birthday, "02-29");
++    assert.equal(sent.birthday, "02-29-2000");
+     assert.equal("discordId" in sent, linked);
+     assert.equal("discordUsername" in sent, linked);
+     assert.equal("actorId" in sent, false);
+@@ -111,7 +111,7 @@
+     await page.click(() => button("Create account"));
+     assert.equal(field("add-bday").getAttribute("aria-invalid"), "true");
+     assert.equal(passwordSent, false);
+-    await page.type(field("add-bday"), "02-29");
++    await page.type(field("add-bday"), "02-29-2000");
+     await page.click(() => button("Create account"));
+     assert.ok(passwordSent);
+     assert.ok(field("issued-password").value === "");
+--- a/tests/mock-applications.service.test.mjs
++++ b/tests/mock-applications.service.test.mjs
+@@ -201,6 +201,6 @@
+ 
+ test("application answer validation rejects impossible calendar dates", () => {
+   const question = { id: "start-date", type: "date", prompt: "Start date", helpText: "", required: true, options: [] };
+-  assert.deepEqual(validateApplicationAnswers([question], { "start-date": "2026-02-31" }), { "start-date": "Choose a valid date." });
+-  assert.deepEqual(validateApplicationAnswers([question], { "start-date": "2026-02-28" }), {});
++  assert.deepEqual(validateApplicationAnswers([question], { "start-date": "02-31-2026" }), { "start-date": "Choose a valid date." });
++  assert.deepEqual(validateApplicationAnswers([question], { "start-date": "02-28-2026" }), {});
+ });
+--- /dev/null
++++ b/tests/phase3b-contract.test.mjs
+@@ -0,0 +1,31 @@
++import test from 'node:test';
++import assert from 'node:assert/strict';
++import {loader} from './helpers/load-ts.mjs';
++const load=loader();
++const policy=load('src/lib/permissions.ts');
++const backend=load('src/lib/server-policy.ts');
++const {canonicalDate,displayDate,dayKey}=load('src/lib/dates.ts');
++const {formatDate,setDateFormatPreference,dateInputValue}=load('src/lib/utils.ts');
++test('five rank fixture baselines match the server; admin termination has explicit provenance and a rank ceiling',()=>{
++ for(const role of backend.RANKS){
++  const user={id:'selected',role};
++  for(const key of backend.PERMISSION_CATALOG)assert.equal(policy.evaluatePermission(user,key,[]),backend.BASELINE_PERMISSIONS[role].includes(key));
++  const grant={scope:'user',target:'selected',permission:backend.TERMINATION,effect:'allow'};
++  assert.equal(policy.evaluatePermission(user,backend.TERMINATION,[grant]),role==='owner');
++  assert.equal(policy.evaluatePermission(user,backend.TERMINATION,[{...grant,permissionGrantedAt:'2026-01-02T00:00:00Z'}]),['admin','owner'].includes(role));
++  assert.equal(policy.evaluatePermission(user,'delete:changelog',[{...grant,permission:'delete:changelog'}]),role==='owner');
++ }
++});
++test('formatting a leap birthday never changes storage, canonical parsing or the native date input in any zone',()=>{
++ const birthday='02-29-2000';
++ for(const fmt of ['DD-MM-YYYY','YYYY-MM-DD','MM-DD-YYYY']){setDateFormatPreference(fmt);assert.equal(formatDate(birthday),displayDate(birthday,fmt));assert.equal(canonicalDate(formatDate(birthday),fmt),birthday);
++ for(const tz of ['Pacific/Kiritimati','America/Tijuana','UTC'])assert.equal(dateInputValue(birthday,tz),dayKey(birthday));}
++ assert.equal(canonicalDate('02-29-1900'),null);assert.equal(canonicalDate('04-31-2026'),null);
++});
++test('external audit adapter traverses every cursor, maps server time and fails on repeated cursors',async()=>{
++ let calls=0;const row=id=>({id,action:'settings.updated',createdAt:'2026-12-01T01:30:00.000Z',severity:'low',actorId:'actor'});
++ const service=loader({stubs:{'./permissions':{governanceRequest:async url=>{calls++;return url.includes('cursor=next')?{items:[row('b')],nextCursor:null}:{items:[row('a')],nextCursor:'next'}}}}})('src/services/api/audit.ts').apiAuditService;
++ const rows=await service.list();assert.equal(calls,2);assert.deepEqual(rows.map(e=>e.id),['a','b']);assert.equal(rows[0].at,row('a').createdAt);assert.equal(rows[0].detail,null);
++ const invalid=loader({stubs:{'./permissions':{governanceRequest:async()=>({items:[],nextCursor:'next'})}}})('src/services/api/audit.ts').apiAuditService;
++ await assert.rejects(invalid.list(),/continuation/);
++});
+--- a/tests/production-readiness.test.mjs
++++ b/tests/production-readiness.test.mjs
+@@ -293,7 +293,7 @@
+   assert.match(impersonationRoute, /Owner accounts cannot be impersonated/);
+   // Owner-only permissions are non-delegable
+   assert.match(perms, /OWNER_ONLY/);
+-  assert.ok(perms.includes("manage:permissions"));
++  assert.ok(load("src/lib/permissions.ts").OWNER_ONLY.includes("manage:permissions"));
+ });
+ 
+ test("production readiness: no demo data in production paths, proper persistence", async () => {

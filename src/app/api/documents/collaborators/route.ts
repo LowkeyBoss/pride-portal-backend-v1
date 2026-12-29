@@ -87,6 +87,7 @@ export const PATCH = route(async (req: Request) => {
   if (action === "dismiss") {
     const updated = await findOneAndUpdateGet<DocumentDoc>("documents", { _id: documentId, version: doc.version }, {
       collaboratorDrafts: drafts.filter((item) => item.staffId !== staffId),
+      updatedAt: doc.updatedAt,
       version: doc.version + 1,
     });
     if (!updated) throw new ApiError("conflict", "The document changed while the collaborator draft was being dismissed.");
@@ -98,6 +99,7 @@ export const PATCH = route(async (req: Request) => {
     const conflictedDrafts = drafts.map((item) => item.staffId === staffId ? { ...item, conflicted: true, updatedAt: now } : item);
     await findOneAndUpdateGet<DocumentDoc>("documents", { _id: documentId, version: doc.version }, {
       collaboratorDrafts: conflictedDrafts,
+      updatedAt: doc.updatedAt,
       version: doc.version + 1,
     });
     throw new ApiError("conflict", "The document changed after this collaborator draft was created.");
@@ -140,6 +142,7 @@ export const DELETE = route(async (req: Request) => {
     if (doc.collaboratorDrafts?.some((draft) => draft.staffId === staffId)) {
       const updated = await findOneAndUpdateGet<DocumentDoc>("documents", { _id: documentId, version: doc.version }, {
         collaboratorDrafts: doc.collaboratorDrafts.filter((draft) => draft.staffId !== staffId),
+        updatedAt: doc.updatedAt,
         version: doc.version + 1,
       }, session);
       if (!updated) throw new ApiError("conflict", "The document changed while the collaborator was being removed.");

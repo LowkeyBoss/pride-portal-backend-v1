@@ -5,7 +5,7 @@
  * database is provisioned (TEST_MONGODB_URI, mongodb-memory-server, or skip).
  */
 import { afterAll, describe, expect, it } from "vitest";
-import { call, parseSetCookies, seedAccount, startTestDatabase } from "@/test-harness";
+import { call, parseSetCookies, randomPassword, seedAccount, startTestDatabase } from "@/test-harness";
 import { rateLimit } from "@/lib/services";
 
 const db = await startTestDatabase();
@@ -69,8 +69,10 @@ describe.runIf(mongoReady)("authentication", () => {
     const suspended = await call(POST, "POST", "/api/auth/login", {
       body: { username: "suspended1", password: "correct-horse-password-12" },
     });
-    expect(suspended.status).toBe(423);
-    expect(suspended.body.code).toBe("locked");
+    // Disabled staff use the same 401 account-state contract as session checks.
+    expect(suspended.status).toBe(401);
+    expect(suspended.body.code).toBe("account_disabled");
+    expect(suspended.res.headers.has("set-cookie")).toBe(false);
   });
 
   it("allows re-login even with stale cookies and no CSRF header", async () => {
@@ -170,9 +172,9 @@ describe.runIf(mongoReady)("authorization", () => {
       discordId: "170000000000000001",
       pronouns: "they/them",
       timezone: "UTC",
-      birthday: "01-01",
-      staffSince: "2026-01-01",
-      tempPassword: "temp-password-123",
+      birthday: "01-01-2000",
+      staffSince: "01-01-2026",
+      tempPassword: randomPassword(),
       ...over,
     });
     const promote = await call(createStaff, "POST", "/api/staff", {
@@ -188,7 +190,7 @@ describe.runIf(mongoReady)("authorization", () => {
       csrf: adminCsrf,
       body: staffPayload({ username: "junior2", displayName: "J2", role: "junior_mod" }),
     });
-    expect(created.status, created.text.slice(0, 200)).toBe(201);
+    expect(created.status).toBe(201);
 
     // Admin cannot use owner-only team management.
     const team = await call(createTeam, "POST", "/api/teams", {
@@ -441,7 +443,7 @@ describe.runIf(mongoReady)("media signing", () => {
 describe.runIf(mongoReady)("public applications", () => {
   it("publishes open applications and accepts submissions", async () => {
     const { POST: login } = await import("@/app/api/auth/login/route");
-    const { POST: createApp } = await import("@/app/api/applications/route");
+    const { POST: createApp, PATCH: changeApp } = await import("@/app/api/applications/route");
     const { GET: listPublic, POST: submit } = await import("@/app/api/public/applications/route");
 
     const admin = await call(login, "POST", "/api/auth/login", {
@@ -451,7 +453,7 @@ describe.runIf(mongoReady)("public applications", () => {
     const csrf = admin.body.csrfToken as string;
 
     // Closed by default: opening without an active published form is a 428.
-    const tooEarly = await call(createApp, "POST", "/api/applications", {
+    const tooEarly = await call(changeApp, "PATCH", "/api/applications", {
       cookies,
       csrf,
       body: { action: "settings", open: true },
@@ -466,28 +468,28 @@ describe.runIf(mongoReady)("public applications", () => {
         versionLabel: "2026 Q4",
         title: "Mod App",
         description: "Tell us why.",
-        questions: [{ id: "why", prompt: "Why?", type: "text", required: true }],
+        questions: [{ id: "why", prompt: "Why?", type: "short_text", required: true }],
         settings: { introMessage: "Apply below.", confirmationMessage: "Thanks.", allowMultipleSubmissions: false },
       },
     });
     expect(created.status, created.text.slice(0, 300)).toBe(201);
     const formId = (created.body.forms as { id: string; status: string }[])[0].id;
 
-    const published = await call(createApp, "POST", "/api/applications", {
+    const published = await call(changeApp, "PATCH", "/api/applications", {
       cookies,
       csrf,
       body: { action: "publish", id: formId },
     });
     expect(published.status, published.text.slice(0, 200)).toBe(200);
 
-    const activated = await call(createApp, "POST", "/api/applications", {
+    const activated = await call(changeApp, "PATCH", "/api/applications", {
       cookies,
       csrf,
       body: { action: "activate", id: formId },
     });
     expect(activated.status, activated.text.slice(0, 200)).toBe(200);
 
-    const opened = await call(createApp, "POST", "/api/applications", {
+    const opened = await call(changeApp, "PATCH", "/api/applications", {
       cookies,
       csrf,
       body: { action: "settings", open: true, closedMessage: "Closed." },

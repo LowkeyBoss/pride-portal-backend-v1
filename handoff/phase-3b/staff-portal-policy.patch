@@ -1,0 +1,706 @@
+--- a/src/app/api/changelogs/route.ts
++++ b/src/app/api/changelogs/route.ts
+@@ -106,6 +106,7 @@
+   const body = await jsonObject(request);
+   noClientTime(body);
+   const row = await findRow(body.id);
++  if((row.status==='archived'||body.status==='archived'||(row.status==='published'&&body.status==='draft'))&&(auth.actor.rank!=='owner'||auth.impersonationMode))throw new AccessError(403,'forbidden','Owner required.');
+   const patch: Partial<typeof changelogEntries.$inferInsert> = { updatedAt: new Date() };
+   if (body.title !== undefined) patch.title = safeText(body.title, "Title", 140, true)!;
+   if (body.description !== undefined) patch.summary = safeText(body.description, "Description", 4000, true)!;
+@@ -144,6 +145,7 @@
+ 
+ export const DELETE = protectedEndpoint(async (request) => {
+   const auth = await authorize(request, "manage:changelog", { mutation: true });
++  if(auth.actor.rank!=="owner"||auth.impersonationMode)throw new AccessError(403,"forbidden","Owner required.");
+   const row = await findRow(new URL(request.url).searchParams.get("id"));
+   await getDb().transaction(async (tx) => {
+     const [deleted] = await tx.delete(changelogEntries).where(eq(changelogEntries.id, row.id)).returning({ id: changelogEntries.id });
+--- a/src/app/api/staff/history/route.ts
++++ b/src/app/api/staff/history/route.ts
+@@ -1,3 +1,4 @@
++import {dayKey,utcDay} from "@/lib/dates";
+ import { and, desc, eq, ilike, isNull, or } from "drizzle-orm";
+ import { NextResponse } from "next/server";
+ import { getDb } from "@/db";
+@@ -16,7 +17,7 @@
+   return {
+     id: row.id, staffId: row.staffId, actorId: row.actorId,
+     type: (Object.hasOwn(HISTORY_TYPES, row.type) ? row.type : "milestone") as HistoryEventType,
+-    from: row.fromRank, to: row.toRank, note: row.note, date: row.at.toISOString(),
++    from: row.fromRank, to: row.toRank, note: row.note, date: row.timeKnown===false?utcDay(row.at):row.at.toISOString(),
+     title: row.title, description: row.description, icon: row.icon as IconName | null,
+     reference: row.reference, metadata: row.metadata as Record<string, string> | null,
+     timeKnown: row.timeKnown, archivedAt: row.archivedAt?.toISOString() ?? null,
+@@ -67,7 +68,7 @@
+       id: newId(), staffId: value.staffId, actorId: auth.actor.id, type: value.type,
+       title: value.title, note: value.description, description: value.description,
+       icon: value.icon, reference: value.reference, metadata: value.metadata,
+-      at: new Date(value.date), timeKnown: value.timeKnown, createdAt: now, updatedAt: now,
++      at: new Date(value.timeKnown?value.date:dayKey(value.date)+"T00:00:00Z"), timeKnown: value.timeKnown, createdAt: now, updatedAt: now,
+     }).returning();
+     await governanceAudit(tx, auth, "staff.history_created", "Created a staff profile history event", target);
+     return saved!;
+@@ -89,7 +90,7 @@
+     if (row.archivedAt) throw new AccessError(409, "archived", "Restore this event before editing it.");
+     const value = input({ ...project(row), ...body });
+     if (value.staffId !== row.staffId) target = await loadAccount(value.staffId);
+-    patch = { ...patch, staffId: value.staffId, type: value.type, title: value.title, description: value.description, note: value.description, icon: value.icon, reference: value.reference, metadata: value.metadata, at: new Date(value.date), timeKnown: value.timeKnown };
++    patch = { ...patch, staffId: value.staffId, type: value.type, title: value.title, description: value.description, note: value.description, icon: value.icon, reference: value.reference, metadata: value.metadata, at: new Date(value.timeKnown?value.date:dayKey(value.date)+"T00:00:00Z"), timeKnown: value.timeKnown };
+   } else if (action === "archive" || action === "restore") {
+     requirePermission(auth, "archive:staff_history");
+     if ((action === "archive") === !!row.archivedAt) throw new AccessError(409, "invalid_state", "Event is already in that state.");
+--- a/src/app/api/staff-records/route.ts
++++ b/src/app/api/staff-records/route.ts
+@@ -1,3 +1,4 @@
++import {dayKey,utcDay} from "@/lib/dates";
+ import { and, desc, eq, ilike, inArray, or } from "drizzle-orm";
+ import { NextResponse } from "next/server";
+ import { getDb } from "@/db";
+@@ -18,7 +19,7 @@
+     severity: row.severity, description: row.description, occurredAt: row.occurredAt.toISOString(),
+     createdBy: row.createdBy, status: row.status as InternalRecordStatus,
+     resolution: row.resolution, resolvedBy: row.resolvedBy, resolvedAt: row.resolvedAt?.toISOString() ?? null,
+-    archivedAt: row.archivedAt?.toISOString() ?? null, followUpAt: row.followUpAt?.toISOString() ?? null,
++    archivedAt: row.archivedAt?.toISOString() ?? null, followUpAt: row.followUpAt ? utcDay(row.followUpAt) : null,
+     internalNotes: row.internalNotes, sourceWarningId: row.sourceWarningId ?? null,
+     createdAt: row.createdAt.toISOString(), updatedAt: row.updatedAt.toISOString(),
+   };
+@@ -83,7 +84,7 @@
+   const target = await targetFor(auth, value.staffId);
+   const row = await getDb().transaction(async (tx) => {
+     const [saved] = await tx.insert(privateStaffRecords).values({
+-      id: newId(), ...value, occurredAt: new Date(value.occurredAt), followUpAt: value.followUpAt ? new Date(value.followUpAt) : null,
++      id: newId(), ...value, occurredAt: new Date(value.occurredAt), followUpAt: value.followUpAt ? new Date(dayKey(value.followUpAt)+"T00:00:00Z") : null,
+       createdBy: auth.actor.id,
+     }).returning();
+     await governanceAudit(tx, auth, "staff.internal_record_created", "Created a restricted staff record", target);
+@@ -106,7 +107,7 @@
+     if (row.status === "archived") throw new AccessError(409, "archived", "Restore this record before editing it.");
+     const value = input({ ...project(row), ...body });
+     if (value.staffId !== row.staffId) target = await targetFor(auth, value.staffId);
+-    patch = { ...patch, ...value, occurredAt: new Date(value.occurredAt), followUpAt: value.followUpAt ? new Date(value.followUpAt) : null };
++    patch = { ...patch, ...value, occurredAt: new Date(value.occurredAt), followUpAt: value.followUpAt ? new Date(dayKey(value.followUpAt)+"T00:00:00Z") : null };
+   } else if (action === "resolve") {
+     requirePermission(auth, "resolve:staff_records");
+     if (row.status !== "open") throw new AccessError(409, "invalid_state", "Only open records can be resolved.");
+--- a/src/components/domain/manager-policy.tsx
++++ b/src/components/domain/manager-policy.tsx
+@@ -3,6 +3,7 @@
+ import {IS_PRODUCTION} from '@/config/app.config';
+ import {mockManagerPolicy} from '@/services/mock/manager-policy';
+ import {loadManagerPolicy as externalPolicy,type ManagerPolicy} from '@/services/api/permissions';
++import {assignableApplicationRight} from "@/lib/server-policy";
+ import {ROLE_META} from '@/lib/permissions';
+ import type {Role} from '@/lib/types';
+ import {Button} from '@/components/ui/button';
+@@ -25,6 +26,6 @@
+   return <div className="space-y-5"><Card><h2>Staff access policy</h2><p>Owner access cannot be removed. Only the Owner may terminate an Admin or archive or delete a changelog. Admin termination grants apply only to lower ranks.</p><Button disabled={busy} onClick={refresh}>Refresh policy</Button>{error&&<p role="alert">{error}</p>}
+   {policy&&<><label>Scope <select value={scope} onChange={e=>setScope(e.target.value as typeof scope)}><option value="rank">Rank</option><option value="user">Individual</option></select></label>{scope==='rank'?<label>Rank <select value={rank} onChange={e=>setRank(e.target.value as Role)}>{policy.ranks.map(r=><option key={r} value={r}>{ROLE_META[r].label}</option>)}</select></label>:<label>Staff member <select value={staff} onChange={e=>setStaff(e.target.value)}><option value="">Select staff</option>{policy.members.map(m=><option key={m.id} value={m.id}>{m.displayName} · {ROLE_META[m.role].label}</option>)}</select></label>}
+   <p>Admins currently authorized to terminate lower staff: {policy.members.filter(m=>m.role==='admin'&&m.effective.includes('manage:staff_termination')).map(m=>m.displayName).join(', ')||'None'}</p></>}</Card>
+-  {policy&&role&&policy.catalog.map(group=><Card key={group.id}><h3>{group.label}</h3>{group.items.map(p=>{const keys=policy.aliases[p.id]??[p.id];const override=policy.overrides.find(o=>o.target===target&&o.scope===scope&&keys.includes(o.permission));const inherited=(scope==='rank'?policy.baseline:policy.effectiveByRank)[role].includes(p.id);const granted=(scope==='rank'?policy.effectiveByRank[role]:member?.effective)?.includes(p.id);return <div className="border-b border-border py-3" key={p.id}><label>{p.id} <select disabled={busy||role==='owner'||policy.ownerOnly.includes(p.id)||(policy.adminOnly.includes(p.id)&&role!=='admin')} value={override?.effect??'inherit'} onChange={e=>void set(p.id,e.target.value,override?.id)}><option value="inherit">Inherit</option><option value="allow">Grant</option><option value="deny">Revoke</option></select></label><p>Inherited: {inherited?'allowed':'denied'} · Effective: {granted?'allowed':'denied'}{override&&` · ${name(override.updatedBy??'Unknown issuer')} · ${new Date(override.updatedAt).toLocaleString()}`}</p></div>})}</Card>)}
++  {policy&&role&&policy.catalog.map(group=><Card key={group.id}><h3>{group.label}</h3>{group.items.map(p=>{const keys=policy.aliases[p.id]??[p.id];const override=policy.overrides.find(o=>o.target===target&&o.scope===scope&&keys.includes(o.permission));const inherited=(scope==='rank'?policy.baseline:policy.effectiveByRank)[role].includes(p.id);const granted=(scope==='rank'?policy.effectiveByRank[role]:member?.effective)?.includes(p.id);return <div className="border-b border-border py-3" key={p.id}><label>{p.id} <select disabled={busy||role==='owner'||policy.ownerOnly.includes(p.id)||(policy.adminOnly.includes(p.id)&&role!=='admin')} value={override?.effect??'inherit'} onChange={e=>void set(p.id,e.target.value,override?.id)}><option value="inherit">Inherit</option><option value="allow" disabled={!assignableApplicationRight(role,scope,p.id)}>Grant</option><option value="deny">Revoke</option></select></label><p>Inherited: {inherited?'allowed':'denied'} · Effective: {granted?'allowed':'denied'}{override&&` · ${name(override.updatedBy??'Unknown issuer')} · ${new Date(override.updatedAt).toLocaleString()}`}</p></div>})}</Card>)}
+   {policy&&<Card><h3>Latest policy changes</h3>{policy.history.map(h=><p key={h.id}>{new Date(h.createdAt).toLocaleString()} · {name(h.actorId)} · {h.action} · {name(h.entityId)} · {String(h.metadata.permission??'')} {String(h.metadata.effect??'')}</p>)}</Card>}</div>;
+ }
+--- a/src/components/domain/staff-profile-view.tsx
++++ b/src/components/domain/staff-profile-view.tsx
+@@ -236,7 +236,7 @@
+ 
+   const canReviewProfileRecords = canSeePrivateRecords && (me.role === "owner" || (!isSelf && roleRank(me.role) > roleRank(staff.role)));
+   const recordsVisible = isSelf || canReviewProfileRecords;
+-  const applicationsVisible = isSelf || can("view:staff_applications") || can("view:staff_applications_bypass");
++  const applicationsVisible = isSelf || can("view:staff_applications");
+   const tabs: TabItem<Tab>[] = [
+     { value: "overview", label: "Overview" },
+     ...(canSeeEvaluations ? [{ value: "evaluations" as const, label: "Evaluations", count: sectionErrors.evaluations ? undefined : completedEvals.length }] : []),
+--- a/src/lib/server-policy.ts
++++ b/src/lib/server-policy.ts
+@@ -299,7 +299,7 @@
+   "restore:application_versions": ["manage:applications"],
+   "unassign:training": ["assign:training"],
+   "manage:standing": ["manage:staff_standing"],
+-  "manage:warnings": ["manage:records"],
++  // Issuing a warning is not permission to manage private notes or acknowledge for others.
+   "manage:mentorship": ["view:staff_history"],
+   "manage:handbook": ["manage:documents"],
+   "manage:resources": ["manage:documents"],
+@@ -325,7 +325,7 @@
+ const FRONTEND_DIRECT_BASELINE: Record<Rank, string[]> = {
+   junior_mod: ["view:profile"],
+   moderator: ["view:profile"],
+-  senior_mod: ["view:profile", "view:staff_applications", "view:mentorship"],
++  senior_mod: ["view:profile", "view:mentorship"],
+   admin: ["view:profile", "view:staff_applications", "view:management", "view:tools"],
+   owner: [...FRONTEND_PERMISSION_KEYS],
+ };
+@@ -380,7 +380,6 @@
+ 
+ const SENIOR: string[] = [
+   ...MODERATOR,
+-  "view:application_submissions",
+   "create:records",
+   "view:records_private",
+   "view:staff_history",
+@@ -397,11 +396,12 @@
+   "view:evaluation_schedules",
+   "create:evaluations",
+   "view:staff_activity_all",
+-  "view:impersonation",
+ ];
+ 
+ const ADMIN: string[] = [
+   ...SENIOR,
++  "manage:warnings",
++  "view:impersonation",
+   "view:staff_private",
+   "manage:staff",
+   "create:staff",
+@@ -496,14 +496,23 @@
+   return [...group];
+ }
+ 
++/** Identifiable rights below Admin require an individual decision; this policy
++ * authorizes Senior exceptions, not Junior/Moderator exceptions. Self-history
++ * is a separate subject-owned endpoint, not authority over other applicants. */
++export function assignableApplicationRight(rank: Rank, scope: "rank"|"user", permission:string) {
++  if (!["view:application_submissions","manage:application_submissions","view:staff_applications","view:staff_applications_bypass"].includes(permission)) return true;
++  return rank === "owner" || rank === "admin" || (rank === "senior_mod" && scope === "user");
++}
++
+ export function computeEffectivePermissions(rank: Rank, overrides: Override[]): Set<string> {
+   if (rank === "owner") return new Set(PERMISSION_CATALOG);
+   const effective = new Set(BASELINE_PERMISSIONS[rank]);
+-  // Denies win across both scopes for optional capabilities. Termination has
+-  // an explicit Admin-wide switch and per-Admin exceptions, never other ranks.
+-  for (const effect of ["allow", "deny"] as const) {
++  // Rank configuration first, individual decisions last. Within a scope a
++  // denial wins even when two spellings name the same capability.
++  for (const scope of ["rank", "user"] as const) for (const effect of ["allow", "deny"] as const) {
+     for (const o of overrides) {
+-      if (o.effect !== effect || !isKnownPermission(o.permission) || o.permission === TERMINATION) continue;
++      if (o.scope !== scope || o.effect !== effect || !isKnownPermission(o.permission) || o.permission === TERMINATION) continue;
++      if(effect === "allow" && !assignableApplicationRight(rank,scope,o.permission)) continue;
+       for (const key of permissionGroup(o.permission)) {
+         if (effect === "deny") effective.delete(key);
+         else effective.add(key);
+--- a/src/server/applications-service.ts
++++ b/src/server/applications-service.ts
+@@ -681,7 +681,7 @@
+   let access: "self" | "consent" | "bypass" = self ? "self" : "consent";
+   if (!self) {
+     const bypass = auth.permissions.includes("view:staff_applications_bypass");
+-    if (!auth.permissions.includes("view:staff_applications") && !bypass) throw new AccessError(403, "forbidden", "You do not have access to staff application history.");
++    if (!auth.permissions.includes("view:staff_profile") || !auth.permissions.includes("view:staff_applications")) throw new AccessError(403, "forbidden", "You do not have access to staff application history.");
+     if (bypass) access = "bypass";
+     else {
+       const privacy = await getOwnApplicationPrivacy(staffId);
+--- a/src/services/mock/applications.ts
++++ b/src/services/mock/applications.ts
+@@ -58,6 +58,10 @@
+   getState().staff.filter((staff) => staff.role === "owner" && staff.account.status === "active").forEach((owner) => pushNotification(owner.id, "application", title, body, href));
+ }
+ 
++// Source diagnostics may contain IPs, linked IDs or an original transport payload.
++function redactSubmission(s: ReturnType<typeof getState>['applicationSubmissions'][number]) {
++  return {...s,sourceMetadata:{},formSnapshot:{...s.formSnapshot,sourceMetadata:{}}};
++}
+ function profileItems(staffId: string): ApplicationProfileHistoryItem[] {
+   return getState().applicationSubmissions
+     .filter((submission) => submission.applicantStaffId === staffId)
+@@ -68,9 +72,9 @@
+       formTitle: submission.formSnapshot.title,
+       formVersion: submission.formVersion,
+       formSource: submission.formSnapshot.source,
+-      formSourceMetadata: clone(submission.formSnapshot.sourceMetadata),
++      formSourceMetadata: {},
+       source: submission.source,
+-      sourceMetadata: clone(submission.sourceMetadata),
++      sourceMetadata: {},
+       submittedAt: submission.submittedAt,
+       responseCount: countApplicationResponses(submission.answers),
+       status: submission.status,
+@@ -84,11 +88,11 @@
+   const actor = demoActor();
+   const self = actor.id === staffId;
+   if (!self) {
+-    if (!actor.permissions.includes("view:staff_applications")) throw new DemoAccessError("You do not have access to staff application history.");
+-    if (!actor.permissions.includes("view:staff_applications_bypass") && !getState().applicationPrivacy[staffId]) throw new DemoAccessError("This staff member has not enabled application history on their profile.", "privacy_restricted");
++    if (!actor.permissions.includes("view:staff_profile") || !actor.permissions.includes("view:staff_applications")) throw new DemoAccessError("You do not have access to staff application history.");
++    if (!actor.permissions.includes("view:staff_applications_bypass") && !getState().applicationPrivacy[staffId]) return false;
+   }
+   audit(actor.permissions.includes("view:staff_applications_bypass") && !self ? "application.history_viewed_bypass" : "application.history_viewed", "Viewed staff application history", staffId);
+-  commit();
++  commit();return true;
+ }
+ 
+ export const mockApplicationsService: ApplicationsService = {
+@@ -230,7 +234,7 @@
+     if (isDemoImpersonating()) throw new DemoAccessError("Application submissions are unavailable during impersonation.", "impersonation_read_only");
+     requireDemoPermission("view:application_submissions");
+     const q = query.trim().toLowerCase();
+-    return clone(getState().applicationSubmissions.filter((submission) => !q || `${submission.applicantName} ${submission.applicantEmail} ${submission.formVersion} ${submission.formSnapshot.title}`.toLowerCase().includes(q)).sort((a, b) => b.submittedAt.localeCompare(a.submittedAt)));
++    return clone(getState().applicationSubmissions.map(redactSubmission).filter((submission) => !q || `${submission.applicantName} ${submission.applicantEmail} ${submission.formVersion} ${submission.formSnapshot.title}`.toLowerCase().includes(q)).sort((a, b) => b.submittedAt.localeCompare(a.submittedAt)));
+   },
+ 
+   async updateSubmission(input) {
+@@ -261,7 +265,7 @@
+     if (previousStaffId && previousStatus !== submission.status) pushNotification(previousStaffId, "application", "Application status updated", `Your demo application status is now ${submission.status.replaceAll("_", " ")}.`, "/dashboard/profile");
+     if (submission.applicantStaffId && submission.applicantStaffId !== previousStaffId) pushNotification(submission.applicantStaffId, "application", "Application response linked", "A demo application response has been linked to your profile.", "/dashboard/profile");
+     commit();
+-    return clone(state.applicationSubmissions.sort((a, b) => b.submittedAt.localeCompare(a.submittedAt)));
++    return clone(state.applicationSubmissions.map(redactSubmission).sort((a, b) => b.submittedAt.localeCompare(a.submittedAt)));
+   },
+ 
+   async getPublic() {
+@@ -302,7 +306,7 @@
+ 
+   async getProfileHistory(staffId) {
+     await delay(0.25);
+-    canViewHistory(staffId);
++    if(!canViewHistory(staffId))return [];
+     return clone(profileItems(staffId));
+   },
+ 
+--- a/src/services/mock/governance.ts
++++ b/src/services/mock/governance.ts
+@@ -1,5 +1,5 @@
+ import type { AuditAction, AuditEntry, AuditSeverity, PermissionOverride, StaffWarning, WarningSeverity } from "@/lib/types";
+-import {OWNER_ONLY,isKnownPermission,isRank} from "@/lib/server-policy";
++import {assignableApplicationRight,OWNER_ONLY,isKnownPermission,isRank} from "@/lib/server-policy";
+ import { ROLE_META, STANDING_META, STANDING_ORDER, roleRank } from "@/lib/permissions";
+ import { meetsRankRequirement } from "@/lib/training";
+ import { average, round1, uid } from "@/lib/utils";
+@@ -21,6 +21,7 @@
+     const canSeeIp = can("view:ip_details");
+     const q = params.query?.trim().toLowerCase();
+     let rows = getState().audit.filter(row=>demoActor().role==="owner"||!(["staff.removed","permission.override_changed"].includes(row.action)));
++    if(!can("view:application_submissions")) rows=rows.filter(row=>!/^application\.(submitted|submission_|history_|privacy_)/.test(row.action));
+     if (params.action && params.action !== "all") rows = rows.filter((r) => r.action === params.action);
+     if (params.severity && params.severity !== "all") rows = rows.filter((r) => r.severity === params.severity);
+     if (params.actorId) rows = rows.filter((r) => r.actorId === params.actorId);
+@@ -80,7 +81,7 @@
+   async setOverride(input) {
+     requireDemoPermission('manage:permissions');const actorId=demoActor().id;
+     const rank=input.scope==='rank'?input.target:findStaff(input.target)?.role;
+-    if(!rank||!isRank(rank)||rank==='owner'||OWNER_ONLY.includes(input.permission)||!isKnownPermission(input.permission)||input.permission==='manage:staff_termination'&&rank!=='admin')throw new DemoAccessError('Restricted assignment.');
++    if(!rank||!isRank(rank)||(input.effect==='allow'&&!assignableApplicationRight(rank,input.scope,input.permission))||rank==='owner'||OWNER_ONLY.includes(input.permission)||!isKnownPermission(input.permission)||input.permission==='manage:staff_termination'&&rank!=='admin')throw new DemoAccessError('Restricted assignment.');
+     if(input.scope==='rank'&&input.permission==='manage:staff_termination')getState().overrides=getState().overrides.filter(o=>o.scope!=='user'||o.permission!==input.permission);
+ 
+     await delay();
+@@ -232,7 +233,7 @@
+       // members strictly below the reader. Owner sees everyone.
+       warnings = warnings.filter((w) => {
+         const target = findStaff(w.staffId);
+-        return target && me.role !== "owner" && roleRank(me.role) < roleRank(target.role);
++        return target && me.role !== "owner" && roleRank(me.role) > roleRank(target.role);
+       });
+     }
+     const projectLinks = canPrivate && !selfOnly;
+--- a/tests/application-history-state.test.mjs
++++ b/tests/application-history-state.test.mjs
+@@ -49,7 +49,7 @@
+   assert.match(source, /history\.reload\(\)/);
+   assert.doesNotMatch(source, /setPrivacy|Application history privacy|<Switch/);
+   const profile = readFileSync(new URL("../src/components/domain/staff-profile-view.tsx", import.meta.url), "utf8");
+-  assert.match(profile, /const applicationsVisible = isSelf \|\| can\("view:staff_applications"\) \|\| can\("view:staff_applications_bypass"\)/);
++  assert.match(profile, /const applicationsVisible = isSelf \|\| can\("view:staff_applications"\);/);
+ });
+ 
+ test("history presentation is labeled, responsive, exact-versioned, and visibly synthetic", () => {
+--- a/tests/applications-permissions.test.mjs
++++ b/tests/applications-permissions.test.mjs
+@@ -24,35 +24,35 @@
+ test("role defaults separate form access, submission PII, consented history, and bypass", () => {
+   const { ROLE_PERMISSIONS } = permissions;
+   assert.equal(ROLE_PERMISSIONS.junior_mod.has("view:staff_applications"), false);
+-  assert.equal(ROLE_PERMISSIONS.senior_mod.has("view:staff_applications"), true);
++  assert.equal(ROLE_PERMISSIONS.senior_mod.has("view:staff_applications"), false);
+   assert.equal(ROLE_PERMISSIONS.senior_mod.has("view:staff_applications_bypass"), false);
+-  assert.equal(ROLE_PERMISSIONS.admin.has("view:staff_applications_bypass"), true);
+-  assert.equal(ROLE_PERMISSIONS.admin.has("view:application_forms"), false);
+-  assert.equal(ROLE_PERMISSIONS.admin.has("view:application_submissions"), false);
++  assert.equal(ROLE_PERMISSIONS.admin.has("view:staff_applications_bypass"), false);
++  assert.equal(ROLE_PERMISSIONS.admin.has("view:application_forms"), true);
++  assert.equal(ROLE_PERMISSIONS.admin.has("view:application_submissions"), true);
+   for (const permission of APPLICATION_PERMISSIONS) assert.equal(ROLE_PERMISSIONS.owner.has(permission), true);
+ });
+ 
+ test("Global Permission Manager overrides are authoritative, scoped, and fail closed for unknown keys", () => {
+   const { evaluatePermission, isPermission, OWNER_ONLY, effectivePermissions, hasPermission, setPermissionOverrides } = permissions;
+   const admin = { id: "PH-0002", role: "admin", status: "active" };
+-  assert.equal(isPermission("view:application_forms"), true);
++  assert.equal(isPermission("view:staff_applications_bypass"), true);
+   assert.equal(isPermission("manage:imaginary_applications"), false);
+   assert.equal(evaluatePermission({ id: "PH-0001", role: "owner", status: "active" }, "manage:imaginary_applications", []), false);
+-  assert.equal(evaluatePermission(admin, "view:application_forms", []), false);
+-  assert.equal(evaluatePermission(admin, "view:application_forms", [
+-    { scope: "rank", target: "admin", permission: "view:application_forms", effect: "allow" },
++  assert.equal(evaluatePermission(admin, "view:staff_applications_bypass", []), false);
++  assert.equal(evaluatePermission(admin, "view:staff_applications_bypass", [
++    { scope: "rank", target: "admin", permission: "view:staff_applications_bypass", effect: "allow" },
+   ]), true);
+-  assert.equal(evaluatePermission(admin, "view:application_forms", [
+-    { scope: "rank", target: "admin", permission: "view:application_forms", effect: "allow" },
+-    { scope: "user", target: "PH-0002", permission: "view:application_forms", effect: "deny" },
++  assert.equal(evaluatePermission(admin, "view:staff_applications_bypass", [
++    { scope: "rank", target: "admin", permission: "view:staff_applications_bypass", effect: "allow" },
++    { scope: "user", target: "PH-0002", permission: "view:staff_applications_bypass", effect: "deny" },
+   ]), false, "the existing user-level override precedence remains in force");
+-  assert.equal(evaluatePermission({ ...admin, status: "disabled" }, "view:application_forms", [
+-    { scope: "user", target: "PH-0002", permission: "view:application_forms", effect: "allow" },
++  assert.equal(evaluatePermission({ ...admin, status: "disabled" }, "view:staff_applications_bypass", [
++    { scope: "user", target: "PH-0002", permission: "view:staff_applications_bypass", effect: "allow" },
+   ]), false);
+   assert.ok(OWNER_ONLY.every((permission) => !APPLICATION_PERMISSIONS.includes(permission)));
+ 
+-  setPermissionOverrides([{ scope: "user", target: admin.id, permission: "view:application_forms", effect: "allow" }]);
+-  assert.equal(hasPermission(admin, "view:application_forms"), true);
+-  assert.ok(effectivePermissions(admin).includes("view:application_forms"), "the read-only settings view must use the same override system");
++  setPermissionOverrides([{ scope: "user", target: admin.id, permission: "view:staff_applications_bypass", effect: "allow" }]);
++  assert.equal(hasPermission(admin, "view:staff_applications_bypass"), true);
++  assert.ok(effectivePermissions(admin).includes("view:staff_applications_bypass"), "the read-only settings view must use the same override system");
+   setPermissionOverrides([]);
+ });
+--- a/tests/applications-security-contract.test.mjs
++++ b/tests/applications-security-contract.test.mjs
+@@ -73,7 +73,7 @@
+   assert.match(profileRoute, /if \(auth\.actor\.id !== id\) assertPermission\(auth, "view:directory"\)/);
+   assert.match(service, /authorizeApplicationHistory[\s\S]*?if \(auth\.impersonating\) throw new AccessError\(403, "impersonation_read_only"/);
+   assert.match(service, /const bypass = auth\.permissions\.includes\("view:staff_applications_bypass"\)/);
+-  assert.match(service, /!auth\.permissions\.includes\("view:staff_applications"\) && !bypass/);
++  assert.match(service, /!auth\.permissions\.includes\("view:staff_profile"\) \|\| !auth\.permissions\.includes\("view:staff_applications"\)/);
+   assert.match(service, /if \(!privacy\.showHistory\) throw new AccessError\(403, "privacy_restricted"/);
+   assert.match(service, /const action = access === "bypass" \? "application\.history_viewed_bypass"/);
+   assert.match(service, /Reads are audited but never include names, emails or answers/);
+--- a/tests/demo-permissions.test.mjs
++++ b/tests/demo-permissions.test.mjs
+@@ -34,6 +34,7 @@
+   APP_CONFIG.mock.minDelayMs = 0;
+   APP_CONFIG.mock.maxDelayMs = 0;
+   const store = load("src/services/mock/store.ts");
++  const assign=async(target,permission,effect)=>asIdentity({},()=>load('src/services/mock/governance.ts').mockPermissionsService.setOverride({scope:'rank',target,permission,effect},'PH-0001'));
+   const security = load("src/services/mock/security.ts");
+   const governance = load("src/services/mock/governance.ts");
+   const teamService = load("src/services/mock/teams.ts");
+@@ -89,10 +90,12 @@
+       const others = store.getState().warnings.find((w) => w.staffId !== "PH-0019");
+       await assert.rejects(() => governance.mockMentorshipService.acknowledgeWarning(others.id, "PH-0019"), DemoAccessError, "acknowledging someone else's warning needs manage:staff_records");
+     });
++    await assign('admin','manage:staff_records','deny');
+     await asIdentity({ userId: "PH-0002" }, async () => {
+       const others = store.getState().warnings.find((w) => w.staffId !== "PH-0002");
+       await assert.rejects(() => governance.mockMentorshipService.acknowledgeWarning(others.id, "PH-0002"), DemoAccessError, "manage:staff_records is owner-level — admins cannot acknowledge others' warnings either");
+     });
++    await assign('admin','manage:staff_records','allow');
+     await asIdentity({}, async () => {
+       const others = store.getState().warnings.find((w) => w.staffId !== "PH-0001");
+       await governance.mockMentorshipService.acknowledgeWarning(others.id, "PH-0001");
+@@ -111,6 +114,8 @@
+     await asIdentity({ rank: "moderator" }, async () => {
+       await assert.rejects(() => governance.mockMentorshipService.listWarnings("PH-0019"), DemoAccessError, "moderator holds neither records nor warnings read permission");
+     });
++    await assign('senior_mod','manage:warnings','allow');
++    await assign('senior_mod','view:staff_records','deny');
+     await asIdentity({ rank: "senior_mod" }, async () => {
+       // manage:warnings but NOT view:staff_records: warnings-only, no recordId, rank ceiling.
+       const junior = await governance.mockMentorshipService.listWarnings("PH-0019");
+@@ -118,8 +123,10 @@
+       assert.ok(junior.every((w) => !("recordId" in w)), "restricted record pointers stay hidden from warnings-only readers");
+       await assert.rejects(() => governance.mockMentorshipService.listWarnings("PH-0005"), DemoAccessError, "same-rank reads fail the strict ceiling");
+       const all = await governance.mockMentorshipService.listWarnings();
++      assert.ok(all.some(w=>w.staffId==="PH-0019"), "unfiltered read retains lower subjects");
+       assert.ok(all.every((w) => { const target = store.getState().staff.find((s) => s.id === w.staffId); return target && target.role !== "owner" && target.role !== "admin" && target.role !== "senior_mod"; }), "list view only includes members strictly below the reader");
+     });
++    await assign('senior_mod','view:staff_records','allow');
+     await asIdentity({ rank: "admin" }, async () => {
+       const junior = await governance.mockMentorshipService.listWarnings("PH-0019");
+       assert.ok(junior.length >= 1);
+@@ -193,6 +200,7 @@
+       await assert.rejects(() => teamService.mockTeamService.create({ name: "New team" }, "PH-0001"), DemoAccessError, "manage:teams gates team creation");
+       await assert.rejects(() => teamService.mockTeamService.sweepMissed("PH-0001"), DemoAccessError, "manage:evaluations gates the sweep");
+     });
++    await assign('senior_mod','team:post_bulletin','allow');
+     await asIdentity({ rank: "senior_mod" }, async () => {
+       const c = await teamService.mockTeamService.commend({ staffId: "PH-0015", title: "Great event", body: "Calm, kind voice work." }, "PH-0001");
+       assert.equal(c.staffId, "PH-0015");
+--- a/tests/mock-applications.service.test.mjs
++++ b/tests/mock-applications.service.test.mjs
+@@ -67,7 +67,10 @@
+   assert.ok(published);
+   assert.equal(published.status, "published");
+ 
++  const diagnosticRow=store.getState().applicationSubmissions.find(s=>s.id==='DEMO-APP-SEED-SUB-001');
++  diagnosticRow.sourceMetadata={...diagnosticRow.sourceMetadata,privateDiagnostic:'192.0.2.19'};
+   const before = await applicationsService.listSubmissions();
++  assert.ok(!JSON.stringify(before).includes('192.0.2.19'));assert.equal(diagnosticRow.sourceMetadata.privateDiagnostic,'192.0.2.19');
+   assert.equal(before.length, 6);
+   assert.ok(before.every((submission) => submission.isDemo), "sample responses must be marked as demo data");
+   const seededCounts = Object.fromEntries(["PH-0009", "PH-0011", "PH-0015"].map((staffId) => [staffId, before.filter((submission) => submission.applicantStaffId === staffId).length]));
+@@ -173,21 +176,25 @@
+ 
+   const senior = seed.staff.find((member) => member.role === "senior_mod" && member.account.status === "active");
+   assert.ok(senior);
+-  login(senior.id);
+-  await assert.rejects(applicationsService.getProfileHistory(owner.id), (error) => error instanceof DemoAccessError && error.code === "privacy_restricted", "a senior viewer cannot bypass disabled profile history consent");
++  const governance=load('src/services/mock/governance.ts').mockPermissionsService;
++  login(senior.id);await assert.rejects(applicationsService.getProfileHistory(owner.id),DemoAccessError);
++  login();await governance.setOverride({scope:'user',target:senior.id,permission:'view:staff_applications',effect:'allow'},owner.id);login(senior.id);
++  assert.deepEqual(await applicationsService.getProfileHistory(owner.id),[],"a history grant cannot bypass consent");
+   await assert.rejects(applicationsService.get(), DemoAccessError, "form definitions are server/service-gated separately from staff-history permission");
+   await assert.rejects(applicationsService.listSubmissions(), DemoAccessError, "submission contents require their own view permission");
+ 
+   const administrator = seed.staff.find((member) => member.role === "admin" && member.account.status === "active");
+   assert.ok(administrator);
+   login(administrator.id);
+-  await assert.rejects(applicationsService.get(), DemoAccessError, "admins do not implicitly receive application-form management access");
+-  await assert.rejects(applicationsService.listSubmissions(), DemoAccessError, "admins do not implicitly receive application-submission access");
++  assert.ok(await applicationsService.get());
++  assert.ok((await applicationsService.listSubmissions()).some(row=>row.id===linkedSubmission.id));
+   assert.deepEqual(await applicationsService.getPrivacy(), { showHistory: false, editable: true }, "admin privacy defaults to private");
+   assert.deepEqual(await applicationsService.setPrivacy(true), { showHistory: true, editable: true });
+   assert.deepEqual(await applicationsService.getPrivacy(), { showHistory: true, editable: true }, "privacy changes persist through the demo service");
+   await applicationsService.getProfileHistory(administrator.id); // self access is not gated by consent
+   await applicationsService.setPrivacy(false);
++  assert.deepEqual(await applicationsService.getProfileHistory(owner.id),[]);
++  login();await governance.setOverride({scope:"user",target:administrator.id,permission:"view:staff_applications_bypass",effect:"allow"},owner.id);login(administrator.id);
+   await applicationsService.getProfileHistory(owner.id); // explicit administrator bypass is audited
+   assert.ok(store.getState().audit.some((entry) => entry.action === "application.history_viewed_bypass" && entry.targetId === owner.id));
+ 
+--- a/tests/mock-documents.service.test.mjs
++++ b/tests/mock-documents.service.test.mjs
+@@ -40,6 +40,9 @@
+   else window.localStorage.setItem("ph.session", JSON.stringify({ userId: staffId }));
+ }
+ 
++async function authorizeAuthor(){
++  login(null);for(const permission of ['publish:own_resources','restore:resource_versions'])await services.permissionsService.setOverride({scope:'user',target:'PH-0005',permission,effect:'allow'},'PH-0001');
++}
+ function uniq(prefix) {
+   return `${prefix}-${Math.random().toString(36).slice(2, 8)}`;
+ }
+@@ -108,9 +111,9 @@
+   const chapters = await handbookService.list();
+   const intro = chapters[0];
+   // The management get is scoped out for him, but he can still READ the chapter.
+-  await denied(() => admin.saveDraft(intro.id, { description: "Nice try" }), "senior mod must not edit handbook drafts");
+-  await denied(() => admin.publish(intro.id), "senior mod must not publish handbook");
+-  await denied(() => admin.create({ type: "handbook", title: "Nope" }), "senior mod must not create handbook chapters");
++  await denied(() => admin.saveDraft(intro.id, { description: "Nice try" }), "reader must not edit handbook drafts");
++  await denied(() => admin.publish(intro.id), "reader must not publish handbook");
++  await denied(() => admin.create({ type: "handbook", title: "Nope" }), "reader must not create handbook chapters");
+   // And a Senior Moderator cannot even open the management list for handbooks.
+   await denied(() => admin.list("handbook"), "list requires the handbook manager");
+   assert.equal(chapters.length, 12);
+@@ -118,6 +121,7 @@
+ });
+ 
+ test("resource lifecycle: author publishes own work; collaborators cannot", async () => {
++  await authorizeAuthor();
+   login("PH-0005"); // Mora, Senior Moderator
+   const created = await admin.create({
+     type: "resource", title: "Mora Test Guide", description: "Behavioral test resource.",
+@@ -217,6 +221,7 @@
+ });
+ 
+ test("renaming a slug keeps the old address working", async () => {
++  await authorizeAuthor();
+   login("PH-0005");
+   const created = await admin.create({ type: "resource", title: "Renamed Guide", description: "slug redirect test", category: "guides", content: "Body." });
+   const oldSlug = created.slug;
+@@ -237,6 +242,7 @@
+ });
+ 
+ test("restoring historical content makes that existing version current without adding history", async () => {
++  await authorizeAuthor();
+   login("PH-0005");
+   const created = await admin.create({ type: "resource", title: "Restore Test", description: "history test", category: "guides", content: "## V1\n\nOriginal body." });
+   const firstPublished = await admin.publish(created.id, { changeSummary: "v1" });
+@@ -262,7 +268,7 @@
+   login(null);
+ });
+ 
+-test("calendar management: admins create events; seniors cannot", async () => {
++test("calendar management: admins create events; readers cannot", async () => {
+   login("PH-0002"); // Amai, Administrator
+   const created = await calendarService.createEvent({
+     title: "Behavioral Test Meeting",
+@@ -282,10 +288,10 @@
+   await calendarService.setEventArchived(created.id, false);
+   assert.ok((await calendarService.listEvents("reader")).some((e) => e.id === created.id));
+ 
+-  login("PH-0007"); // Bip, Senior Moderator — reader-only calendar access
+-  await denied(() => calendarService.createEvent({ title: "Nope", type: "meeting", start: new Date().toISOString() }), "senior mod must not create calendar events");
+-  await denied(() => calendarService.updateEvent(created.id, { title: "Nope" }), "senior mod must not edit calendar events");
+-  await denied(() => calendarService.setEventArchived(created.id, true), "senior mod must not archive calendar events");
++  login("PH-0019"); // Junior Moderator — reader-only calendar access
++  await denied(() => calendarService.createEvent({ title: "Nope", type: "meeting", start: new Date().toISOString() }), "reader must not create calendar events");
++  await denied(() => calendarService.updateEvent(created.id, { title: "Nope" }), "reader must not edit calendar events");
++  await denied(() => calendarService.setEventArchived(created.id, true), "reader must not archive calendar events");
+   assert.ok((await calendarService.listEvents("reader")).some((e) => e.id === created.id), "readers keep calendar access");
+ 
+   login("PH-0002");
+@@ -328,7 +334,7 @@
+   }
+   // A Senior Moderator is not in scope for the handbook management list.
+   login("PH-0008");
+-  await denied(() => admin.list("handbook"), "senior mod must not list handbook manager content");
++  await denied(() => admin.list("handbook"), "reader must not list handbook manager content");
+   const mine = await admin.list("resource");
+   assert.ok(mine.every((r) => r.authorId === "PH-0008" || r.collaborators.some((c) => c.staffId === "PH-0008")),
+     "resource list must be scoped to mine + collaborating without manage:resources");
+--- a/tests/permissions.integration.test.mjs
++++ b/tests/permissions.integration.test.mjs
+@@ -148,11 +148,11 @@
+       const [juniorAccount] = (await db.select().from(schema.staffAccounts)).filter((r) => r.id === "junior_mod");
+       tokens.junior_mod = (await auth.createSession(juniorAccount, { device: "Test device", location: "Unknown", ip: null })).token;
+       const tokenBefore = tokens.junior_mod;
+-      assert.ok(!(await effective("junior_mod")).permissions.includes("manage:sessions"));
++      assert.ok(!(await effective("junior_mod")).permissions.includes("manage:staff"));
+       await pool.query("update staff_accounts set rank='admin' where id='junior_mod'");
+       const snapshot = await effective("junior_mod");
+       assert.equal(snapshot.user.rank, "admin");
+-      assert.ok(snapshot.permissions.includes("manage:sessions"));
++      assert.ok(snapshot.permissions.includes("manage:staff"));
+       assert.equal(tokens.junior_mod, tokenBefore);
+       await pool.query("update staff_accounts set rank='junior_mod' where id='junior_mod'");
+     });
+--- a/tests/permissions.test.mjs
++++ b/tests/permissions.test.mjs
+@@ -120,7 +120,8 @@
+   assert.equal(at("moderator", "create:suggestions"), true);
+   assert.equal(at("moderator", "create:requests"), true);
+   // …but not administer sessions, export data or read login history.
+-  assert.equal(at("moderator", "view:sessions"), false);
++  assert.equal(at("moderator", "view:sessions"), true); // own sessions only
++  assert.equal(at("moderator", "view:admin_sessions"), false);
+   assert.equal(at("moderator", "export:data"), false);
+   assert.equal(at("moderator", "view:login_history"), false);
+   assert.equal(at("admin", "view:sessions"), true);
+--- a/tests/staff-governance.test.mjs
++++ b/tests/staff-governance.test.mjs
+@@ -90,8 +90,8 @@
+   const h = await makeHarness();
+   const { db, schema, routes, response: run, permission, tokens } = h;
+   const secret = "restricted note 6350187 should never appear in a profile or audit summary";
+-  const record = { staffId: "moderator", type: "formal_warning", title: "Internal conduct record", severity: "high", description: secret, internalNotes: `confidential ${secret}`, occurredAt: "2024-04-11T08:25:00.000Z", followUpAt: "2024-05-01" };
+-  const history = { staffId: "moderator", type: "award", title: "Award", description: "Recognition", icon: "historyMilestone", date: "2023-11-12", timeKnown: false, reference: null, metadata: null };
++  const record = { staffId: "moderator", type: "formal_warning", title: "Internal conduct record", severity: "high", description: secret, internalNotes: `confidential ${secret}`, occurredAt: "2024-04-11T08:25:00.000Z", followUpAt: "05-01-2024" };
++  const history = { staffId: "moderator", type: "award", title: "Award", description: "Recognition", icon: "historyMilestone", date: "11-12-2023", timeKnown: false, reference: null, metadata: null };
+   let recordId;
+   let eventId;
+   try {
+@@ -102,6 +102,7 @@
+       assert.equal((await run(routes.records, "GET", "admin", "/api/staff-records?staffId=admin")).status, 403);
+       assert.equal((await run(routes.records, "POST", "admin", "/api/staff-records", { ...record, staffId: "owner" })).status, 403);
+       assert.equal((await run(routes.history, "POST", "senior_mod", "/api/staff/history", history)).status, 403);
++      assert.equal((await permission("senior_mod","view:staff_records","deny")).status,200);
+       assert.equal((await run(routes.records, "GET", "senior_mod", "/api/staff-records")).status, 403);
+       assert.equal((await permission("senior_mod", "view:staff_records")).status, 200);
+       assert.equal((await permission("senior_mod", "create:staff_records")).status, 200);
+@@ -173,9 +174,9 @@
+       assert.equal(old.status, 201, JSON.stringify(old.data));
+       eventId = old.data.event.id;
+       assert.equal(old.data.event.timeKnown, false);
+-      assert.equal(old.data.event.date, "2023-11-12T00:00:00.000Z");
++      assert.equal(old.data.event.date, "11-12-2023");
+       assert.equal((await run(routes.history, "POST", "admin", "/api/staff/history", { ...history, title: "Most recent", date: "2025-03-20T12:45:00.000Z", timeKnown: true })).status, 201);
+-      assert.equal((await run(routes.history, "POST", "admin", "/api/staff/history", { ...history, title: "Middle date", date: "2024-06-16", timeKnown: false })).status, 201);
++      assert.equal((await run(routes.history, "POST", "admin", "/api/staff/history", { ...history, title: "Middle date", date: "06-16-2024", timeKnown: false })).status, 201);
+       const full = await run(routes.history, "GET", "senior_mod", "/api/staff/history?staffId=moderator");
+       assert.deepEqual(full.data.history.map((row) => row.title), ["Most recent", "Middle date", "Award"]);
+       assert.equal((await run(routes.history, "GET", "admin", "/api/staff/history?staffId=moderator&q=Middle")).data.history.length, 1);
+@@ -190,12 +191,14 @@
+     });
+ 
+     await t.test("changelog has server-set timestamps/author, optional version metadata, and no forged history", async () => {
+-      assert.equal((await run(routes.changelog, "POST", "admin", "/api/changelogs", { title: "Attempt", description: "No", category: "fixed", status: "published" })).status, 403);
++      assert.equal((await run(routes.changelog, "POST", "moderator", "/api/changelogs", { title: "Attempt", description: "No", category: "fixed", status: "published" })).status, 403);
+       const input = { title: "Corrected dashboard", category: "fixed", description: "A logged change", version: null, build: null, source: "Integration test", status: "published" };
+       assert.equal((await run(routes.changelog, "POST", "owner", "/api/changelogs", { ...input, recordedAt: "2001-01-01T00:00:00.000Z" })).status, 400);
+       const created = await run(routes.changelog, "POST", "owner", "/api/changelogs", input);
+       assert.equal(created.status, 201, JSON.stringify(created.data));
+       const entry = created.data.entry;
++      assert.equal((await run(routes.changelog,"DELETE","admin",`/api/changelogs?id=${entry.id}`)).status,403);
++      assert.equal((await run(routes.changelog,"PATCH","admin","/api/changelogs",{id:entry.id,status:"archived"})).status,403);
+       assert.equal(entry.category, "fixed");
+       assert.equal(entry.version, null);
+       assert.equal(entry.author, "Test owner");
+@@ -259,6 +262,8 @@
+       })).status, 200);
+ 
+       // Senior: manage:warnings WITHOUT view:staff_records → 200 warnings-only, no recordId.
++      assert.equal((await permission("senior_mod","view:staff_records","deny")).status,200);
++      assert.equal((await permission("senior_mod","manage:warnings")).status,200);
+       const seniorView = await run(routes.legacyRecords, "GET", "senior_mod", "/api/records?staffId=junior_mod");
+       assert.equal(seniorView.status, 200, JSON.stringify(seniorView.data));
+       assert.ok(seniorView.data.records.length >= 1);
+@@ -344,6 +349,8 @@
+       const created = await run(routes.changelog, "POST", "owner", "/api/changelogs", bundle);
+       assert.equal(created.status, 201, JSON.stringify(created.data));
+       const entry = created.data.entry;
++      assert.equal((await run(routes.changelog,"DELETE","admin",`/api/changelogs?id=${entry.id}`)).status,403);
++      assert.equal((await run(routes.changelog,"PATCH","admin","/api/changelogs",{id:entry.id,status:"archived"})).status,403);
+       assert.equal(entry.category, null, "bundle entries are category-NULL");
+       assert.deepEqual(entry.sections, bundle.sections, "sections round-trip unchanged");
+       assert.ok(entry.recordedAt, "the server still stamps the bundle's recorded time");
+--- a/tests/staff-persistence.integration.test.mjs
++++ b/tests/staff-persistence.integration.test.mjs
+@@ -168,8 +168,9 @@
+       const list = await json(endpoints.training.GET(request("junior_mod", "GET", undefined, "/api/training?staffId=junior_mod")));
+       assert.ok(list.progress.some((p) => p.status === "in_progress"), "module started");
+       assert.equal(await status(endpoints.training.GET(request("junior_mod", "GET", undefined, "/api/training?staffId=moderator"))), 403, "cannot view another member's progress without the permission");
+-      const seniorView = await json(endpoints.training.GET(request("senior_mod", "GET", undefined, "/api/training?staffId=junior_mod")));
+-      assert.ok(Array.isArray(seniorView.progress));
++      assert.equal(await status(endpoints.training.GET(request("senior_mod", "GET", undefined, "/api/training?staffId=junior_mod"))),403);
++      const adminView = await json(endpoints.training.GET(request("admin", "GET", undefined, "/api/training?staffId=junior_mod")));
++      assert.ok(adminView.progress.some(p=>p.moduleId==='junior-m1'));
+ 
+       // Assignment requires the training grant, the ceiling and a published track — the
+       // old /api/training assign action no longer exists.
+@@ -234,6 +235,8 @@
+       assert.equal(removed.assignment.unassignReason, "Reworking the onboarding order.");
+       assert.ok(removed.assignment.events.some((event) => event.kind === "assigned") && removed.assignment.events.some((event) => event.kind === "unassigned"), "both events are on the record");
+ 
++      const active=await json(endpoints.assignments.POST(request("admin", "POST", {action:"assign",staffId:"moderator",trackId:"junior",moduleIds:["junior-m2"]})));
++      assert.ok(active.assignments.some(a=>a.status!=="completed"&&a.status!=="unassigned"));
+       // Deleting a track with live assignments is refused; a clean draft is removable.
+       assert.equal(await status(endpoints.catalog.DELETE(request("admin", "DELETE", { entity: "track", id: "junior" }))), 409, "a track with active assignments cannot be deleted");
+       assert.equal(await status(endpoints.catalog.DELETE(request("admin", "DELETE", { entity: "track", id: track.track.id }))), 200);
+@@ -242,20 +245,21 @@
+     });
+ 
+     await t.test("records: mentor warnings, private notes, self visibility, resolution", async () => {
+-      assert.equal(await status(endpoints.records.POST(request("senior_mod", "POST", { staffId: "j2", kind: "warning", severity: "documented", title: "Missed shifts", body: "Two shifts missed without notice.", reviewAt: "2026-11-01" }))), 200, "senior holds manage:warnings");
+-      assert.equal(await status(endpoints.records.POST(request("senior_mod", "POST", { staffId: "j2", kind: "note", title: "Private note", body: "Follow up next quarter." }))), 403, "notes need manage:staff_records");
+-      assert.equal(await status(endpoints.records.POST(request("owner", "POST", { staffId: "j2", kind: "note", title: "Private note", body: "Follow up next quarter." }))), 200);
++      await db.insert(schema.permissionOverrides).values({id:"senior-warnings",scope:"user",target:"senior_mod",permission:"manage:warnings",effect:"allow",updatedBy:"owner"});
++      assert.equal(await status(endpoints.records.POST(request("senior_mod", "POST", { staffId: "junior_mod", kind: "warning", severity: "documented", title: "Missed shifts", body: "Two shifts missed without notice.", reviewAt: "2026-11-01" }))), 200, "senior holds manage:warnings");
++      assert.equal(await status(endpoints.records.POST(request("senior_mod", "POST", { staffId: "junior_mod", kind: "note", title: "Private note", body: "Follow up next quarter." }))), 403, "notes need manage:staff_records");
++      assert.equal(await status(endpoints.records.POST(request("owner", "POST", { staffId: "junior_mod", kind: "note", title: "Private note", body: "Follow up next quarter." }))), 200);
+       assert.equal(await status(endpoints.records.POST(request("senior_mod", "POST", { staffId: "owner", kind: "warning", severity: "verbal", title: "No", body: "Ceiling test." }))), 403, "ceiling blocks warnings for the owner");
+-      const selfView = await json(endpoints.records.GET(request("j2", "GET", undefined, "/api/records?staffId=j2")));
++      const selfView = await json(endpoints.records.GET(request("junior_mod", "GET", undefined, "/api/records?staffId=junior_mod")));
+       assert.equal(selfView.records.length, 1, "member sees own warnings");
+       assert.equal(selfView.records[0].kind, "warning", "private notes are NOT visible to the subject");
+-      const ownerView = await json(endpoints.records.GET(request("owner", "GET", undefined, "/api/records?staffId=j2")));
++      const ownerView = await json(endpoints.records.GET(request("owner", "GET", undefined, "/api/records?staffId=junior_mod")));
+       assert.equal(ownerView.records.length, 2, "authorized holders see everything");
+-      assert.equal(await status(endpoints.records.GET(request("moderator", "GET", undefined, "/api/records?staffId=j2"))), 403, "others' records fail closed");
++      assert.equal(await status(endpoints.records.GET(request("moderator", "GET", undefined, "/api/records?staffId=junior_mod"))), 403, "others' records fail closed");
+       const warning = ownerView.records.find((r) => r.kind === "warning");
+       assert.equal(await status(endpoints.records.PATCH(request("senior_mod", "PATCH", { action: "resolve", id: warning.id, resolutionNote: "Shifts made up." }))), 200, "manage:warnings resolves warnings");
+       assert.equal(await status(endpoints.records.PATCH(request("senior_mod", "PATCH", { action: "acknowledge", id: warning.id }))), 403, "acknowledgement belongs to the member");
+-      assert.equal(await status(endpoints.records.PATCH(request("j2", "PATCH", { action: "acknowledge", id: warning.id }))), 200);
++      assert.equal(await status(endpoints.records.PATCH(request("junior_mod", "PATCH", { action: "acknowledge", id: warning.id }))), 200);
+     });
+ 
+     await t.test("settings persist per account with strict validation", async () => {
+@@ -271,7 +275,7 @@
+ 
+     await t.test("changelogs: read for everyone, drafts for managers, validation", async () => {
+       assert.equal(await status(endpoints.changelogs.GET(request(null))), 401);
+-      assert.equal(await status(endpoints.changelogs.POST(request("admin", "POST", { version: "2.1.0", title: "Test", sections: [{ category: "added", items: ["x"] }] }))), 403, "admins lack manage:changelog");
++      assert.equal(await status(endpoints.changelogs.POST(request("junior_mod", "POST", { version: "2.1.0", title: "Test", sections: [{ category: "added", items: ["x"] }] }))), 403, "junior lacks manage:changelog");
+       const change = { version: "2.1.0", title: "Fixed sidebar overlap", description: "Corrected the navigation layout.", category: "fixed", status: "draft" };
+       const draft = await json(endpoints.changelogs.POST(request("owner", "POST", change)));
+       assert.equal(draft.entry.category, "fixed");

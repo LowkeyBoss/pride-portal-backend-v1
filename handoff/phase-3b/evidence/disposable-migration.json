@@ -1,0 +1,2151 @@
+{
+  "fixture": "synthetic only; no customer or deployment access",
+  "dry": {
+    "scanned": 52,
+    "held": 10,
+    "eligible": 41,
+    "written": 0
+  },
+  "apply": {
+    "scanned": 52,
+    "held": 10,
+    "eligible": 41,
+    "written": 41
+  },
+  "repeat": {
+    "scanned": 52,
+    "held": 10,
+    "eligible": 0,
+    "written": 0
+  },
+  "unchangedSource": true,
+  "unchangedDryRun": true,
+  "identicalRepeat": true,
+  "scope": "disposable loopback only",
+  "mode": "apply-copy",
+  "collections": {
+    "staffAccounts": {
+      "scanned": 8,
+      "eligible": 3,
+      "written": 3,
+      "held": 5,
+      "fields": {
+        "standingHistory[].date": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "not applicable": 7,
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "staffStatusSince": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 8
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "statusSince": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 8
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "staffSince": {
+          "legacy": true,
+          "target": "MM-DD-YYYY",
+          "sources": {
+            "NN-NN-YYYY": 1,
+            "absent": 6,
+            "YYYY-MM-DD": 1
+          },
+          "affected": 1,
+          "eligible": 0,
+          "written": 0,
+          "manual": {
+            "conflicting join dates": 1
+          }
+        },
+        "birthYear": {
+          "legacy": true,
+          "target": "year (unchanged)",
+          "sources": {
+            "number": 2,
+            "absent": 6
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "birthday": {
+          "legacy": true,
+          "target": "MM-DD-YYYY",
+          "sources": {
+            "partial MM-DD": 3,
+            "NN-NN-YYYY": 1,
+            "YYYY-MM-DD": 1,
+            "null": 1,
+            "other string": 1,
+            "absent": 1
+          },
+          "affected": 2,
+          "eligible": 2,
+          "written": 2,
+          "manual": {
+            "incomplete birthday or invalid leap year": 2,
+            "ambiguous month and day": 1,
+            "invalid or unknown calendar format": 1
+          }
+        },
+        "joinedAt": {
+          "legacy": true,
+          "target": "MM-DD-YYYY",
+          "sources": {
+            "BSON Date": 1,
+            "absent": 5,
+            "YYYY-MM-DD": 2
+          },
+          "affected": 3,
+          "eligible": 2,
+          "written": 2,
+          "manual": {}
+        },
+        "lastActiveAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 8
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "archivedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 8
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "createdAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 8
+          },
+          "affected": 8,
+          "eligible": 3,
+          "written": 3,
+          "manual": {}
+        },
+        "updatedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 8
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "settings.updatedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1,
+            "absent": 7
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "terminatedAt": {
+          "legacy": false,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 8
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "passwordChangedAt": {
+          "legacy": false,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 8
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "lastLoginAt": {
+          "legacy": false,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 8
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        }
+      }
+    },
+    "staffSessions": {
+      "scanned": 1,
+      "eligible": 1,
+      "written": 1,
+      "held": 0,
+      "fields": {
+        "createdAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "lastSeenAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "absoluteExpiresAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "revokedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "impersonationStartedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "updatedAt": {
+          "legacy": false,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "purgeAt": {
+          "legacy": false,
+          "target": "BSON TTL index key",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        }
+      }
+    },
+    "loginEvents": {
+      "scanned": 1,
+      "eligible": 1,
+      "written": 1,
+      "held": 0,
+      "fields": {
+        "createdAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "updatedAt": {
+          "legacy": false,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        }
+      }
+    },
+    "rateLimitHits": {
+      "scanned": 1,
+      "eligible": 1,
+      "written": 1,
+      "held": 0,
+      "fields": {
+        "windowStart": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "expiresAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "createdAt": {
+          "legacy": false,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "updatedAt": {
+          "legacy": false,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "purgeAt": {
+          "legacy": false,
+          "target": "BSON TTL index key",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        }
+      }
+    },
+    "permissionOverrides": {
+      "scanned": 1,
+      "eligible": 1,
+      "written": 1,
+      "held": 0,
+      "fields": {
+        "createdAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "updatedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "permissionGrantedAt": {
+          "legacy": false,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "permissionRevokedAt": {
+          "legacy": false,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        }
+      }
+    },
+    "permissionRevisions": {
+      "scanned": 1,
+      "eligible": 1,
+      "written": 1,
+      "held": 0,
+      "fields": {
+        "updatedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "createdAt": {
+          "legacy": false,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        }
+      }
+    },
+    "auditLogs": {
+      "scanned": 2,
+      "eligible": 1,
+      "written": 1,
+      "held": 0,
+      "fields": {
+        "createdAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "zoned ISO string": 1,
+            "null": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "updatedAt": {
+          "legacy": false,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 2
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        }
+      }
+    },
+    "staffActivity": {
+      "scanned": 1,
+      "eligible": 1,
+      "written": 1,
+      "held": 0,
+      "fields": {
+        "createdAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "updatedAt": {
+          "legacy": false,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        }
+      }
+    },
+    "staffRecords": {
+      "scanned": 1,
+      "eligible": 1,
+      "written": 1,
+      "held": 0,
+      "fields": {
+        "resolvedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "acknowledgedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "reviewAt": {
+          "legacy": true,
+          "target": "MM-DD-YYYY",
+          "sources": {
+            "YYYY-MM-DD": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "occurredAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "followUpAt": {
+          "legacy": true,
+          "target": "MM-DD-YYYY",
+          "sources": {
+            "null": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "archivedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "createdAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "updatedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        }
+      }
+    },
+    "staffHistory": {
+      "scanned": 2,
+      "eligible": 0,
+      "written": 0,
+      "held": 2,
+      "fields": {
+        "occurredAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1,
+            "other string": 1
+          },
+          "affected": 1,
+          "eligible": 0,
+          "written": 0,
+          "manual": {
+            "invalid or unzoned instant": 1
+          }
+        },
+        "archivedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 2
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "createdAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 2
+          },
+          "affected": 2,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "updatedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 2
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "eventDate": {
+          "legacy": false,
+          "target": "MM-DD-YYYY",
+          "sources": {
+            "absent": 2
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {
+            "confirm original civil day": 1
+          }
+        }
+      }
+    },
+    "evaluationTemplates": {
+      "scanned": 1,
+      "eligible": 1,
+      "written": 1,
+      "held": 0,
+      "fields": {
+        "archivedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "createdAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "updatedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        }
+      }
+    },
+    "evaluations": {
+      "scanned": 2,
+      "eligible": 1,
+      "written": 1,
+      "held": 1,
+      "fields": {
+        "dueAt": {
+          "legacy": true,
+          "target": "MM-DD-YYYY",
+          "sources": {
+            "YYYY-MM-DD": 1,
+            "other string": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {
+            "invalid or unknown calendar format": 1
+          }
+        },
+        "evaluationDate": {
+          "legacy": true,
+          "target": "MM-DD-YYYY",
+          "sources": {
+            "BSON Date": 1,
+            "absent": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "nextEvaluationDate": {
+          "legacy": true,
+          "target": "MM-DD-YYYY",
+          "sources": {
+            "absent": 2
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "acknowledgedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 2
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "archivedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 2
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "createdAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 2
+          },
+          "affected": 2,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "updatedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 2
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "completedAt": {
+          "legacy": false,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 2
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        }
+      }
+    },
+    "evaluationSchedules": {
+      "scanned": 1,
+      "eligible": 1,
+      "written": 1,
+      "held": 0,
+      "fields": {
+        "nextDueAt": {
+          "legacy": true,
+          "target": "MM-DD-YYYY",
+          "sources": {
+            "YYYY-MM-DD": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "lastCompletedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "archivedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "createdAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "updatedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        }
+      }
+    },
+    "trainingTracks": {
+      "scanned": 1,
+      "eligible": 1,
+      "written": 1,
+      "held": 0,
+      "fields": {
+        "archivedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "createdAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "updatedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "publishedAt": {
+          "legacy": false,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        }
+      }
+    },
+    "trainingModules": {
+      "scanned": 1,
+      "eligible": 1,
+      "written": 1,
+      "held": 0,
+      "fields": {
+        "archivedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "createdAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "updatedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "publishedAt": {
+          "legacy": false,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        }
+      }
+    },
+    "trainingProgress": {
+      "scanned": 1,
+      "eligible": 1,
+      "written": 1,
+      "held": 0,
+      "fields": {
+        "startedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "completedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "dueDate": {
+          "legacy": true,
+          "target": "MM-DD-YYYY",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "createdAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "updatedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        }
+      }
+    },
+    "trainingAssignments": {
+      "scanned": 2,
+      "eligible": 1,
+      "written": 1,
+      "held": 1,
+      "fields": {
+        "assignedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 2
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "dueDate": {
+          "legacy": true,
+          "target": "MM-DD-YYYY",
+          "sources": {
+            "YYYY-MM-DD": 1,
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {
+            "confirm timezone and original civil day": 1
+          }
+        },
+        "completedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 2
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "unassignedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 2
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "createdAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 2
+          },
+          "affected": 2,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "updatedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 2
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "events[].at": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1,
+            "not applicable": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        }
+      }
+    },
+    "documents": {
+      "scanned": 1,
+      "eligible": 1,
+      "written": 1,
+      "held": 0,
+      "fields": {
+        "publishedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "lastReviewedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "collaboratorDrafts[].baseDocumentUpdatedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "collaboratorDrafts[].updatedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "collaboratorDrafts[].createdAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "archivedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "createdAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "updatedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        }
+      }
+    },
+    "documentRevisions": {
+      "scanned": 1,
+      "eligible": 1,
+      "written": 1,
+      "held": 0,
+      "fields": {
+        "createdAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "updatedAt": {
+          "legacy": false,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        }
+      }
+    },
+    "documentCollaborators": {
+      "scanned": 1,
+      "eligible": 1,
+      "written": 1,
+      "held": 0,
+      "fields": {
+        "acknowledgedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "createdAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "updatedAt": {
+          "legacy": false,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        }
+      }
+    },
+    "documentBookmarks": {
+      "scanned": 1,
+      "eligible": 1,
+      "written": 1,
+      "held": 0,
+      "fields": {
+        "createdAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "updatedAt": {
+          "legacy": false,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        }
+      }
+    },
+    "teams": {
+      "scanned": 1,
+      "eligible": 1,
+      "written": 1,
+      "held": 0,
+      "fields": {
+        "archivedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "createdAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "updatedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        }
+      }
+    },
+    "teamMembers": {
+      "scanned": 1,
+      "eligible": 1,
+      "written": 1,
+      "held": 0,
+      "fields": {
+        "createdAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "updatedAt": {
+          "legacy": false,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        }
+      }
+    },
+    "teamBulletins": {
+      "scanned": 1,
+      "eligible": 1,
+      "written": 1,
+      "held": 0,
+      "fields": {
+        "archivedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "createdAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "updatedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        }
+      }
+    },
+    "commendations": {
+      "scanned": 1,
+      "eligible": 1,
+      "written": 1,
+      "held": 0,
+      "fields": {
+        "archivedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "createdAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "updatedAt": {
+          "legacy": false,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        }
+      }
+    },
+    "announcements": {
+      "scanned": 1,
+      "eligible": 1,
+      "written": 1,
+      "held": 0,
+      "fields": {
+        "publishedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "archivedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "createdAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "updatedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        }
+      }
+    },
+    "announcementReads": {
+      "scanned": 1,
+      "eligible": 1,
+      "written": 1,
+      "held": 0,
+      "fields": {
+        "readAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "createdAt": {
+          "legacy": false,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "updatedAt": {
+          "legacy": false,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        }
+      }
+    },
+    "requests": {
+      "scanned": 1,
+      "eligible": 1,
+      "written": 1,
+      "held": 0,
+      "fields": {
+        "resolvedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "archivedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "createdAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "updatedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        }
+      }
+    },
+    "suggestions": {
+      "scanned": 1,
+      "eligible": 1,
+      "written": 1,
+      "held": 0,
+      "fields": {
+        "archivedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "createdAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "updatedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        }
+      }
+    },
+    "suggestionVotes": {
+      "scanned": 1,
+      "eligible": 1,
+      "written": 1,
+      "held": 0,
+      "fields": {
+        "createdAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "updatedAt": {
+          "legacy": false,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        }
+      }
+    },
+    "calendarEvents": {
+      "scanned": 3,
+      "eligible": 2,
+      "written": 2,
+      "held": 1,
+      "fields": {
+        "startsAt": {
+          "legacy": true,
+          "target": "day or UTC instant by precision",
+          "sources": {
+            "YYYY-MM-DD": 1,
+            "BSON Date": 1,
+            "zoned ISO string": 1
+          },
+          "affected": 2,
+          "eligible": 2,
+          "written": 2,
+          "manual": {
+            "confirm timezone and original civil day": 1
+          }
+        },
+        "endsAt": {
+          "legacy": true,
+          "target": "day or UTC instant by precision",
+          "sources": {
+            "absent": 3
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "archivedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 3
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "createdAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 3
+          },
+          "affected": 3,
+          "eligible": 2,
+          "written": 2,
+          "manual": {}
+        },
+        "updatedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 3
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        }
+      }
+    },
+    "notifications": {
+      "scanned": 1,
+      "eligible": 1,
+      "written": 1,
+      "held": 0,
+      "fields": {
+        "readAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "createdAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "updatedAt": {
+          "legacy": false,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        }
+      }
+    },
+    "changelogs": {
+      "scanned": 2,
+      "eligible": 2,
+      "written": 2,
+      "held": 0,
+      "fields": {
+        "releasedAt": {
+          "legacy": true,
+          "target": "day or UTC instant by precision",
+          "sources": {
+            "absent": 2
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "recordedAt": {
+          "legacy": true,
+          "target": "day or UTC instant by precision",
+          "sources": {
+            "YYYY-MM-DD": 1,
+            "BSON Date": 1
+          },
+          "affected": 2,
+          "eligible": 2,
+          "written": 2,
+          "manual": {}
+        },
+        "archivedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 2
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "createdAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 2
+          },
+          "affected": 2,
+          "eligible": 2,
+          "written": 2,
+          "manual": {}
+        },
+        "updatedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 2
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "publishedAt": {
+          "legacy": false,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 2
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "deletedAt": {
+          "legacy": false,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 2
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        }
+      }
+    },
+    "applications": {
+      "scanned": 1,
+      "eligible": 1,
+      "written": 1,
+      "held": 0,
+      "fields": {
+        "archivedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "createdAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "updatedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "publishedAt": {
+          "legacy": false,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        }
+      }
+    },
+    "applicationSubmissions": {
+      "scanned": 1,
+      "eligible": 1,
+      "written": 1,
+      "held": 0,
+      "fields": {
+        "reviewedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "submittedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "createdAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "updatedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "answers[date]": {
+          "legacy": false,
+          "target": "MM-DD-YYYY",
+          "sources": {
+            "YYYY-MM-DD": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        }
+      }
+    },
+    "applicationManagerSettings": {
+      "scanned": 1,
+      "eligible": 1,
+      "written": 1,
+      "held": 0,
+      "fields": {
+        "opensAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "updatedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "createdAt": {
+          "legacy": false,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        }
+      }
+    },
+    "profileLinks": {
+      "scanned": 1,
+      "eligible": 1,
+      "written": 1,
+      "held": 0,
+      "fields": {
+        "createdAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "updatedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        }
+      }
+    },
+    "backgrounds": {
+      "scanned": 1,
+      "eligible": 1,
+      "written": 1,
+      "held": 0,
+      "fields": {
+        "archivedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        },
+        "createdAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "BSON Date": 1
+          },
+          "affected": 1,
+          "eligible": 1,
+          "written": 1,
+          "manual": {}
+        },
+        "updatedAt": {
+          "legacy": true,
+          "target": "UTC ISO 8601",
+          "sources": {
+            "absent": 1
+          },
+          "affected": 0,
+          "eligible": 0,
+          "written": 0,
+          "manual": {}
+        }
+      }
+    }
+  }
+}

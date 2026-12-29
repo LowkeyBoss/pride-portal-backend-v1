@@ -1,0 +1,320 @@
+ok 1 - an empty login response is accepted only when the follow-up session identifies the user
+ok 2 - a 2xx login with no session is not treated as authenticated
+ok 3 - getCurrentUser treats the observed unauthenticated session response as signed out
+ok 4 - getCurrentUser resolves identity from a persisted staff record, not fabricated profile defaults
+ok 5 - getCurrentUser rejects malformed session responses instead of treating them as empty or authenticated
+ok 6 - getCurrentUser rejects an incomplete backend profile instead of fabricating zero-valued staff data
+ok 7 - candidate collection/entity validators reject malformed envelopes instead of fabricating data
+ok 8 - notification reads require a valid server payload and use the credentialed API transport
+ok 9 - notification mutations require explicit backend acknowledgement; unconfirmed 2xx is not success
+ok 10 - settings reads reject incomplete payloads instead of silently substituting preference defaults
+ok 11 - settings mutations do not resolve successfully without explicit backend acknowledgement
+ok 12 - retired link-preview values normalize identically on first load and refresh
+ok 13 - shell navigation preserves ordinary anchor and browser-native destination behavior
+ok 14 - account settings tabs expose tab-panel relationships and preserve keyboard navigation
+ok 15 - impersonation frame portals to the viewport root above managed overlays without catching input
+ok 16 - overlay layer calculation stays below the reserved viewport indicator
+ok 17 - application-fixture migration preserves manual work and explicit opt-outs while adding synthetic histories
+ok 18 - profile application history keeps pending, empty, one/many, denied and error states distinct
+ok 19 - history answers use one snapshot-aware demo/production presentation without mutating stored values
+ok 20 - profile tab delegates to the shared service, suppresses impersonated reads, and has no privacy editor
+ok 21 - history presentation is labeled, responsive, exact-versioned, and visibly synthetic
+ok 22 - privacy is owned by Privacy & Security settings and uses the shared persistent service
+ok 23 - profile history card starts collapsed and keeps original form and response provenance distinct
+ok 24 - shared select-menu trigger is a typed, invalid-aware combobox and delegates popup behavior to the overlay primitive
+ok 25 - application editor has reversible dirty-state, draft preview, reordering, duplication, and guarded submission controls
+ok 26 - source adapters retain original form, response, version, timestamp, and import/link metadata
+ok 27 - profile API stays pending until the configured external API responds; there is no synthetic timeout
+ok 28 - API transport and HTTP failures remain retryable typed errors, never empty history
+ok 29 - registered application permissions appear exactly once in Global and read-only catalogs
+ok 30 - role defaults separate form access, submission PII, consented history, and bypass
+ok 31 - Global Permission Manager overrides are authoritative, scoped, and fail closed for unknown keys
+ok 32 - public applications use authoritative API data, explicit CORS and a shared hashed rate budget
+ok 33 - forms, lifecycle actions, availability, and responses use separate authoritative server permissions
+ok 34 - profile history checks impersonation, permission, and consent before querying answer snapshots
+ok 35 - Global Permissions Manager and read-only permission views share the registered catalog
+ok 36 - cookie name defaults to ph_token for local handlers; dashboard auth is validated by the external API
+ok 37 - PH_TOKEN_COOKIE override is retained for local handlers and is not a production dashboard gate
+ok 38 - an empty PH_TOKEN_COOKIE falls back to the default instead of an unnamed cookie
+ok 39 - production configuration disables demo credentials and the seeded demo identity
+ok 40 - middleware is a no-op outside production (mock layer controls access)
+ok 41 - policy numbers ignore empty/invalid/zero env values (token-expired-at-birth fix)
+ok 42 - tokens round-trip; tampered, malformed and foreign-issuer tokens are rejected
+ok 43 - expired tokens report token_expired but keep their claims for renewal
+ok 44 - resolveSession accepts a healthy session and rejects revoked/version/status failures
+ok 45 - the server-side idle timeout is enforced (Phase 2)
+ok 46 - resolveOrRenewSession reissues a token for an expired-but-valid session only
+ok 47 - token cookie behavior: clearing, remember-me persistence, and the configured name
+ok 48 - impersonation marker is signed and bound to the acting administrator
+ok 49 - OAuth state round-trips and carries the validated return path
+ok 50 - OAuth state rejects missing, invalid, expired and mismatched states
+ok 51 - return paths are same-origin only (open-redirect protection)
+ok 52 - the sliding-window limiter blocks after the budget and resets after the window
+ok 53 - first-login password requirement and impersonation guards reject server-side
+ok 54 - every mutating auth route enforces impersonation/password guards in source
+ok 55 - account administration respects the rank ceiling server-side uses
+ok 56 - mutations carry the verified CSRF double-submit header and requested-with marker
+ok 57 - a mutation without a CSRF cookie still sends the requested-with marker and is not silently retried
+ok 58 - the verified unauthenticated session contract clears client session state
+ok 59 - login rejects the removed identifier payload shape and reports the backend contract error
+ok 60 - a signed-in login confirms identity through the session endpoint, never the login body alone
+ok 61 - logout verifies the backend revoked the session and rejects a session that survived
+ok 62 - background update/remove fail closed because the backend has no such route
+ok 63 - Background library UI: all collections, independently broken art, create/apply/edit/delete and effects
+ok 64 - Background library hides animated controls without permission and respects read-only state
+ok 65 - demo saved presets persist for the signed-in account, not another account
+ok 66 - reduced motion keeps GIFs hidden while still allowing named animated presets to be saved
+ok 67 - video background pauses when reduced motion turns on and preserves contain/focal fit
+ok 68 - missing animated storage offers a session-only preview and never persists its blob URL
+ok 69 - public hydration ignores even an owned cached image; portal restores it only after authentication
+ok 70 - demo permission revocation permits ordinary edits and stopping old motion, but not restarting it
+    ok 1 - authentication, validation, and per-account collection isolation
+    ok 2 - a saved image applies through existing appearance fields; edit updates active snapshot; delete restores the default
+    ok 3 - an existing inline image remains valid for appearance and can be a persistent still preset
+    ok 4 - animated writes and uploads are server-gated by the authoritative permission; ordinary edits remain allowed
+    ok 5 - signed uploads constrain kind, MIME, declared bytes, account folder and original-quality parameters
+    ok 6 - read-only impersonation cannot write another person's library; master scopes to the target
+ok 71 - saved backgrounds: real owner-scoped API, selection, active edits, deletion, animation permission and signed uploads
+ok 72 - production upload adapter fails closed when media storage is unavailable instead of persisting a data URL
+ok 73 - curated library keeps every original ID and image URL with the canonical display names only
+ok 74 - background fit and position defaults and normalization
+ok 75 - settings API allowlist and validation includes fit/position
+ok 76 - BackgroundMedia supports fit and position props
+ok 77 - AmbientBackground uses fit and position from appearance
+ok 78 - Settings Background UI has fit, position, remove, preview, and quality warning
+ok 79 - custom background preserves quality – no resize/compress/thumbnail-as-bg
+ok 80 - existing backgrounds still supported – data URL, https URL, presets
+ok 81 - demo: importing the DB module requires no URL or connections
+ok 82 - demo: actual DB access fails closed without DATABASE_URL
+ok 83 - production: importing the DB module requires no URL or connections
+ok 84 - production: actual DB access fails closed without DATABASE_URL
+ok 85 - the first access initializes once; later accesses reuse the same adapter/pool
+ok 86 - failed configuration validation is not cached as a mock or broken adapter
+ok 87 - development reloads reuse the existing global pool
+ok 88 - Drizzle tooling rejects missing configuration instead of using localhost
+ok 89 - Drizzle tooling uses the explicitly configured database URL
+ok 90 - Inter: a real WOFF2 asset and complete OFL license are bundled
+ok 91 - Sora: a real WOFF2 asset and complete OFL license are bundled
+    ok 1 - warnings: any-of issuance, strict rank ceiling, mirror filing and acknowledgement ownership
+    ok 2 - warning reads: self free, manage:warnings or view:staff_records above, recordId only for restricted holders
+    ok 3 - audit log and statistics need view:audit; network detail needs view:ip_details
+    ok 4 - sessions: own-only listing, own-only revocation, rotate and account-status management
+    ok 5 - team operations: commend, bulletins and the missed-evaluation sweep
+    ok 6 - evaluations: schedule/complete behind manage:evaluations, acknowledgement own-or-manage
+    ok 7 - training, staff administration, announcements and community triage
+    ok 8 - individual mentor pairing is retired: no service surface remains
+    ok 9 - training assignment enforces permissions, the rank ceiling and the rank progression
+    ok 10 - the Training Builder is permission-gated, enforces lifecycle rules and hides archived content from members
+ok 92 - demo governance surfaces enforce the production permission contract
+ok 93 - permissionInfo fails closed with an explicit description for unknown keys
+ok 94 - demo store folds the implementation log into one bundle and backfills warning mirrors on load
+ok 95 - UI permission surfaces and loading labels match the audit contract (source scan)
+ok 96 - every handbook chapter belongs to Carlos (PH-0001) at the data model level
+ok 97 - resources keep their genuine authors untouched
+ok 98 - slugs are unique within each library and URL-safe
+ok 99 - cross-library slug sharing only happens for the flagged duplicates
+ok 100 - versions are normalized to semver
+ok 101 - handbook positions are ascending and sections keep stable heading-derived ids
+ok 102 - duplicate pairs link real documents and conflicts carry an explanation
+ok 103 - the known v2.6 staff-expectations contradiction is surfaced, not resolved
+ok 104 - review notes exist for the two known content contradictions
+ok 105 - migration leaves no hidden, archived or draft rows behind
+ok 106 - username login validates the cookie first and presents only the change form; sign-out needs no permissions
+ok 107 - direct portal access: no profile, permission, theme or notifications until successful rotation and session recheck
+ok 108 - a successful POST alone never authorizes access; retry rechecks the session without resubmitting secrets
+ok 109 - an invalid rank or inactive pending account fails closed without profile fallback
+ok 110 - a changed session cannot carry another staff identity into the portal
+ok 111 - a stale permission snapshot never activates account settings, notifications or a protected page
+ok 112 - shared dashboard shortcut policy treats editable controls and rich-text targets as text entry
+ok 113 - dashboard-wide shortcuts consult both the shared text-entry and overlay policies
+ok 114 - slugify: deterministic, diacritics stripped, never positional
+ok 115 - uniqueSlug: collision suffixes, no unsluggable-1 identity
+ok 116 - extractHeadings: skips fenced code, dedupes ids
+ok 117 - sectionHeadings: handbook chapters get stable section anchors
+ok 118 - versions: parse, deterministic next, never backwards
+ok 119 - nextAvailableVersion: skips versions already in history (no dupes)
+ok 120 - normalizeVersion: legacy two-part values become semver
+ok 121 - documentBody: resource content vs handbook sections
+ok 122 - readingMinutes: derived, 200wpm, rounded up with a one-minute minimum
+ok 123 - document version classification is content-based and deterministic
+ok 124 - diffLines: exact adds/removes via LCS
+ok 125 - diffLines: replace shows remove then add, empty bodies do not produce phantom lines
+ok 126 - handbook editing: manage:handbook only, authorship is irrelevant
+ok 127 - resource editing: explicit collaborator acknowledgement is required
+ok 128 - resource editing: author, acknowledged collaborator, or manager
+ok 129 - publishing: handbook needs publish:handbook; resource needs author + publish:own_resources
+ok 130 - collaborators management: author or manager only
+ok 131 - version restore: handbook and resource permissions are separate
+ok 132 - calendar dates keep their exact wire format; the separate birth year is derived from a full leap birthday
+ok 133 - malformed, missing and non-calendar dates, unsafe ranks, invalid profiles and partial links are refused
+ok 134 - five independent generated credentials contain letters and numbers
+ok 135 - creation sends dates unchanged for local and linked staff, never caches or requires a password echo
+ok 136 - management alone does not grant staff creation in production
+ok 137 - the add modal holds the one-time password privately, confirms creation and discards it on close
+ok 138 - demo applications preserve versioned snapshots, duplicate policy, notifications and profile privacy
+ok 139 - application answer validation rejects impossible calendar dates
+ok 140 - reader sees the migrated library: 12 Carlos chapters, no drafts
+ok 141 - unknown slugs resolve to null — never to chapter 1
+ok 142 - draft/publish split: new chapter hidden from readers until published
+ok 143 - only handbook managers work on the handbook, regardless of authorship
+ok 144 - resource lifecycle: author publishes own work; collaborators cannot
+ok 145 - IDOR: editors cannot touch unpublished resources they do not own
+ok 146 - deny-wins: an explicit user deny overrides the rank default
+ok 147 - hide/show keeps content out of the reader without deleting it
+ok 148 - chapter reordering persists and stays stable across reads
+ok 149 - renaming a slug keeps the old address working
+ok 150 - restoring historical content makes that existing version current without adding history
+ok 151 - calendar management: admins create events; readers cannot
+ok 152 - calendar duplicate helper mirrors the manager action
+ok 153 - article-manager scope: oversight list shows every document with metadata
+ok 154 - demo audit trail captures document and calendar mutations
+ok 155 - mentorship warning modal reports validation failures inside the dialog
+ok 156 - management dialogs report refusals inside the dialog
+ok 157 - applications review dialog keeps its own failure message
+    ok 1 - absolute assignments fail before persistence; signed-in Senior receives only individual review
+    ok 2 - unauthenticated and forged client roles/actor IDs cannot administer permissions
+    ok 3 - unknown keys, Owner delegation, malformed bodies and invalid targets are rejected
+    ok 4 - permission writes persist and audit atomically without rotating or revoking sessions
+    ok 5 - passive polling does not touch idle time, renew or change cookies
+    ok 6 - IP redaction is server-side across fields; catalog omits unavailable IP permission
+    ok 7 - revocation affects the SAME token and next API call without logout
+    ok 8 - concurrent writes reject stale revision rather than silently losing updates
+    ok 9 - audit failure rolls back permission edits
+    ok 10 - administration requires current permissions AND resource rank ceiling
+    ok 11 - impersonation is read-only, constrained and revalidated after revocation
+    ok 12 - current rank is authoritative even while token claims retain the previous rank
+    ok 13 - unchanged effective permissions preserve the Owner's screen revision
+    ok 14 - blocked-account responses redact IPs and malformed login bodies are rejected
+    ok 15 - status, first-password change, and idle timeout fail closed
+ok 158 - PostgreSQL: authoritative permissions, privacy, live sessions and concurrent governance edits
+ok 159 - catalog is complete and has no duplicate or removed permission keys
+ok 160 - defaults → rank → individual, with explicit allow and deny
+ok 161 - duplicate deny wins regardless of database row ordering
+ok 162 - other accounts and ranks cannot affect an account's permissions
+ok 163 - unknown permissions, ranks and account states fail closed, even for Owner
+ok 164 - Owner cannot be locked out and Owner-only authority cannot be delegated
+ok 165 - IP access defaults only to Owner and requires explicit grant otherwise
+ok 166 - server policy never consults browser-installed override state
+ok 167 - IP privacy covers IPv4/IPv6, nested fields, mapped addresses and metadata keys
+ok 168 - unmigrated production services fail explicitly, not with demo data
+ok 169 - permission polling is passive and independent from token lifecycle
+ok 170 - guard rejects cross-origin writes and accepts the browser-facing preview host
+ok 171 - safe error wrapper never serializes database details or IPs
+ok 172 - JSON validation rejects arrays, null, malformed and oversized input
+ok 173 - UI permission helper does not confuse staff presence with account status
+ok 174 - new permission keys are registered in the catalog and default to the right ranks
+ok 175 - sensitive permissions stay out of the catalog payload unless the viewer holds them
+ok 176 - admin session and login-history routes authorize server-side and redact network data
+ok 177 - demo session administration enforces permission, rank ceiling and IP privacy
+ok 178 - a rank with session access but no IP permission never receives network data
+ok 179 - the rank ceiling hides other accounts at or above the caller's own rank
+ok 180 - demo session administration fails closed for a rank without the permission
+ok 181 - demo services re-run the real authorization rules instead of trusting the caller
+ok 182 - five rank fixture baselines match the server; admin termination has explicit provenance and a rank ceiling
+ok 183 - formatting a leap birthday never changes storage, canonical parsing or the native date input in any zone
+ok 184 - external audit adapter traverses every cursor, maps server time and fails on repeated cursors
+ok 185 - favicon is configured through Next.js metadata with exact Pride Haven icon
+ok 186 - sidebar scroll rendering bug is fixed with compositing stability
+ok 187 - Global Permissions Manager is authoritative: rank defaults → rank overrides → individual overrides
+ok 188 - permission catalog accurately represents authoritative system and includes master
+ok 189 - every API route uses Global Permissions Manager via authorize
+ok 190 - normal impersonation is strictly read-only server-side
+ok 191 - normal impersonation hides sensitive information
+ok 192 - master impersonator permission is separate, Owner by default, and tightly controlled
+ok 193 - master impersonation authorization requires master permission and respects rank ceiling
+ok 194 - master impersonation is fully auditable with mode, ids, and timestamps
+ok 195 - master impersonation allows mutations and full visibility, normal blocks
+ok 196 - impersonation UI clearly communicates who is being impersonated, viewer, read-only, and disabled actions
+ok 197 - Owner is protected from accidental lockout via impersonation
+ok 198 - production readiness: no demo data in production paths, proper persistence
+ok 199 - deep-link favicon verification: metadata applies to all routes
+ok 200 - Applications tab settles: bounded reads, no remount loop, records render
+ok 201 - Applications tab shows the empty state for a member with no linked responses
+ok 202 - Applications tab explains a privacy refusal instead of loading forever
+ok 203 - Impersonation never requests the history and explains why
+ok 204 - Reopening the tab after a route change re-reads once and settles
+ok 205 - direct unauthenticated Login/Home and 404 ignore cached account backgrounds in light/dark and normal/reduced motion
+ok 206 - login/logout cycles keep account library, custom, GIF, video and saved presets off public pages but restore them on the portal and refresh
+ok 207 - sign-out clears the rendered appearance before the network finishes and ignores late loads or another user's cache
+ok 208 - raw HTML in content never becomes an element
+ok 209 - dangerous link schemes are dropped entirely
+ok 210 - images with dangerous sources are removed, http(s) images keep alt and lazy loading
+ok 211 - safeUrl: allowlist decision used by every link and image
+ok 212 - external links open safely in a new tab
+ok 213 - tables are wrapped in a horizontal scroller, never squashed
+ok 214 - heading anchors match the TOC extractor exactly
+ok 215 - callouts, code blocks and task lists render through the shared renderer
+ok 216 - fenced code is never executed or interpreted as markdown structure
+ok 217 - no dangerouslySetInnerHTML output leaks raw content attributes
+ok 218 - date-only history keeps its actual calendar day and year even in a negative timezone
+    ok 1 - permission gates and rank ceilings work on reads, writes and grants
+    ok 2 - impersonation never exposes restricted records and never allows history mutations
+    ok 3 - restricted record lifecycle is audited, but never leaks into legacy records or history
+    ok 4 - history uses actual event dates, preserves date-only precision, filters archives, and previews the full staff timeline
+    ok 5 - changelog has server-set timestamps/author, optional version metadata, and no forged history
+    ok 6 - renewal rotates the signed token and returns the authoritative countdown without a notification
+ok 219 - production governance: private records, history, permissions, timestamped log and session renewal
+    ok 1 - issuing a warning files the restricted mirror and projects recordId only for authorized non-self readers
+    ok 2 - team:issue_warning is an explicit allow/deny override on the warning path
+    ok 3 - resolve cascades to the mirror, mirror resolve cascades back, delete leaves the warning intact
+    ok 4 - changelog bundles: sections POST/PATCH round-trip, category-NULL stays editable, validation fails closed
+ok 220 - warning↔record mirroring, warnings-only reads and bundle changelog editing stay permission-true
+ok 221 - 0006/0007 migrations are statement-split with idempotent guards and journal entries
+    ok 1 - migration file is idempotent and repairs partially migrated installs
+    ok 2 - staff directory fails closed and projects sensitive fields by permission
+    ok 3 - account creation: permission, validation, chronological id, one-time password
+    ok 4 - profile edits: self service works, others need manage:staff, inputs validated
+    ok 5 - evaluations NEVER change standing; standing is a separate authorized decision
+    ok 6 - training progress: self service against the live catalog, assignment through the team API
+    ok 7 - training builder: permission gates, lifecycle, rank progression and unassignment
+    ok 8 - records: mentor warnings, private notes, self visibility, resolution
+    ok 9 - settings persist per account with strict validation
+    ok 10 - changelogs: read for everyone, drafts for managers, validation
+    ok 11 - governance migration is additive, idempotent, and never backdates the implementation log
+    ok 12 - 0006 warning links and 0007 bundle fold are idempotent and never invent timestamps
+    ok 13 - a failed restricted-record audit rolls back the sensitive mutation
+ok 222 - PostgreSQL: staff data, evaluations, standing separation, training, records, changelogs
+ok 223 - toast progress and dismissal share a pauseable remaining-time clock
+ok 224 - managed modals trap focus, handle only the topmost Escape, restore focus and allow a responsive drawer
+ok 225 - session guard keeps renewal failures inline, then closes its only warning on success without a toast
+ok 226 - closing freezes the last-open dialog behind pointer-events-none until the exit finishes, then Escape falls through
+ok 227 - /dashboard/tools/permissions mounts and keeps the shared Back to Tools shell
+ok 228 - /dashboard/tools/handbook mounts and keeps the shared Back to Tools shell
+ok 229 - /dashboard/tools/resources mounts and keeps the shared Back to Tools shell
+ok 230 - /dashboard/tools/articles mounts and keeps the shared Back to Tools shell
+ok 231 - /dashboard/tools/calendar mounts and keeps the shared Back to Tools shell
+ok 232 - /dashboard/tools/teams mounts and keeps the shared Back to Tools shell
+ok 233 - /dashboard/tools/staff-records mounts and keeps the shared Back to Tools shell
+ok 234 - /dashboard/tools/staff-history mounts and keeps the shared Back to Tools shell
+ok 235 - /dashboard/tools/applications mounts and keeps the shared Back to Tools shell
+ok 236 - /dashboard/tools/sessions mounts and keeps the shared Back to Tools shell
+ok 237 - /dashboard/tools/training mounts and keeps the shared Back to Tools shell
+ok 238 - /dashboard/tools/login-history mounts and keeps the shared Back to Tools shell
+ok 239 - /dashboard/audit mounts and keeps the shared Back to Tools shell
+ok 240 - /dashboard/analytics mounts and keeps the shared Back to Tools shell
+ok 241 - /dashboard/mentorship mounts and keeps the shared Back to Tools shell
+ok 242 - Staff Records mounts, lists records and opens the resolve dialog without looping
+ok 243 - Settings exposes the Tools back link only when opened from the Tools hub
+ok 244 - every tool page reachable from the hub is declared in the hub's production gate list
+ok 245 - Training Builder shows drafts and archives; the member Training page and overviews never do
+    ok 1 - requirement helpers describe who a track is for
+    ok 2 - a member may receive their own rank or lower, never higher
+    ok 3 - named eligibility grants a track without changing its rank requirement
+    ok 4 - published visibility hides drafts and archives; the builder sees everything
+    ok 5 - completion time is derived from content
+ok 246 - training policy: rank progression is one-way and archived content is builder-only
+    ok 1 - the seeded log exposes per-member assignments with names and progress
+    ok 2 - assigning, completing and unassigning keep an auditable history
+    ok 3 - permissions and the rank ceiling gate every write
+    ok 4 - builder lifecycle: draft → publish → archive, and delete only with no live assignment
+ok 247 - demo training service: assignment, history and completion behaviour
+ok 248 - Settings → Interface: link destination preview feature is completely removed
+ok 249 - dashboard does not intentionally render its own bottom-left link destination preview
+ok 250 - audited demo profile read settles after its own commit invalidates the shared async cache
+ok 251 - useAsync distinguishes pending, error, retry, and success without manufacturing empty data
+# tests 314
+# pass 314
+# fail 0
+# cancelled 0
+# skipped 0
+# duration_ms 261741.181652

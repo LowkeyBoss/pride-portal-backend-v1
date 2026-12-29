@@ -1,3 +1,4 @@
+import { stored, prepareRow, hydrate } from "./temporal";
 /**
  * Serverless-safe MongoDB access layer.
  *
@@ -124,15 +125,15 @@ const INDEXES: IndexDef[] = [
   { collection: "staffSessions", spec: { revokedAt: 1 }, options: { name: "active_idx" } },
   {
     collection: "staffSessions",
-    spec: { absoluteExpiresAt: 1 },
-    options: { expireAfterSeconds: 0, name: "ttl_expires" },
+    spec: { purgeAt: 1 },
+    options: { expireAfterSeconds: 0, name: "ttl_purge_at" },
   },
   { collection: "loginEvents", spec: { staffId: 1 }, options: { name: "staff_idx" } },
   { collection: "loginEvents", spec: { createdAt: -1, _id: -1 }, options: { name: "created_idx" } },
   {
     collection: "rateLimitHits",
-    spec: { expiresAt: 1 },
-    options: { expireAfterSeconds: 0, name: "ttl_expires" },
+    spec: { purgeAt: 1 },
+    options: { expireAfterSeconds: 0, name: "ttl_purge_at" },
   },
   { collection: "rateLimitHits", spec: { bucket: 1, createdAt: 1 }, options: { name: "bucket_idx" } },
   {
@@ -257,7 +258,7 @@ export async function ensureIndexes(db: ReturnType<MongoClient["db"]>): Promise<
 
 export function api<T extends { _id: string }>(doc: T): Api<Omit<T, "_id">> {
   const { _id, ...rest } = doc;
-  return { ...(rest as Omit<T, "_id">), id: _id };
+  return { ...(hydrate(rest) as Omit<T, "_id">), id: _id };
 }
 
 export function apiList<T extends { _id: string }>(docs: T[]): Api<Omit<T, "_id">>[] {
@@ -291,7 +292,7 @@ export async function findOne<T extends { _id: string }>(
   filter: Filter<T>,
 ): Promise<Api<Omit<T, "_id">> | null> {
   const col = await collection(name);
-  const doc = await col.findOne(filter as Filter<Document>);
+  const doc = await col.findOne(stored(filter) as Filter<Document>);
   return doc ? api(doc as unknown as T) : null;
 }
 
@@ -301,7 +302,7 @@ export async function findMany<T extends { _id: string }>(
   opts: ListOptions = {},
 ): Promise<Api<Omit<T, "_id">>[]> {
   const col = await collection(name);
-  const cursor = col.find(filter as Filter<Document>, { projection: opts.projection });
+  const cursor = col.find(stored(filter) as Filter<Document>, { projection: opts.projection });
   if (opts.sort) cursor.sort(opts.sort);
   if (opts.skip !== undefined) cursor.skip(Math.max(0, Math.trunc(opts.skip)));
   if (opts.limit !== undefined) cursor.limit(opts.limit);
@@ -314,8 +315,9 @@ export async function insertDoc<T extends { _id: string }>(
   session?: ClientSession,
 ): Promise<Api<Omit<T, "_id">>> {
   const col = await collection(name);
-  await col.insertOne(doc as unknown as OptionalUnlessRequiredId<Document>, session ? { session } : {});
-  return api(doc);
+  const row = prepareRow(name,doc,true);
+  await col.insertOne(row as OptionalUnlessRequiredId<Document>, session ? { session } : {});
+  return api(row as T);
 }
 
 export async function insertManyDocs<T extends { _id: string }>(
@@ -326,7 +328,7 @@ export async function insertManyDocs<T extends { _id: string }>(
   if (!docs.length) return;
   const col = await collection(name);
   await col.insertMany(
-    docs as unknown as OptionalUnlessRequiredId<Document>[],
+    docs.map(doc => prepareRow(name, doc, true)) as OptionalUnlessRequiredId<Document>[],
     session ? { session } : {},
   );
 }
@@ -342,7 +344,7 @@ export async function updateById<T extends { _id: string } = Document & { _id: s
   const opts = session ? { session } : {};
   const result = await col.updateOne(
     { _id: id } as unknown as Filter<Document>,
-    { $set: set } as UpdateFilter<Document>,
+    { $set: prepareRow(name,set,false) } as UpdateFilter<Document>,
     opts,
   );
   if (!result.matchedCount) return null;
@@ -360,12 +362,12 @@ export async function updateOneGet<T extends { _id: string }>(
   const col = await collection(name);
   const opts = session ? { session } : {};
   const result = await col.updateOne(
-    filter as Filter<Document>,
-    { $set: set } as UpdateFilter<Document>,
+    stored(filter) as Filter<Document>,
+    { $set: prepareRow(name,set,false) } as UpdateFilter<Document>,
     opts,
   );
   if (!result.matchedCount) return null;
-  const doc = await col.findOne(filter as Filter<Document>, opts);
+  const doc = await col.findOne(stored(filter) as Filter<Document>, opts);
   return doc ? api(doc as unknown as T) : null;
 }
 
@@ -385,8 +387,8 @@ export async function findOneAndUpdateGet<T extends { _id: string }>(
 ): Promise<Api<Omit<T, "_id">> | null> {
   const col = await collection(name);
   const doc = await col.findOneAndUpdate(
-    filter as Filter<Document>,
-    { $set: set } as UpdateFilter<Document>,
+    stored(filter) as Filter<Document>,
+    { $set: prepareRow(name,set,false) } as UpdateFilter<Document>,
     { returnDocument: "after", ...(session ? { session } : {}) },
   );
   return doc ? api(doc as unknown as T) : null;
@@ -400,8 +402,8 @@ export async function updateManyDocs<T extends { _id: string }>(
 ): Promise<number> {
   const col = await collection(name);
   const result = await col.updateMany(
-    filter as Filter<Document>,
-    { $set: set } as UpdateFilter<Document>,
+    stored(filter) as Filter<Document>,
+    { $set: prepareRow(name,set,false) } as UpdateFilter<Document>,
     session ? { session } : {},
   );
   return result.modifiedCount;
@@ -425,16 +427,18 @@ export async function upsertGet<T extends { _id: string }>(
   // default in `insert` for a field they also set — a collaborator row's `role`
   // is exactly that. The explicit `$set` wins, so the shadowed defaults are
   // dropped from `$setOnInsert` instead of failing the write.
-  const setPaths = Object.keys(set);
+  // Read-or-create upserts must not advance updatedAt on reads.
+  const values = Object.keys(set).length ? prepareRow(name, set, false) : {};
+  const setPaths = Object.keys(values);
   const shadowed = (key: string) =>
     setPaths.some((path) => path === key || path.startsWith(`${key}.`) || key.startsWith(`${path}.`));
-  const onInsert = Object.fromEntries(Object.entries(insert).filter(([key]) => !shadowed(key)));
+  const onInsert = Object.fromEntries(Object.entries(prepareRow(name,insert,true)).filter(([key]) => !shadowed(key)));
   await col.updateOne(
-    filter as Filter<Document>,
-    { $set: set, $setOnInsert: onInsert } as UpdateFilter<Document>,
+    stored(filter) as Filter<Document>,
+    { $set: values, $setOnInsert: onInsert } as UpdateFilter<Document>,
     { ...opts, upsert: true },
   );
-  const doc = await col.findOne(filter as Filter<Document>, opts);
+  const doc = await col.findOne(stored(filter) as Filter<Document>, opts);
   if (!doc) throw new Error(`Upsert for ${name} did not produce a document.`);
   return api(doc as unknown as T);
 }
@@ -445,7 +449,7 @@ export async function deleteOneDoc<T extends { _id: string }>(
   session?: ClientSession,
 ): Promise<number> {
   const col = await collection(name);
-  const result = await col.deleteOne(filter as Filter<Document>, session ? { session } : {});
+  const result = await col.deleteOne(stored(filter) as Filter<Document>, session ? { session } : {});
   return result.deletedCount;
 }
 
@@ -455,7 +459,7 @@ export async function deleteManyDocs<T extends { _id: string }>(
   session?: ClientSession,
 ): Promise<number> {
   const col = await collection(name);
-  const result = await col.deleteMany(filter as Filter<Document>, session ? { session } : {});
+  const result = await col.deleteMany(stored(filter) as Filter<Document>, session ? { session } : {});
   return result.deletedCount;
 }
 
@@ -464,7 +468,7 @@ export async function countDocs<T extends { _id: string }>(
   filter: Filter<T> = {},
 ): Promise<number> {
   const col = await collection(name);
-  return col.countDocuments(filter as Filter<Document>);
+  return col.countDocuments(stored(filter) as Filter<Document>);
 }
 
 export function isDupKeyError(err: unknown): boolean {

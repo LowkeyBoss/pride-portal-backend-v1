@@ -1,5 +1,11 @@
-import { updateById, updateManyDocs, withTransaction, type StaffSessionDoc } from "@/db";
-import { ApiError, json, readJson, str } from "@/lib/http";
+import {
+  findOneAndUpdateGet,
+  updateManyDocs,
+  withTransaction,
+  type StaffAccountDoc,
+  type StaffSessionDoc,
+} from "@/db";
+import { ApiError, json, readJson } from "@/lib/http";
 import { route } from "@/lib/route";
 import {
   ACCESS_TOKEN_TTL_MS,
@@ -9,12 +15,14 @@ import {
   csrfCookie,
   hashPassword,
   newCsrfToken,
+  newPasswordInput,
+  passwordInput,
   requireActor,
   sessionCookie,
   sessionTimings,
   verifyPassword,
 } from "@/lib/auth";
-import { audit, enforceRateLimit } from "@/lib/services";
+import { enforceRateLimit, writeAudit } from "@/lib/services";
 
 export { OPTIONS } from "@/lib/route";
 export const runtime = "nodejs";
@@ -26,17 +34,14 @@ export const POST = route(async (req: Request) => {
   if (actor.impersonating) throw new ApiError("forbidden", "Cannot change passwords while impersonating.");
 
   const body = await readJson(req);
-  const current = str(body, "current", { max: 200 }) ?? str(body, "currentPassword", { required: true, max: 200 })!;
-  const next = str(body, "next", { max: 200 }) ?? str(body, "newPassword", { required: true, max: 200 })!;
-  if (next.length < 10 || !/[A-Za-z]/.test(next) || !/[0-9]/.test(next)) {
-    throw new ApiError("bad_request", "`next` must be at least 10 characters and include letters and numbers.");
-  }
+  const current = passwordInput(body, "current", "currentPassword");
+  const next = newPasswordInput(body, "next", "newPassword");
 
   await enforceRateLimit(`password:${actor.realAccount.id}`, 5, 15 * 60 * 1000);
 
   const ok = await verifyPassword(current, actor.realAccount.passwordHash);
   if (!ok) throw new ApiError("forbidden", "Current password is incorrect.");
-  if (current === next) throw new ApiError("bad_request", "New password must be different.");
+  if (current.trim() === next.trim()) throw new ApiError("bad_request", "New password must be different.");
 
   const passwordHash = await hashPassword(next);
   const nextTokenVersion = actor.realAccount.tokenVersion + 1;
@@ -45,33 +50,39 @@ export const POST = route(async (req: Request) => {
   // concurrent request cannot slip in with the old credentials.
   const now = new Date();
   await withTransaction(async (session) => {
-    await updateById(
+    // Only one replacement may consume a given password version, including
+    // when two first-login tabs race or the transaction callback is retried.
+    const updated = await findOneAndUpdateGet<StaffAccountDoc>(
       "staffAccounts",
-      actor.realAccount.id,
+      { _id: actor.realAccount.id, tokenVersion: actor.realAccount.tokenVersion, status: "active", archivedAt: null },
       {
         passwordHash,
         mustChangePassword: false,
+        passwordChangedAt: now,
         tokenVersion: nextTokenVersion,
         updatedAt: now,
         updatedBy: actor.realAccount.id,
       },
       session,
     );
+    if (!updated) throw new ApiError("token_version", "This session is no longer valid.");
     await updateManyDocs<StaffSessionDoc>(
       "staffSessions",
-      { staffId: actor.realAccount.id, _id: { $ne: actor.sessionId } },
+      { staffId: actor.realAccount.id, _id: { $ne: actor.sessionId }, revokedAt: null },
       { revokedAt: now },
       session,
     );
-    await updateById(
+    const refreshed = await findOneAndUpdateGet<StaffSessionDoc>(
       "staffSessions",
-      actor.sessionId,
+      { _id: actor.sessionId, staffId: actor.realAccount.id, tokenVersion: actor.realAccount.tokenVersion, revokedAt: null },
       { tokenVersion: nextTokenVersion, lastSeenAt: now },
       session,
     );
+    if (!refreshed) throw new ApiError("token_version", "This session is no longer valid.");
+    await writeAudit({
+      req, actor, action: "auth.password_changed", severity: "high", entityType: "staff", entityId: actor.realAccount.id,
+    }, session);
   });
-
-  await audit({ req, actor, action: "auth.password_changed", severity: "high", entityType: "staff", entityId: actor.realAccount.id });
   const token = createSessionToken(actor.sessionId, nextTokenVersion);
   const csrf = newCsrfToken();
   const lifetime = cookieLifetimeMs(actor.session, now.getTime());

@@ -19,16 +19,7 @@ verified in CI, what is missing, what is blocked) and the deployment runbook.
 
 ## 1. Local development
 
-**Prerequisites:** Node.js ≥ 20, a MongoDB database (Atlas free tier works;
-for local-only dev any reachable MongoDB, replica set recommended for
-transactions).
-
-```bash
-npm install
-cp .env.example .env
-# edit .env: at minimum MONGODB_URI, AUTH_SECRET, CORS_ORIGINS
-npm run dev
-```
+For the real frontend/API integration, follow the [local disposable runbook](docs/phase-3c/local-development.md). Use Node 22 and an isolated, authenticated loopback replica set. Do not copy `.env.example` into the runtime or supply hosted service variables. The launcher generates its own signing key and database credentials.
 
 The API listens on `http://localhost:3000/api/*` by default.
 
@@ -95,7 +86,7 @@ point `TEST_MONGODB_URI` at a disposable instance.
 
 | Variable      | Example / notes                                              |
 | ------------- | ------------------------------------------------------------ |
-| `MONGODB_URI` | Atlas connection string **including the database name**, e.g. `mongodb+srv://user:pass@cluster0.xxx.mongodb.net/pridehaven?retryWrites=true&w=majority` |
+| `MONGODB_URI` | MongoDB connection string **including the database name**, e.g. `mongodb://127.0.0.1:27017/pride_haven_local?replicaSet=rs0` |
 | `AUTH_SECRET` | Long random string (≥ 16 chars). All sessions invalidate if changed. |
 | `CORS_ORIGINS` | Comma-separated frontend origin(s): scheme + host, **no trailing slash or path**, e.g. `https://staff-portal-dev-v1.vercel.app`. Exact match only (no wildcards, so every preview URL needs its own entry). **Redeploy after changing it.** |
 
@@ -234,22 +225,10 @@ forms + submissions, profile links, and background/media metadata — plus the
 same indexes the app creates at runtime. It is idempotent (deterministic ids,
 upserts) and never prints secrets.
 
-All fixture accounts share one fictional password, printed by the script
-(`TestPride!Portal-2026` at the time of writing) — it is test data, not a
-secret. Usernames look like `test.owner`, `test.admin`, `test.senior`,
-`test.mod`, `test.junior`, `test.member`, `test.disabled`, `test.suspended`,
-`test.terminated`, `test.archived`.
+The legacy seeder generates a random fixture password in memory and does not print it. Phase 3C does **not** use this bulk dataset or reset a database; its five accounts are created in its own fresh replica set. For a no-write preview of the legacy seed plan only:
 
 ```bash
-# Seed the test database (requires an explicit TEST_MONGODB_URI):
-TEST_MONGODB_URI="mongodb+srv://USER:PASS@cluster.../pridehaven_test?..." \
-  npm run seed:test
-
-# Preview without connecting: SEED_DRY_RUN=1 npm run seed:test
-# Start from scratch:      SEED_RESET=1 npm run seed:test   (drops ONLY the test DB)
-
-# Inspect what exists (counts + indexes only, never document contents):
-TEST_MONGODB_URI="..." npm run inspect:test
+TEST_MONGODB_URI="mongodb://127.0.0.1:27017/pridehaven_test?replicaSet=rs0" SEED_DRY_RUN=1 npm run seed:test
 ```
 
 Both scripts refuse to run unless **all** of the following hold — verified by
@@ -272,21 +251,10 @@ Three layers, each claiming only what it actually exercises:
 | Layer | What it proves | Where it runs |
 | ----- | -------------- | ------------- |
 | `npm test` (Vitest) | Unit + real-MongoDB integration tests through the real route handlers: per-rank permission matrix, cross-user access, rank hierarchy, sessions/cookies/CSRF, data persistence (write → re-read), the 400/401/403/404/409/413/429 error contract | every push (GitHub Actions, MongoDB replica set service) |
-| `scripts/live-verify.mjs` | A **running** backend over real HTTP with the frontend's `Origin`: CORS/preflight headers, cookie attributes, CSRF, auth refusal on every protected route, hardening probes; with credentials also the whole login → session → CSRF → mutate → renew → logout → replay sequence | CI against a production build (`LIVE_E2E=1`), and the **Live verification** workflow against the deployed backend |
+| `scripts/live-verify.mjs` | A **running** backend over real HTTP with the frontend's `Origin`: CORS/preflight headers, cookie attributes, CSRF, auth refusal on every protected route, hardening probes; with credentials also the whole login → session → CSRF → mutate → renew → logout → replay sequence | CI against a disposable loopback production build (`LIVE_E2E=1`) |
 | `scripts/browser-e2e.mjs` | **Real Chrome** (Playwright) on one origin calling the API on another site: preflight, `SameSite=None; Secure` cookies actually stored and replayed, CSRF header, page-reload recovery, hostile origin blocked, remember-me, logout | CI (disposable server) |
 
-Verify a deployment yourself (no credentials needed):
-
-```bash
-BASE_URL=https://<backend> FRONTEND_ORIGIN=https://<frontend> node scripts/live-verify.mjs
-# optional authenticated sequence — credentials ONLY via environment / CI secrets:
-LIVE_USERNAME=... LIVE_PASSWORD=... LIVE_MUTATE=1 node scripts/live-verify.mjs
-```
-
-In GitHub: **Actions → Live verification → Run workflow** (repository secrets
-`LIVE_VERIFY_USERNAME` / `LIVE_VERIFY_PASSWORD` enable the authenticated part; use
-a normal, non-owner account whose password is NOT temporary). Reports never contain
-credentials, cookies or tokens.
+The proposed `live-verify` and `arena-verify` workflows dispatch only the runner-local CI suite. They do not accept targets or repository credentials, publish reports, or provision hosted accounts. Do not run the historical workflows. Local validation and manual dispatch are separate actions; no workflow has been dispatched by Phase 3C.
 
 ---
 

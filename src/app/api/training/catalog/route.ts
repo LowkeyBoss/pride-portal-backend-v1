@@ -4,6 +4,7 @@ import {
   insertDoc,
   updateById,
   updateManyDocs,
+  withTransaction,
   type TrainingModule,
   type TrainingModuleDoc,
   type TrainingTrackDoc,
@@ -42,7 +43,7 @@ export const dynamic = "force-dynamic";
 async function modulesOfTrack(trackId: string, includeDrafts: boolean): Promise<TrainingModule[]> {
   const filter: Filter<TrainingModuleDoc> = { trackId, archivedAt: null };
   if (!includeDrafts) filter.status = "published";
-  return findMany<TrainingModuleDoc>("trainingModules", filter, { sort: { order: 1, createdAt: 1 } });
+  return findMany<TrainingModuleDoc>("trainingModules", filter, { sort: { order: 1, createdAt: 1, _id: 1 } });
 }
 
 /**
@@ -70,8 +71,8 @@ export const GET = route(async (req: Request) => {
 
   if (view === "builder") {
     requirePermission(actor, "manage:training_catalog");
-    const tracks = await findMany<TrainingTrackDoc>("trainingTracks", {}, { sort: { order: 1, createdAt: 1 } });
-    const modules = await findMany<TrainingModuleDoc>("trainingModules", {}, { sort: { order: 1, createdAt: 1 } });
+    const tracks = await findMany<TrainingTrackDoc>("trainingTracks", {}, { sort: { order: 1, createdAt: 1, _id: 1 } });
+    const modules = await findMany<TrainingModuleDoc>("trainingModules", {}, { sort: { order: 1, createdAt: 1, _id: 1 } });
     return json(req, {
       tracks: tracks.map((track) =>
         trackDto(track, modules.filter((module) => module.trackId === track.id)),
@@ -82,12 +83,12 @@ export const GET = route(async (req: Request) => {
   const tracks = await findMany<TrainingTrackDoc>(
     "trainingTracks",
     { status: "published", archivedAt: null },
-    { sort: { order: 1, createdAt: 1 } },
+    { sort: { order: 1, createdAt: 1, _id: 1 } },
   );
   const modules = await findMany<TrainingModuleDoc>(
     "trainingModules",
     { status: "published", archivedAt: null },
-    { sort: { order: 1, createdAt: 1 } },
+    { sort: { order: 1, createdAt: 1, _id: 1 } },
   );
   return json(req, {
     tracks: tracks.map((track) =>
@@ -112,7 +113,7 @@ export const POST = route(async (req: Request) => {
 });
 
 /**
- * `PATCH /training/catalog` — status changes and ordering:
+ * `PATCH /training/catalog` — independent partial edits, status changes and ordering:
  *   {entity:"track"|"module", id, status}   → `{track}` / `{module}`
  *   {entity:"track-order", ids:[…]}         → `{tracks:[…]}`
  *   {entity:"module-order", trackId, ids}   → `{modules:[…]}`
@@ -134,15 +135,16 @@ export const PATCH = route(async (req: Request) => {
       const trackId = str(body, "trackId", { required: true })!;
       const track = await findOne<TrainingTrackDoc>("trainingTracks", { _id: trackId });
       if (!track) throw new ApiError("not_found", "Track not found.");
-      let moved = 0;
-      for (const [index, id] of ids.entries()) {
-        moved += await updateManyDocs<TrainingModuleDoc>(
-          "trainingModules",
-          { _id: id, trackId },
-          { order: index, updatedAt: now, updatedBy: actor.realAccount.id },
-        );
-      }
-      if (moved !== ids.length) throw new ApiError("not_found", "Some modules could not be found.");
+      const current = await modulesOfTrack(trackId, true);
+      if (ids.some(id => !current.some(row => row.id === id))) throw new ApiError("not_found", "Some modules could not be found.");
+      const order = [...ids, ...current.map(row => row.id).filter(id => !ids.includes(id))];
+      await withTransaction(async session => {
+        for (const [index, id] of order.entries()) {
+          const row = await updateById<TrainingModuleDoc>("trainingModules", id,
+            { order: index, updatedAt: now, updatedBy: actor.realAccount.id }, session);
+          if (!row) throw new ApiError("conflict", "Catalog changed during reorder.");
+        }
+      });
       const rows = await modulesOfTrack(trackId, true);
       await audit({ req, actor, action: "training_catalog.modules_reordered", severity: "low", metadata: { trackId, ids } });
       return json(req, { modules: rows.map(moduleDto) });
@@ -169,24 +171,17 @@ export const PATCH = route(async (req: Request) => {
   if (entity !== "track" && entity !== "module") {
     throw new ApiError("bad_request", '`entity` must be "track", "module", "track-order" or "module-order".');
   }
-  const id = str(body, "id", { required: true })!;
-  const status = enumValue(body, "status", ["draft", "published", "archived"] as const, true)!;
-  const patch: Record<string, unknown> = {
-    status,
-    archivedAt: status === "archived" ? now : null,
-    updatedAt: now,
-    updatedBy: actor.realAccount.id,
-  };
-  if (entity === "track") {
-    const row = await updateById<TrainingTrackDoc>("trainingTracks", id, patch);
-    if (!row) throw new ApiError("not_found", "Track not found.");
-    await audit({ req, actor, action: "training_catalog.track_status", severity: "moderate", entityId: id, metadata: { status } });
-    return json(req, { track: trackDto(row, await modulesOfTrack(id, true)) });
+  str(body, "id", { required: true, min: 1 });
+  const editable = new Set(["title", "description", "metadata", "order", "status", ...(entity === "module"
+    ? ["type", "completionRule", "durationMinutes", "sections", "quiz", "passingScore", "instructions", "trackId"]
+    : ["requirement", "eligibleStaffIds", "icon", "accent"])]);
+  const keys = Object.keys(body).filter(k => k !== "entity" && k !== "id");
+  if (!keys.length || keys.some(k => !editable.has(k))) throw new ApiError("bad_request", "Invalid catalog patch fields.");
+  for (const k of ["title", "status", "type", "completionRule", "order", "durationMinutes", "icon", "accent", "trackId"]) {
+    if (k in body && (body[k] == null || (typeof body[k] === "string" && !body[k].trim()))) throw new ApiError("bad_request", `Invalid ${k}.`);
   }
-  const row = await updateById<TrainingModuleDoc>("trainingModules", id, patch);
-  if (!row) throw new ApiError("not_found", "Module not found.");
-  await audit({ req, actor, action: "training_catalog.module_status", severity: "moderate", entityId: id, metadata: { status } });
-  return json(req, { module: moduleDto(row) });
+  if (body.order !== undefined && (typeof body.order !== "number" || !Number.isSafeInteger(body.order) || body.order < 0)) throw new ApiError("bad_request", "Invalid order.");
+  return entity === "module" ? upsertModule(req, actor, body) : upsertTrack(req, actor, body);
 });
 
 /** `DELETE /training/catalog` carries a JSON body: `{entity:"track", id}` → `{ok:true}`. */
@@ -235,15 +230,15 @@ export const DELETE = route(async (req: Request) => {
 async function upsertTrack(req: Request, actor: Actor, body: Record<string, unknown>) {
   const now = new Date();
   const id = str(body, "id");
-  const requirement = parseRequirement(body.requirement);
+  const requirement = id && body.requirement === undefined ? undefined : parseRequirement(body.requirement);
   const eligibleStaffIds = parseStringArray(body.eligibleStaffIds, "eligibleStaffIds", 200);
   if (eligibleStaffIds.length) await assertStaffExists(...eligibleStaffIds);
   const status = enumValue(body, "status", ["draft", "published", "archived"] as const);
 
   if (id) {
     const patch: Record<string, unknown> = {
-      requirement,
-      eligibleStaffIds,
+      ...(body.requirement === undefined ? {} : { requirement }),
+      ...(body.eligibleStaffIds === undefined ? {} : { eligibleStaffIds }),
       updatedAt: now,
       updatedBy: actor.realAccount.id,
     };
@@ -264,6 +259,11 @@ async function upsertTrack(req: Request, actor: Actor, body: Record<string, unkn
       patch.status = status;
       patch.archivedAt = status === "archived" ? now : null;
     }
+    if (status) {
+      const prior = await findOne<TrainingTrackDoc>("trainingTracks", { _id: id });
+      if (status === "published" && !prior?.publishedAt) patch.publishedAt = now;
+      if (status === "archived" && prior?.archivedAt) patch.archivedAt = prior.archivedAt;
+    }
     const row = await updateById<TrainingTrackDoc>("trainingTracks", id, patch);
     if (!row) throw new ApiError("not_found", "Track not found.");
     await audit({ req, actor, action: "training_catalog.track_updated", severity: "low", entityId: id });
@@ -278,9 +278,10 @@ async function upsertTrack(req: Request, actor: Actor, body: Record<string, unkn
     icon: str(body, "icon", { max: 40 }) ?? "",
     accent: str(body, "accent", { max: 40 }) ?? "",
     description: str(body, "description", { max: 4000 }) ?? "",
-    requirement,
+    requirement: requirement!,
     eligibleStaffIds,
     status: trackStatus,
+    ...(trackStatus === "published" ? { publishedAt: now } : {}),
     order: intValue(body, "order") ?? 0,
     metadata: parseMetadata(body.metadata),
     archivedAt: trackStatus === "archived" ? now : null,
@@ -355,6 +356,11 @@ async function upsertModule(req: Request, actor: Actor, body: Record<string, unk
       await assertTrackExists(trackId);
       patch.trackId = trackId;
     }
+    if (status) {
+      const prior = await findOne<TrainingModuleDoc>("trainingModules", { _id: id });
+      if (status === "published" && !prior?.publishedAt) patch.publishedAt = now;
+      if (status === "archived" && prior?.archivedAt) patch.archivedAt = prior.archivedAt;
+    }
     const row = await updateById<TrainingModuleDoc>("trainingModules", id, patch);
     if (!row) throw new ApiError("not_found", "Module not found.");
     await audit({ req, actor, action: "training_catalog.module_updated", severity: "low", entityId: id });
@@ -364,10 +370,11 @@ async function upsertModule(req: Request, actor: Actor, body: Record<string, unk
   const trackId = str(body, "trackId", { required: true })!;
   await assertTrackExists(trackId);
   const title = str(body, "title", { required: true, max: 160 })!;
+  const siblings = await modulesOfTrack(trackId, true);
   const row = await insertDoc<TrainingModuleDoc>("trainingModules", {
     _id: newId("mod"),
     trackId,
-    order: intValue(body, "order") ?? 0,
+    order: intValue(body, "order") ?? ((siblings.at(-1)?.order ?? -1) + 1),
     title,
     description: str(body, "description", { max: 4000 }) ?? "",
     instructions: str(body, "instructions", { max: 20000 }) ?? "",
@@ -380,6 +387,7 @@ async function upsertModule(req: Request, actor: Actor, body: Record<string, unk
       : intValue(body, "passingScore") ?? null,
     completionRule: enumValue(body, "completionRule", COMPLETION_RULES) ?? "read",
     status: status ?? "draft",
+    ...(status === "published" ? { publishedAt: now } : {}),
     metadata: parseMetadata(body.metadata),
     archivedAt: status === "archived" ? now : null,
     createdAt: now,

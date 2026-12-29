@@ -1,7 +1,7 @@
 import { findMany, type StaffAccountDoc } from "@/db";
 import { json } from "@/lib/http";
 import { route } from "@/lib/route";
-import { publicStaff, requireActor, requirePermission } from "@/lib/auth";
+import { publicStaff, requireActor, requireOwner, requirePermission } from "@/lib/auth";
 import { assignableRanks, canActOn, isRank, RANKS } from "@/lib/permissions";
 
 export { OPTIONS } from "@/lib/route";
@@ -10,6 +10,7 @@ export const dynamic = "force-dynamic";
 
 export const GET = route(async (req: Request) => {
   const actor = await requireActor(req);
+  requireOwner(actor);
   requirePermission(actor, "view:permissions");
   const rows = await findMany<StaffAccountDoc>(
     "staffAccounts",

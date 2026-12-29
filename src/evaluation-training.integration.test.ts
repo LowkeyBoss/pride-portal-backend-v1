@@ -166,7 +166,7 @@ describe.runIf(db.ready)("POST /evaluations — assign / complete / acknowledge"
   it("assign creates a scheduled evaluation with the full contract DTO", async () => {
     const { POST } = await import("@/app/api/evaluations/route");
     const r = await call(POST, "POST", "/api/evaluations", as(A.senior.session, {
-      body: { action: "assign", staffId: subject.id, evaluatorId: A.senior.id, period: "Q1 2027", dueAt: "2027-01-15T00:00:00Z" },
+      body: { action: "assign", staffId: subject.id, evaluatorId: A.senior.id, period: "Q1 2027", dueAt: "01-15-2027" },
     }));
     expect(r.status, describeResult(r)).toBe(201);
     const evaluation = evaluationOf(r);
@@ -189,7 +189,7 @@ describe.runIf(db.ready)("POST /evaluations — assign / complete / acknowledge"
     expect(evaluation.scores).toEqual({
       moderation: null, communication: null, teamwork: null, activity: null, judgment: null,
     });
-    expect(evaluation.nextEvaluationDate).toBe("2027-01-15T00:00:00.000Z");
+    expect(evaluation.nextEvaluationDate).toBe("01-15-2027");
   });
 
   it("assign validates the subject (rank ceiling), the evaluator and the payload", async () => {
@@ -311,7 +311,7 @@ describe.runIf(db.ready)("POST /evaluations — assign / complete / acknowledge"
 
     const trail = await call(auditList, "GET", "/api/audit?limit=50", as(A.owner.session));
     expect(trail.status).toBe(200);
-    const entries = trail.body.entries as Row[];
+    const entries = trail.body.items as Row[];
     const mine = entries.filter((entry) => entry.entityId === id);
     const actions = mine.map((entry) => entry.action);
     expect(actions).toContain("evaluations.assigned");
@@ -601,7 +601,7 @@ describe.runIf(db.ready)("training assignments contract", () => {
     }))).status).toBe(400);
 
     const r = await call(assign, "POST", "/api/training/assignments", as(A.senior.session, {
-      body: { action: "assign", staffId: subject.id, trackId: targetTrack, moduleIds: targetModules, dueDate: "2030-06-01T00:00:00Z", note: "annual refresh" },
+      body: { action: "assign", staffId: subject.id, trackId: targetTrack, moduleIds: targetModules, dueDate: "06-01-2030", note: "annual refresh" },
     }));
     expect(r.status, describeResult(r)).toBe(201);
     expect(Object.keys(r.body)).toEqual(["assignments"]);
@@ -612,7 +612,7 @@ describe.runIf(db.ready)("training assignments contract", () => {
       trackId: targetTrack,
       status: "assigned",
       note: "annual refresh",
-      dueDate: "2030-06-01T00:00:00.000Z",
+      dueDate: "06-01-2030",
     });
     expect((rows[0].moduleIds as string[]).sort()).toEqual([...targetModules].sort());
     expect((rows[0].events as Row[])[0].action).toBe("assigned");

@@ -58,6 +58,7 @@ export const GET = route(async (req: Request) => {
   const actor = await requireActor(req);
   requirePermission(actor, "view:profile_links");
   const staffId = new URL(req.url).searchParams.get("staffId") ?? actor.account.id;
+  if (staffId !== actor.realAccount.id) requirePermission(actor, "view:staff_contact");
   const rows = await findMany<ProfileLinkDoc>(
     "profileLinks",
     { staffId },

@@ -13,16 +13,20 @@ type Ctx = { params: Promise<{ id: string }> };
 
 export const GET = route<Ctx>(async (req, ctx) => {
   const actor = await requireActor(req);
+  if(actor.impersonating || actor.invalidImpersonation) throw new ApiError("forbidden", "Application records are restricted during impersonation.");
   const { id } = await ctx.params;
-  const ownProfile = id === actor.account.id;
-  if (!ownProfile) requirePermission(actor, "view:application_submissions");
+  const ownProfile = id === actor.realAccount.id && !actor.impersonating;
+  if (!ownProfile) {
+    requirePermission(actor, "view:staff_profile");
+    requirePermission(actor, "view:staff_applications");
+  }
 
   const target = await findById<StaffAccountDoc>("staffAccounts", id);
   if (!target) throw new ApiError("not_found", "Staff account not found.");
-  if (!ownProfile && !applicationHistoryIsVisible(target.settings)) return json(req, { applications: [] });
+  if (!ownProfile && !actor.permissions.has("view:staff_applications_bypass") && !applicationHistoryIsVisible(target.settings)) return json(req, { applications: [] });
 
   const filter: Filter<ApplicationSubmissionDoc> = {
-    $or: [{ applicantStaffId: id }, { staffId: id }],
+    $or: [{ applicantStaffId: id }, { applicantStaffId: { $exists:false }, staffId: id }],
   };
   const rows = await findMany<ApplicationSubmissionDoc>("applicationSubmissions", filter, {
     sort: { submittedAt: -1, createdAt: -1, _id: -1 },

@@ -1,5 +1,8 @@
+import { dayKey, utcDay } from "@/lib/dates";
+import { calendarDay } from "@/lib/http";
 import {
   findMany,
+  findOne,
   insertDoc,
   isDupKeyError,
   withTransaction,
@@ -7,13 +10,13 @@ import {
   type StaffHistoryDoc,
   type StaffActivityDoc,
 } from "@/db";
-import { ApiError, assertBirthday, enumValue, intValue, json, newId, nullableStr, readJson, str } from "@/lib/http";
+import { ApiError, assertBirthday, enumValue, json, newId, nullableStr, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
-import { assertMutationAllowed, hashPassword, requireActor, requirePermission } from "@/lib/auth";
-import { assignableRanks, RANKS, type Rank } from "@/lib/permissions";
-import { audit, getStaffOrThrow, nextStaffCode, staffByUsername } from "@/lib/services";
+import { assertMutationAllowed, hashPassword, newPasswordInput, requireActor, requirePermission } from "@/lib/auth";
+import { assignableRanks, RANKS } from "@/lib/permissions";
+import { getStaffOrThrow, nextStaffCode, staffByUsername, writeAudit } from "@/lib/services";
 import { assertCloudinaryUrl } from "@/lib/media";
-import { staffProfiles } from "@/lib/staff-dto";
+import { visibleStaff } from "@/lib/staff-dto";
 
 export { OPTIONS } from "@/lib/route";
 export const runtime = "nodejs";
@@ -28,35 +31,23 @@ function validateTimezone(value: string): string {
   return value;
 }
 
-function staffSinceDate(value: string): Date {
-  const match = /^(\d{2})-(\d{2})-(\d{4})$/.exec(value);
-  if (!match) throw new ApiError("bad_request", "`staffSince` must use MM-DD-YYYY format.");
-  const month = Number(match[1]);
-  const day = Number(match[2]);
-  const year = Number(match[3]);
-  const date = new Date(Date.UTC(year, month - 1, day));
-  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) {
-    throw new ApiError("bad_request", "`staffSince` must be a valid date.");
-  }
-  if (date.getTime() > Date.now()) throw new ApiError("bad_request", "`staffSince` cannot be in the future.");
-  return date;
-}
-
 export const GET = route(async (req: Request) => {
   const actor = await requireActor(req);
   requirePermission(actor, "view:staff");
-  // The directory, global staff cache, analytics, birthdays and management
-  // views all filter client-side. Return the complete active roster here,
-  // including disabled/terminated accounts, but never archived/deleted rows.
-  const rows = await findMany<StaffAccountDoc>(
-    "staffAccounts",
-    { archivedAt: null },
-    { sort: { staffCode: 1 } },
-  );
-  const staff = await staffProfiles(rows, {
-    includePrivate: actor.permissions.has("view:staff_private"),
-    includeContact: actor.permissions.has("view:staff_contact"),
-  });
+  requirePermission(actor, "view:staff_directory");
+  const params = new URL(req.url).searchParams;
+  const q = (params.get("q") ?? "").trim().toLowerCase();
+  if (q.length > 100) throw new ApiError("bad_request", "Search is too long.");
+  const rank = params.get("rank");
+  const administrative = actor.permissions.has("manage:staff");
+  const includeArchived = administrative && params.get("includeArchived") === "true";
+  const rows = await findMany<StaffAccountDoc>("staffAccounts", {
+    ...(!includeArchived ? { archivedAt: null } : {}), ...(!administrative ? { status: "active" } : {}),
+    ...(rank ? { rank } : {}),
+  }, { sort: { staffCode: 1 } });
+  const filtered = rows.filter(row => !q || [row.staffCode, row.displayName,
+    ...(actor.permissions.has("view:staff_private") ? [row.username] : [])].some(v => v.toLowerCase().includes(q)));
+  const staff = await visibleStaff(actor, filtered, true);
   return json(req, { staff });
 });
 
@@ -67,29 +58,37 @@ export const POST = route(async (req: Request) => {
 
   const body = await readJson(req);
   const username = str(body, "username", { required: true, min: 3, max: 40 })!.toLowerCase();
-  const displayName = str(body, "displayName", { required: true, max: 80 })!;
-  const discordUsername = str(body, "discordUsername", { required: true, max: 100 })!;
-  const discordId = str(body, "discordId", { required: true, min: 15, max: 20 })!;
-  if (!/^\d{15,20}$/.test(discordId)) throw new ApiError("bad_request", "`discordId` must be a 15–20 digit Discord snowflake.");
+  if (!/^[a-z0-9_.-]{3,40}$/.test(username)) {
+    throw new ApiError("bad_request", "Use letters, numbers, dots, underscores or hyphens in the username.");
+  }
+  const displayName = str(body, "displayName", { required: true, min: 2, max: 80 })!;
+  // Unlinked accounts store null, never a shared sentinel or empty indexed ID.
+  const discordUsername = nullableStr(body, "discordUsername", 100) ?? null;
+  const discordId = nullableStr(body, "discordId", 20) ?? null;
+  if (!!discordUsername !== !!discordId) {
+    throw new ApiError("bad_request", "Provide both Discord username and ID, or leave both blank.");
+  }
+  if (discordId && !/^\d{15,20}$/.test(discordId)) {
+    throw new ApiError("bad_request", "`discordId` must be a 15–20 digit Discord snowflake.");
+  }
   const email = nullableStr(body, "email", 160);
   if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
     throw new ApiError("bad_request", "`email` must be a valid email address.");
   }
-  const role = (enumValue(body, "role", RANKS) ?? enumValue(body, "rank", RANKS, true)!) as Rank;
+  const legacyRank = enumValue(body, "rank", RANKS);
+  const role = enumValue(body, "role", RANKS) ?? legacyRank;
+  if (!role) throw new ApiError("bad_request", "`role` is required.");
+  if (legacyRank && role !== legacyRank) throw new ApiError("bad_request", "`role` and `rank` must match.");
   if (!assignableRanks(actor.rank).includes(role)) throw new ApiError("forbidden", "You cannot assign that rank.");
-  const pronouns = str(body, "pronouns", { required: true, max: 40 })!;
+  const pronouns = str(body, "pronouns", { required: true, min: 1, max: 40 })!;
   const timezone = validateTimezone(str(body, "timezone", { required: true, max: 80 })!);
-  const birthday = assertBirthday(str(body, "birthday", { required: true, max: 5 })!);
-  const birthYear = intValue(body, "birthYear");
-  if (birthYear !== undefined && (birthYear < 1900 || birthYear > new Date().getUTCFullYear())) {
-    throw new ApiError("bad_request", "`birthYear` is outside the supported range.");
-  }
-  const staffSince = str(body, "staffSince", { required: true, max: 10 })!;
-  const joinedAt = staffSinceDate(staffSince);
-  const tempPassword = str(body, "tempPassword", { required: true, min: 10, max: 200 })!;
-  if (!/[A-Za-z]/.test(tempPassword) || !/[0-9]/.test(tempPassword)) {
-    throw new ApiError("bad_request", "`tempPassword` must contain both letters and numbers.");
-  }
+  const staffSince = calendarDay(body.staffSince, "staffSince");
+  if (dayKey(staffSince) > dayKey(utcDay(new Date()))) throw new ApiError("bad_request", "Staff join date cannot be in the future.");
+  const birthday = assertBirthday(str(body, "birthday", { required: true, max: 10 })!, staffSince);
+  const birthYear = Number(birthday.slice(-4));
+  if (body.birthYear != null && body.birthYear !== birthYear) throw new ApiError("bad_request", "Birth year must match birthday.");
+  const joinedAt = staffSince;
+  const tempPassword = newPasswordInput(body, "tempPassword");
   const avatarValue = nullableStr(body, "avatar", 700);
   const bannerValue = nullableStr(body, "banner", 700);
   const avatarUrl = avatarValue === undefined || avatarValue === null ? null : assertCloudinaryUrl(avatarValue, "`avatar`");
@@ -101,8 +100,9 @@ export const POST = route(async (req: Request) => {
   }
 
   if (await staffByUsername(username)) throw new ApiError("conflict", "That username is already in use.");
-  const existingDiscord = await findMany<StaffAccountDoc>("staffAccounts", { discordId, archivedAt: null });
-  if (existingDiscord.length) throw new ApiError("conflict", "That Discord account is already linked to staff.");
+  if (discordId && await findOne<StaffAccountDoc>("staffAccounts", { discordId })) {
+    throw new ApiError("conflict", "That Discord account is already linked to staff.");
+  }
 
   const id = newId("staff");
   const now = new Date();
@@ -128,7 +128,7 @@ export const POST = route(async (req: Request) => {
           statusReason: null,
           statusSince: now,
           staffSince,
-          birthYear: birthYear ?? null,
+          birthYear,
           birthdayVisible: false,
           mentorId: mentorId ?? null,
           mustChangePassword: true,
@@ -173,26 +173,28 @@ export const POST = route(async (req: Request) => {
           actorId: actor.realAccount.id,
           createdAt: now,
         }, session);
+        await writeAudit({
+          req,
+          actor,
+          action: "staff.created",
+          severity: "high",
+          entityType: "staff",
+          entityId: id,
+          metadata: { rank: role, staffCode: account.staffCode },
+        }, session);
         return account;
       });
     } catch (err) {
       if (!isDupKeyError(err)) throw err;
       if (await staffByUsername(username)) throw new ApiError("conflict", "That username is already in use.");
-      const linked = await findMany<StaffAccountDoc>("staffAccounts", { discordId });
-      if (linked.length) throw new ApiError("conflict", "That Discord account is already linked to staff.");
+      if (discordId && await findOne<StaffAccountDoc>("staffAccounts", { discordId })) {
+        throw new ApiError("conflict", "That Discord account is already linked to staff.");
+      }
       if (attempt === 2) throw new ApiError("conflict", "Could not allocate a unique staff code. Please retry.");
     }
   }
   if (!created) throw new ApiError("conflict", "Could not create the staff account. Please retry.");
 
-  await audit({
-    req,
-    actor,
-    action: "staff.created",
-    severity: "high",
-    entityType: "staff",
-    entityId: id,
-    metadata: { rank: role, staffCode: created.staffCode },
-  });
-  return json(req, { staff: created.id, modId: created.staffCode, tempPassword }, 201);
+  // The issuer already holds the temporary password; never echo it back.
+  return json(req, { staff: created.id, modId: created.staffCode }, 201);
 });

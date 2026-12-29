@@ -1,9 +1,11 @@
-import { findMany, insertDoc, updateById, type ChangelogDoc } from "@/db";
+import { optionalDay } from "@/lib/http";
+import { parseInstant, temporalKey } from "@/lib/dates";
+import { findMany, findById, insertDoc, findOneAndUpdateGet, withTransaction, type ChangelogDoc } from "@/db";
 import type { Filter } from "mongodb";
 import { ApiError, DOCUMENT_BODY_LIMIT, json, newId, readJson } from "@/lib/http";
 import { route } from "@/lib/route";
-import { assertMutationAllowed, requireActor, requirePermission } from "@/lib/auth";
-import { audit } from "@/lib/services";
+import { assertMutationAllowed, requireActor, requireOwner, requirePermission } from "@/lib/auth";
+import { writeAudit } from "@/lib/services";
 import { CHANGELOG_CATEGORIES, changelogDto, type ChangelogCategory, type ChangelogStatus } from "@/lib/changelog-dto";
 
 export { OPTIONS } from "@/lib/route";
@@ -23,11 +25,14 @@ export const GET = route(async (req: Request) => {
   const filter: Filter<ChangelogDoc> = manage
     ? {}
     : { $or: [{ status: "published" }, { status: { $exists: false }, archivedAt: null }] };
+  filter.deletedAt = null;
+  if (!manage) filter.archivedAt = null;
   const rows = await findMany<ChangelogDoc>("changelogs", filter, {
     sort: { recordedAt: -1, releasedAt: -1, createdAt: -1, _id: -1 },
   });
   try {
-    const entries = rows
+    const at = (row: typeof rows[number]) => temporalKey(row.recordedAt ?? row.releasedAt ?? row.createdAt);
+    const entries = rows.sort((a,b) => at(b).localeCompare(at(a)) || b.id.localeCompare(a.id))
       .filter((row) => manage || row.status === "published" || (row.status === undefined && row.archivedAt === null))
       .map((row) => changelogDto(row as unknown as Record<string, unknown>));
     return json(req, { entries });
@@ -42,12 +47,14 @@ export const POST = route(async (req: Request) => {
   assertMutationAllowed(req, actor);
   requirePermission(actor, "create:changelog");
   const body = await readJson<Record<string, unknown>>(req, DOCUMENT_BODY_LIMIT);
+  if (body.status === "archived" || body.action === "archive") requireOwner(actor);
   assertOnlyFields(body);
   const fields = parseInput(body, true);
   const status = parseStatus(body.status, "draft");
   if (status === "published" || status === "archived") requirePermission(actor, "manage:changelog");
   const now = new Date();
-  const row = await insertDoc<ChangelogDoc>("changelogs", {
+  const row = await withTransaction(async session => {
+    const created = await insertDoc<ChangelogDoc>("changelogs", {
     _id: newId("chg"),
     ...fields,
     title: fields.title!,
@@ -56,15 +63,18 @@ export const POST = route(async (req: Request) => {
     // read the contract DTO above.
     body: fields.description!,
     entries: [],
-    releasedAt: fields.recordedAt ?? now,
+    releasedAt: fields.recordedAt ?? null,
+    ...(status === "published" ? { publishedAt: now } : {}),
     archivedAt: status === "archived" ? now : null,
     status,
     createdAt: now,
     updatedAt: now,
     createdBy: actor.realAccount.id,
     updatedBy: actor.realAccount.id,
+    }, session);
+    await writeAudit({ req, actor, action: "changelogs.created", severity: "low", entityId: created.id, metadata: { status } }, session);
+    return created;
   });
-  await audit({ req, actor, action: "changelogs.created", severity: "low", entityId: row.id });
   return json(req, { entry: changelogDto(row as unknown as Record<string, unknown>) }, 201);
 });
 
@@ -73,12 +83,19 @@ export const PATCH = route(async (req: Request) => {
   assertMutationAllowed(req, actor);
   requirePermission(actor, "manage:changelog");
   const body = await readJson<Record<string, unknown>>(req, DOCUMENT_BODY_LIMIT);
+  if (body.status === "archived" || body.action === "archive") requireOwner(actor);
   const id = requiredString(body.id, "id", 160);
+  const previous = await findById<ChangelogDoc>("changelogs", id);
+  if (!previous || previous.deletedAt) throw new ApiError("not_found", "Changelog not found.");
+  if (previous.archivedAt || previous.status === "archived" || (body.status === "draft" && previous.status !== "draft")) requireOwner(actor);
   const input = { ...body };
   delete input.id;
   assertOnlyFields(input);
   if (!Object.keys(input).length) throw new ApiError("bad_request", "Provide at least one changelog field to update.");
-  const fields = parseInput(input, false);
+  if (body.precision !== undefined && body.precision !== previous.precision && body.recordedAt === undefined && previous.recordedAt) {
+    throw new ApiError("bad_request", "Supply recordedAt when changing precision.");
+  }
+  const fields = parseInput({ ...input, precision: body.precision === undefined ? previous.precision : body.precision }, false);
   const patch: Record<string, unknown> = { updatedAt: new Date(), updatedBy: actor.realAccount.id };
   for (const [key, value] of Object.entries(fields)) {
     if (value !== undefined) patch[key] = value;
@@ -88,29 +105,37 @@ export const PATCH = route(async (req: Request) => {
   if (body.status !== undefined) {
     const status = parseStatus(body.status);
     patch.status = status;
-    patch.archivedAt = status === "archived" ? new Date() : null;
+    patch.archivedAt = status === "archived" ? (previous.archivedAt ?? new Date()) : null;
+    if (status === "published" && !previous.publishedAt) patch.publishedAt = new Date();
   }
-  const row = await updateById("changelogs", id, patch);
-  if (!row) throw new ApiError("not_found", "Changelog not found.");
-  await audit({ req, actor, action: "changelogs.updated", severity: "low", entityId: id });
-  return json(req, { entry: changelogDto(row as unknown as Record<string, unknown>) });
+  const row = await withTransaction(async session => {
+    const saved = await findOneAndUpdateGet<ChangelogDoc>("changelogs", { _id: id, updatedAt: previous.updatedAt, deletedAt: null }, patch, session);
+    if (!saved) throw new ApiError("conflict", "Changelog changed. Refresh and retry.");
+    await writeAudit({ req, actor, action: body.status === "archived" ? "changelogs.archived" : "changelogs.updated",
+      severity: "moderate", entityId: id, metadata: { previous: previous.status, status: saved.status } }, session);
+    return saved;
+  });
+  return json(req, { entry: changelogDto(row) });
 });
 
 export const DELETE = route(async (req: Request) => {
   const actor = await requireActor(req);
   assertMutationAllowed(req, actor);
-  requirePermission(actor, "manage:changelog");
+  requireOwner(actor);
+  requirePermission(actor, "delete:changelog");
   const id = new URL(req.url).searchParams.get("id");
   if (!id) throw new ApiError("bad_request", "`id` is required.");
+  // Tombstones are retained for review; no route destroys either the entry or its audit trail.
+  const previous = await findById<ChangelogDoc>("changelogs", id);
+  if (!previous || previous.deletedAt) throw new ApiError("not_found", "Changelog not found.");
   const now = new Date();
-  const row = await updateById("changelogs", id, {
-    status: "archived",
-    archivedAt: now,
-    updatedAt: now,
-    updatedBy: actor.realAccount.id,
+  await withTransaction(async session => {
+    const saved = await findOneAndUpdateGet<ChangelogDoc>("changelogs", { _id: id, deletedAt: null, updatedAt: previous.updatedAt }, {
+      status: "archived", archivedAt: previous.archivedAt ?? now, deletedAt: now, updatedAt: now, updatedBy: actor.realAccount.id,
+    }, session);
+    if (!saved) throw new ApiError("conflict", "Changelog changed. Refresh and retry.");
+    await writeAudit({ req, actor, action: "changelogs.deleted", severity: "high", entityId: id, metadata: { previous: previous.status } }, session);
   });
-  if (!row) throw new ApiError("not_found", "Changelog not found.");
-  await audit({ req, actor, action: "changelogs.deleted", severity: "moderate", entityId: id });
   return json(req, { ok: true });
 });
 
@@ -118,7 +143,7 @@ function parseInput(body: Record<string, unknown>, create: boolean): Record<stri
   title?: string;
   category?: ChangelogCategory | null;
   description?: string;
-  recordedAt?: Date | null;
+  recordedAt?: Date | string | null;
   precision?: "time" | "date" | null;
   version?: string | null;
   build?: string | null;
@@ -135,7 +160,7 @@ function parseInput(body: Record<string, unknown>, create: boolean): Record<stri
     result.description = body.description;
   }
   if (body.category !== undefined || create) result.category = parseCategory(body.category);
-  if (body.recordedAt !== undefined || create) result.recordedAt = parseNullableDate(body.recordedAt, "recordedAt");
+  if (body.recordedAt !== undefined || create) result.recordedAt = body.precision === "date" ? optionalDay(body.recordedAt, "recordedAt") : parseNullableDate(body.recordedAt, "recordedAt");
   if (body.precision !== undefined || create) result.precision = parsePrecision(body.precision);
   for (const field of ["version", "build", "author", "source"] as const) {
     if (body[field] !== undefined || create) result[field] = nullableString(body[field], field, 300);
@@ -171,8 +196,8 @@ function parsePrecision(value: unknown): "time" | "date" | null {
 function parseNullableDate(value: unknown, field: string): Date | null {
   if (value === undefined || value === null || value === "") return null;
   if (typeof value !== "string") throw new ApiError("bad_request", `\`${field}\` must be an ISO date string or null.`);
-  const date = new Date(value);
-  if (!Number.isFinite(date.getTime())) throw new ApiError("bad_request", `\`${field}\` must be a valid date.`);
+  const date = parseInstant(value);
+  if (!date) throw new ApiError("bad_request", `\`${field}\` must be a valid date.`);
   return date;
 }
 

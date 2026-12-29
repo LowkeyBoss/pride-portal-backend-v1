@@ -41,12 +41,12 @@ describe("computeEffectivePermissions", () => {
     }
   });
 
-  it("deny wins over baseline and user allows", () => {
+  it("individual grant wins over ordinary rank denial", () => {
     const perms = computeEffectivePermissions("moderator", [
       { scope: "user", permission: "view:staff", effect: "allow" },
       { scope: "rank", permission: "view:staff", effect: "deny" },
     ]);
-    expect(perms.has("view:staff")).toBe(false);
+    expect(perms.has("view:staff")).toBe(true);
   });
 
   it("user allow can grant non-owner-only permissions beyond baseline", () => {

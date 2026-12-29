@@ -8,6 +8,7 @@ describe("settingsDto", () => {
   it("returns the flat contract shape with all six notification booleans", () => {
     const dto = settingsDto({ language: "es", appearance: { blur: 8 }, notifications: { security: false } }, now);
     expect(dto).toEqual({
+      dateFormat: "MM-DD-YYYY",
       language: "es",
       appearance: { blur: 8 },
       notifications: {
@@ -26,7 +27,7 @@ describe("settingsDto", () => {
       updatedAt: now,
     });
     expect(Object.keys(dto)).toEqual([
-      "language", "appearance", "notifications", "theme", "accentId",
+      "dateFormat", "language", "appearance", "notifications", "theme", "accentId",
       "accentCustom", "paletteId", "paletteCustom", "updatedAt",
     ]);
   });

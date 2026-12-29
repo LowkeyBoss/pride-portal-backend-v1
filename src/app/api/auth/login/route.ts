@@ -7,12 +7,14 @@ import {
   csrfCookie,
   sessionCookie,
   equalizeLoginTiming,
+  isStaffIdentity,
+  passwordInput,
   verifyPassword,
   ACCESS_TOKEN_TTL_MS,
   sessionTimings,
 } from "@/lib/auth";
 import { audit, enforceRateLimit, staffByUsername } from "@/lib/services";
-import { staffProfile } from "@/lib/staff-dto";
+import { sessionIdentity } from "@/lib/staff-dto";
 
 export { OPTIONS } from "@/lib/route";
 export const runtime = "nodejs";
@@ -34,9 +36,9 @@ async function logAttempt(params: {
     reason: params.reason ?? null,
     ip: clientIp(params.req),
     userAgent: params.req.headers.get("user-agent"),
-  method: "password",
-  sessionId: params.sessionId ?? null,
-  createdAt: new Date(),
+    method: "password",
+    sessionId: params.sessionId ?? null,
+    createdAt: new Date(),
   });
 }
 
@@ -44,7 +46,7 @@ export const POST = route(async (req: Request) => {
   assertMutationAllowed(req, null, { skipCsrf: true });
   const body = await readJson(req);
   const identifier = str(body, "username", { required: true, max: 120 })!.toLowerCase();
-  const password = str(body, "password", { required: true, max: 200 })!;
+  const password = passwordInput(body, "password");
   // "Remember me": absent/true -> persistent cookies (12h absolute lifetime);
   // false -> browser-session cookies that die when the browser closes.
   const remember = boolValue(body, "remember");
@@ -54,7 +56,7 @@ export const POST = route(async (req: Request) => {
 
   const account = await staffByUsername(identifier);
 
-  if (!account || account.archivedAt) {
+  if (!isStaffIdentity(account)) {
     // Spend the same scrypt work a real password comparison would, so an
     // unknown username is indistinguishable from a wrong password. Without
     // this, response timing reveals which usernames exist (user enumeration).
@@ -72,7 +74,7 @@ export const POST = route(async (req: Request) => {
     const code = account.status === "terminated" ? "account_terminated" : "account_disabled";
     await logAttempt({ staffId: account.id, identifier, success: false, reason: account.status, req });
     throw new ApiError(code, "This account is not active.", {
-      reason: (account as typeof account & { statusReason?: string | null }).statusReason ?? null,
+      reason: null,
       since: account.statusSince ? new Date(account.statusSince).toISOString() : null,
     });
   }
@@ -80,7 +82,7 @@ export const POST = route(async (req: Request) => {
   const session = await createSession(req, account, undefined, { persistent: remember !== false });
   await logAttempt({ staffId: account.id, identifier, success: true, sessionId: session.sessionId, req });
   await audit({ req, actorId: account.id, action: "auth.login", severity: "moderate", entityType: "staff", entityId: account.id });
-  await updateById("staffAccounts", account.id, { lastActiveAt: new Date() });
+  await updateById("staffAccounts", account.id, { lastActiveAt: new Date(), lastLoginAt: new Date() });
 
   const timing = sessionTimings({
     id: session.sessionId,
@@ -102,7 +104,7 @@ export const POST = route(async (req: Request) => {
   const tokenExpiresAt = new Date(Math.min(Date.now() + ACCESS_TOKEN_TTL_MS, session.absoluteExpiresAt.getTime())).toISOString();
   const sessionExpiresAt = new Date(Math.min(new Date(timing.idleExpiresAt).getTime(), session.absoluteExpiresAt.getTime())).toISOString();
   const expiresAt = sessionExpiresAt < tokenExpiresAt ? sessionExpiresAt : tokenExpiresAt;
-  const user = await staffProfile(account, { includePrivate: true, includeContact: true });
+  const user = await sessionIdentity(account);
   const res = json(req, {
     user,
     mustChangePassword: account.mustChangePassword,

@@ -35,15 +35,18 @@ const res = await fetch(`${API}/api/staff`, {
 ```
 
 - `credentials: "include"` on **every** request (reads and writes).
-- Mutations (`POST/PATCH/PUT/DELETE`) must also send the CSRF header:
-  `X-CSRF-Token: <csrfToken>` where `csrfToken` comes from the login, renew or
-  **session** response body (see §3). The `ph_csrf` cookie belongs to the
-  *backend's* domain, so JavaScript on a frontend served from another site
-  **cannot read it** — always take the token from a response body. After a page
-  reload call `GET /api/auth/session`: it returns the current `csrfToken`. The
+- Authenticated mutations (including logout) use the CSRF/origin guard. Prefer
+  `X-CSRF-Token: <csrfToken>` from login, session, renewal or password-change
+  responses. Keep the value in memory; refresh it after cookie rotation. A
+  header that does not match the cookie is rejected. Login checks the origin
+  but does not require an existing CSRF token.
+- The frontend cannot read a host-only `ph_csrf` cookie on another site. If
+  the token header is absent, the API requires **both** an allow-listed browser
+  `Origin` and the preflighted `X-Requested-With: XMLHttpRequest` header. The
   session cookie (`ph_session`) is HttpOnly.
-- The backend origin must be listed in `CORS_ORIGINS`, and production uses
-  `COOKIE_SAMESITE=none` so the browser sends cookies cross-site.
+- The **frontend** origin belongs in backend `CORS_ORIGINS`. Cross-site
+  cookies need HTTPS and `COOKIE_SAMESITE=none`. Browser privacy controls can
+  still block them; verify sign-in with an authenticated session read.
 
 ### Non-browser clients (native apps, scripts)
 
@@ -75,13 +78,13 @@ Cookies work too if your HTTP client keeps a jar.
 | Status | `code` | Meaning |
 | ------ | ------ | ------- |
 | 400 | `bad_request` | Invalid input (message names the field). |
-| 401 | `unauthorized` | Not logged in / session expired → redirect to login. |
+| 401 | `unauthorized`, `token_version` | Not logged in, expired or revoked → sign in again. |
+| 401 | `invalid_credentials`, `account_disabled`, `account_terminated` | Sign-in rejected or account blocked. |
 | 403 | `forbidden` | Logged in but lacking permission / bad CSRF / bad origin. |
 | 403 | `password_change_required` | The account still has a temporary password. Every portal API is refused until `POST /api/auth/password` succeeds; only `GET /api/auth/session`, `POST /api/auth/session/renew`, `POST /api/auth/password` and logout work. |
 | 404 | `not_found` | Resource missing (or not visible to you). |
 | 409 | `conflict` | Duplicate (username/slug/vote) or stale `expectedVersion`. |
 | 413 | `payload_too_large` | JSON body exceeds the limit. |
-| 423 | `locked` | Account suspended/terminated/disabled. |
 | 429 | `rate_limited` | Slow down. `details.retryAfterSeconds` + `Retry-After` header. |
 | 500 | `internal_error` | Safe message + `requestId` for support. |
 | 501 | `not_implemented` | Optional integration (Discord/Cloudinary) not configured. |
@@ -107,7 +110,8 @@ treated as "page 1"); omit it for the first page.
 
 - IDs are opaque strings (`staff_…`, `sess_…`, `doc_…`, …). Never construct or
   parse them; `PH-####` (`staffCode`) is the permanent human identifier.
-- Dates serialize as ISO-8601 strings (`createdAt`, `updatedAt`, …).
+- Timestamps serialize as ISO-8601 strings (`createdAt`, `updatedAt`, …).
+  Staff `birthday` and `staffSince` are calendar strings (see §5).
 - Enum values are lowercase snake-case strings; exact values are listed per
   endpoint below. Unknown future values must be rendered defensively.
 
@@ -125,15 +129,18 @@ treated as "page 1"); omit it for the first page.
 cookies (up to the 12 h absolute lifetime); `false` → *browser-session* cookies
 that Chrome discards when it closes (the server-side 12 h/45 min limits apply
 either way, and renew/session keep the choice). A non-boolean is `400`. The
-field is `username`, not `identifier`.
+field is `username`, not `identifier`. Use the **assigned staff username**, not
+an email address. Preserve password characters exactly; usernames are trimmed
+and matched in lowercase. There is no non-staff sign-in or public registration.
 
-Success `200`:
+Success `200` (excerpt after password change):
 
 ```json
 {
-  "user": { "id": "…", "staffCode": "PH-0007", "username": "jdoe", "displayName": "…",
-            "rank": "moderator", "status": "active", "standing": "good", "mustChangePassword": false, … },
+  "user": { "id": "…", "modId": "PH-0007", "username": "jdoe", "displayName": "…",
+            "role": "moderator", "account": { "status": "active", "tokenVersion": 2, "mustChangePassword": false } },
   "mustChangePassword": false,
+  "tokenVersion": 2,
   "csrfToken": "…",
   "absoluteExpiresAt": "2026-09-25T21:00:00.000Z",
   "accessToken": "…",
@@ -145,8 +152,13 @@ Success `200`:
   memory for mutation headers (and recover it after a reload from
   `GET /api/auth/session`). Use `accessToken` only for non-browser clients — a
   browser SPA that stored it would defeat the HttpOnly cookie.
-- If `mustChangePassword` is true, force the change-password screen first.
-- `423 locked` → show "account not active". `429` → show cooldown.
+- Confirm the session via `GET /api/auth/session` before trusting sign-in.
+  While `mustChangePassword` is true, both responses deliberately project only
+  `id`, `rank`, `accountStatus`, `tokenVersion` and `mustChangePassword` in `user`.
+  Session `permissions` is empty. Render just the password gate and sign-out;
+  **do not** fetch a profile, effective permissions, settings or notifications yet.
+- `401 invalid_credentials` → generic failure; `401 account_disabled` or
+  `401 account_terminated` → blocked account. `429` → show cooldown.
 
 ### Current session — `GET /api/auth/session`
 
@@ -160,8 +172,10 @@ otherwise:
   "realUser": null | { … },
   "rank": "moderator",
   "permissions": ["complete:training", "create:calendar", …],
-  "impersonating": false,
+  "impersonating": null,
   "impersonationMode": null,
+  "invalidImpersonation": false,
+  "tokenVersion": 2,
   "mustChangePassword": false,
   "csrfToken": "…",
   "session": {
@@ -179,41 +193,41 @@ cookie is gone, a fresh one is issued in this response (`Set-Cookie`), so the
 very next mutation works. The response is `Cache-Control: no-store` and only an
 allow-listed origin can read it.
 
-Call on app boot and after login/logout/impersonation changes. `permissions`
-drives UI gating (the backend re-checks everything — hidden buttons are not
-security). `realUser` is non-null only while impersonating.
+Call on app boot and after login/logout/impersonation changes. Only after the
+session identifies active staff and clears the password gate, fetch
+`GET /api/permissions/effective` for that same identity before rendering the
+portal. The backend re-checks access; hidden buttons are not authorization.
+`realUser` is non-null only while impersonating.
 
 ### Renew — `POST /api/auth/session/renew`
 
-Refreshes the access token + idle timer (never extends the 12h absolute
-lifetime). Call when `idleExpiresAt - now < warningMs`, or every ~5 minutes
-while active. Returns `{ ok, csrfToken, accessToken, tokenType, session }` —
-**replace** your stored CSRF/access tokens. Requires cookies; send the current
-CSRF header.
+Refreshes the access token, idle timer and cookies without extending the 12h
+absolute lifetime. Use the same mutation headers as other authenticated writes.
+Returns `{ ok, csrfToken, accessToken, tokenType, session, … }`. Browser clients
+use the cookies, not a stored access token. Renewal cannot clear the password gate.
 
 ### Logout — `POST /api/auth/logout`
 
-Revokes the session server-side and clears cookies. Always call on logout click
-(best-effort is fine if offline — also drop local tokens). No CSRF header is
-required (a stale CSRF cookie must never trap a user in a session); instead,
-requests carrying an `Origin` that is not in `CORS_ORIGINS` are rejected with
-403 — always call it from your configured frontend origin, which the browser
-sends automatically.
+Use the normal CSRF/origin guard, including at the forced-change screen.
+The backend revokes the resolved session and clears both cookies. Confirm
+`GET /api/auth/session` returns `authenticated: false` and `user: null`. A
+network failure is not proof of server-side logout.
 
 ### Passwords
 
-- Self change: `POST /api/auth/password`
-  `{ currentPassword, newPassword }` (min 12 chars). Revokes all other
-  sessions. Response: `{ ok: true, reauthenticationRequired: true }` —
-  re-run login afterwards.
-- New accounts (and the seeded owner) hold a **temporary password**
-  (`mustChangePassword: true`): the backend itself refuses every portal API
-  with `403 password_change_required` until it is changed — the frontend only
-  needs to show the change-password screen. Wrong `currentPassword` → `403`.
-- Owners/admins cannot see passwords. There is deliberately **no**
-  forgot-password / reset / self-registration endpoint: account recovery is
-  manual (an owner/admin creates a replacement account, or the database is
-  edited by an operator).
+- Self change: `POST /api/auth/password` with `current` and `next` (also accepts
+  `currentPassword` and `newPassword`). The new password must be different,
+  at most 200 characters and at least 10 excluding outer padding, with letters
+  and digits. A wrong current password is `403`. No password is echoed.
+- Success updates the salted hash, clears `mustChangePassword`, increments
+  `tokenVersion`, revokes the other sessions, audits the change and refreshes
+  the current cookies. **Re-read the session**, then effective permissions.
+  A successful POST alone is not authorization. Old credentials are invalid.
+- Pending sessions can only check or renew the session, change the password
+  or sign out. Other authenticated portal reads and mutations return
+  `403 password_change_required`, regardless of rank.
+- There is no public reset or self-registration flow. If a private handoff is
+  lost, stop and request authorized recovery. Do not duplicate or edit accounts.
 
 ### Discord OAuth (optional, if backend configured)
 
@@ -272,8 +286,8 @@ delegated. Owners implicitly hold everything (except while impersonating).
 ## 5. Endpoint reference
 
 All paths are relative to `<API>/api`. Auth column: `auth` = any authenticated
-user; otherwise the required permission. Every mutation needs the CSRF header
-(cookie clients). Request/response bodies are JSON.
+user; otherwise the required permission. Cookie-authenticated mutations use
+§1's CSRF/origin guard. Request/response bodies are JSON.
 
 ### Health (public)
 
@@ -285,8 +299,8 @@ user; otherwise the required permission. Every mutation needs the CSRF header
 
 | Method | Path | Auth | Body / Query → Result |
 | ------ | ---- | ---- | --------------------- |
-| GET | `/staff` | `view:staff` | `?q&rank&status&includeArchived` → `{ items: [publicStaff…] }` |
-| POST | `/staff` | `create:staff` | `{ username, displayName, email?, password(≥12), rank? }` → `201` staff. Rank capped below your own. |
+| GET | `/staff` | `view:staff` | Non-archived directory → `{ staff: […] }` with permission-based projection. |
+| POST | `/staff` | `create:staff` | See local creation below. `201 { staff: id, modId: staffCode }` only; no password or full profile. |
 | GET | `/staff/[id]` | `view:staff` | → staff (private/contact fields only if permitted or self) |
 | PATCH | `/staff/[id]` | `manage:own_profile` (self) / `manage:other_profiles` + lower rank | `{ displayName?, bio?, pronouns?, timezone?, birthday?(MM-DD), avatarUrl?(Cloudinary), bannerUrl?(Cloudinary), email? }` |
 | PATCH | `/staff/administration` | `manage:staff` + specific (`manage:staff_rank` / `manage:staff_standing` / `manage:staff_status` / `manage:staff_termination`) | `{ staffId, rank?, standing?, status?, reason? }`. `reason` required for standing/status. Non-active status revokes sessions. |
@@ -300,6 +314,27 @@ user; otherwise the required permission. Every mutation needs the CSRF header
 `rank`: `junior_mod|moderator|senior_mod|admin|owner`.
 `status`: `active|suspended|terminated|disabled`.
 `standing`: `good|monitoring|probation|final`.
+
+#### Local creation (`POST /api/staff`)
+
+- Required: `username` (3–40 letters, numbers, dots, underscores or hyphens),
+  `displayName` (2–80), `role` (or the matching legacy `rank`), `pronouns`,
+  `timezone` (IANA), `birthday` (`MM-DD`), `staffSince` (`MM-DD-YYYY`, not in
+  the future) and `tempPassword` (same strength rules as a new password).
+  Dates are calendar strings, **not** ISO datetimes. Optional `birthYear` is
+  an integer from 1900 through the current year; if present the birthday must
+  exist in that year and not postdate the join date. `02-29` alone is valid.
+- Omit both `discordId` and `discordUsername` for a local account. For a
+  verified link supply both, with a unique 15–20 digit ID. No OAuth, email or
+  fabricated contact data is needed. `email`, `avatar`, `banner`, `mentorId`
+  remain optional and server-validated.
+- Add Staff offers only lower ranks: the Owner can issue Admin or lower;
+  Admin can issue Senior Moderator or lower. Server permission and assignment
+  checks still govern each request. This endpoint never creates an Owner.
+- The issuer generates the credential before submitting and can hand it off
+  privately once the receipt arrives. Never attach it to directory entries,
+  logs or client storage. If the outcome is uncertain, check the roster and
+  creation audit before another attempt. Duplicate username or link is `409`.
 
 ### Records (warnings) & staff records
 
@@ -526,8 +561,8 @@ Nothing else. No database or Cloudinary secrets on the frontend — ever.
 
 ## 9. Behaviors the frontend must implement
 
-1. **Boot:** `GET /api/auth/session` → gate routes on `authenticated`,
-   `mustChangePassword`, and `permissions`.
+1. **Boot:** `GET /api/auth/session` → gate on `authenticated` and
+   `mustChangePassword` **before** fetching `GET /api/permissions/effective`.
 2. **401 anywhere** → clear local auth state → login screen (session may have
    expired or been revoked). **`403 password_change_required`** → change-password
    screen (the backend enforces it; the UI only reacts).
@@ -535,10 +570,8 @@ Nothing else. No database or Cloudinary secrets on the frontend — ever.
    impersonation-block). If it happens right after login, re-fetch session
    (permissions may have changed).
 4. **Renew proactively** using `session.idleExpiresAt - warningMs`.
-5. **CSRF:** attach `X-CSRF-Token` to every `POST/PATCH/PUT/DELETE`. Take the
-   token from the login/renew/**session** response (never from `document.cookie`
-   — it is not readable cross-site). After a reload, `GET /api/auth/session`
-   gives it back.
+5. **CSRF:** follow §1 on every authenticated mutation. After a reload,
+   `GET /api/auth/session` provides the current token to cookie clients.
 6. **Impersonation banner:** when `impersonating`, show "Viewing as X" with an
    exit button (`DELETE /api/auth/impersonation`); expect mutations to `403`
    in read-only mode.
