@@ -8,6 +8,12 @@ Use a separate frontend session at the baseline in `handoff/phase-3c/baseline.js
 
 ## Production hold points
 
+The private browser bootstrap design and runbook are in
+[`docs/bootstrap.md`](../../docs/bootstrap.md). It does **not** replace or weaken
+the guarded seed procedure below. No browser-based Production write is approved
+by this handoff; the same target, backup, approval, privacy, and verification
+hold points apply.
+
 1. Verify both exact release SHAs, safe default-branch workflows, connected project IDs, production branches and domains. Inspect both production environments without reading secret values. Keep historical exposure on the incident record.
 2. Obtain non-secret evidence of an owned dedicated Atlas project, cluster hostname/database, working backup/restore point, retired old database credentials, scoped replacement credentials and a fresh Production AUTH_SECRET. Confirm invalidation of old sessions without using exposed credentials. Stop if any target is ambiguous.
 3. Review migration state, proposed changes and indexes before writes; obtain approval for irreversible operations. Run `node scripts/seed.mjs --count-only` privately with the independently approved target. Remote commands require `APPROVED_ATLAS_HOST`, `APPROVED_ATLAS_DATABASE`, `APPROVED_BACKUP_REFERENCE`, `MONGODB_URI` and `MONGODB_DB` outside CI/Vercel. The checks bind to supplied identifiers; they do not prove ownership or that a backup exists.

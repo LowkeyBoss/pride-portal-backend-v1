@@ -193,7 +193,8 @@ const PREFLIGHT_PATHS = [
   "/api/staff/staff_x", "/api/teams/team_x/members",
 ];
 const UNAVAILABLE = [
-  "/api/setup", "/api/bootstrap", "/api/init", "/api/seed", "/api/register", "/api/auth/register",
+  "/api/setup", "/api/bootstrap", "/api/bootstrap/access", "/api/bootstrap/plan", "/api/bootstrap/execute",
+  "/api/init", "/api/seed", "/api/register", "/api/auth/register",
   "/api/auth/reset", "/api/auth/forgot-password", "/api/debug", "/api/admin/seed", "/api/test",
   "/api/applications/public",
 ];

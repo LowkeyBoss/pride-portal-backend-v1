@@ -15,6 +15,16 @@ const API_SECURITY_HEADERS = [
   { key: "Strict-Transport-Security", value: "max-age=31536000" },
 ];
 
+const BOOTSTRAP_PAGE_HEADERS = [
+  { key: "X-Content-Type-Options", value: "nosniff" },
+  { key: "Referrer-Policy", value: "no-referrer" },
+  { key: "X-Frame-Options", value: "DENY" },
+  { key: "Strict-Transport-Security", value: "max-age=31536000" },
+  { key: "Cache-Control", value: "private, no-store" },
+  // These directives do not restrict Next's own inline hydration scripts.
+  { key: "Content-Security-Policy", value: "frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'" },
+];
+
 const nextConfig: NextConfig = {
   poweredByHeader: false,
   // Never answer an API request with a 308: a redirect response carries no CORS
@@ -23,7 +33,11 @@ const nextConfig: NextConfig = {
   // With this flag `/api/x/` is served directly, exactly like `/api/x`.
   skipTrailingSlashRedirect: true,
   async headers() {
-    return [{ source: "/api/:path*", headers: API_SECURITY_HEADERS }];
+    return [
+      { source: "/api/:path*", headers: API_SECURITY_HEADERS },
+      { source: "/bootstrap", headers: BOOTSTRAP_PAGE_HEADERS },
+      { source: "/bootstrap/:path*", headers: BOOTSTRAP_PAGE_HEADERS },
+    ];
   },
 };
 

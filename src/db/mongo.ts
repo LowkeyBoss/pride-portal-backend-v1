@@ -92,13 +92,14 @@ export async function collection<T extends Document = Document>(
 
 /* -------------------------------- indexes ---------------------------- */
 
-type IndexDef = {
+export type IndexDef = {
   collection: CollectionName;
   spec: { [key: string]: IndexDirection };
   options?: CreateIndexesOptions;
 };
 
-const INDEXES: IndexDef[] = [
+/** The expected application index catalog, shared with read-only planning. */
+export const INDEX_DEFINITIONS: readonly IndexDef[] = [
   { collection: "staffAccounts", spec: { username: 1 }, options: { unique: true, name: "username_uq" } },
   { collection: "staffAccounts", spec: { staffCode: 1 }, options: { unique: true, name: "staff_code_uq" } },
   {
@@ -205,48 +206,57 @@ const INDEXES: IndexDef[] = [
   { collection: "backgrounds", spec: { ownerId: 1 }, options: { name: "owner_idx" } },
 ];
 
+type Db = ReturnType<MongoClient["db"]>;
+
+/**
+ * Create the expected indexes without consulting the warm-instance cache.
+ * Bootstrap reconciliation uses this after it has reviewed a read-only plan;
+ * ordinary requests continue to use ensureIndexes() below.
+ */
+export async function ensureCatalogIndexes(db: Db): Promise<void> {
+  const byCollection = new Map<CollectionName, IndexDef[]>();
+  for (const def of INDEX_DEFINITIONS) {
+    const list = byCollection.get(def.collection) ?? [];
+    list.push(def);
+    byCollection.set(def.collection, list);
+  }
+  const failedCollections: string[] = [];
+  await Promise.all(
+    [...byCollection.entries()].map(async ([name, defs]) => {
+      try {
+        await db
+          .collection(name)
+          .createIndexes(defs.map((d) => ({ key: d.spec, ...d.options })));
+      } catch (err) {
+        // Index errors can indicate missing uniqueness/TTL guarantees. Do
+        // not serve requests against a partially initialized schema, and
+        // never log raw driver errors (they may contain database values).
+        const code = typeof err === "object" && err !== null && "code" in err
+          && typeof (err as { code?: unknown }).code === "number"
+          ? (err as { code: number }).code
+          : undefined;
+        console.error(
+          JSON.stringify({
+            level: "error",
+            category: "index_build_failed",
+            collection: name,
+            ...(code === undefined ? {} : { code }),
+            timestamp: new Date().toISOString(),
+          }),
+        );
+        failedCollections.push(name);
+      }
+    }),
+  );
+  if (failedCollections.length) {
+    throw new ApiError("service_unavailable", "Database indexes are not ready.");
+  }
+}
+
 /** Idempotent index setup, executed once per warm serverless instance. */
-export async function ensureIndexes(db: ReturnType<MongoClient["db"]>): Promise<void> {
+export async function ensureIndexes(db: Db): Promise<void> {
   if (!globalForMongo.__prideMongoIndexesPromise) {
-    globalForMongo.__prideMongoIndexesPromise = (async () => {
-      const byCollection = new Map<CollectionName, IndexDef[]>();
-      for (const def of INDEXES) {
-        const list = byCollection.get(def.collection) ?? [];
-        list.push(def);
-        byCollection.set(def.collection, list);
-      }
-      const failedCollections: string[] = [];
-      await Promise.all(
-        [...byCollection.entries()].map(async ([name, defs]) => {
-          try {
-            await db
-              .collection(name)
-              .createIndexes(defs.map((d) => ({ key: d.spec, ...d.options })));
-          } catch (err) {
-            // Index errors can indicate missing uniqueness/TTL guarantees. Do
-            // not serve requests against a partially initialized schema, and
-            // never log raw driver errors (they may contain database values).
-            const code = typeof err === "object" && err !== null && "code" in err
-              && typeof (err as { code?: unknown }).code === "number"
-              ? (err as { code: number }).code
-              : undefined;
-            console.error(
-              JSON.stringify({
-                level: "error",
-                category: "index_build_failed",
-                collection: name,
-                ...(code === undefined ? {} : { code }),
-                timestamp: new Date().toISOString(),
-              }),
-            );
-            failedCollections.push(name);
-          }
-        }),
-      );
-      if (failedCollections.length) {
-        throw new ApiError("service_unavailable", "Database indexes are not ready.");
-      }
-    })().catch((err) => {
+    globalForMongo.__prideMongoIndexesPromise = ensureCatalogIndexes(db).catch((err) => {
       globalForMongo.__prideMongoIndexesPromise = undefined;
       throw err;
     });
@@ -533,7 +543,7 @@ function warnTransactionsUnavailable() {
   );
 }
 
-function isTransactionsUnsupported(err: unknown): boolean {
+export function isTransactionsUnsupported(err: unknown): boolean {
   if (typeof err !== "object" || err === null) return false;
   const code = (err as { code?: unknown }).code;
   const message = err instanceof Error ? err.message : String(err);

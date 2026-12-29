@@ -11,6 +11,17 @@ Scope: this repository (`LowkeyBoss/pride-portal-backend-v1`), **backend only** 
 
 This document claims only what was actually exercised. **"Code is implemented" and "the live deployment is verified" are different things and are kept apart below.**
 
+## Private bootstrap status (2026-12-29)
+
+The feature branch contains a disabled-by-default private browser initialization
+planner and Owner workflow. It is **not approved for Production execution** and
+does not alter the historical live-deployment evidence below. See
+[`docs/bootstrap.md`](./docs/bootstrap.md) for configuration, exact browser
+steps, residual test blockers, and the separate security review. Production
+routes remain disabled until MFA and durable execution are tested and explicitly
+approved; no Production MongoDB, Vercel, or deployment operation is authorized
+by this document.
+
 ---
 
 ## 0. Verdict

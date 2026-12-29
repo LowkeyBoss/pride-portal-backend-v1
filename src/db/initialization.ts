@@ -1,0 +1,356 @@
+/**
+ * Read-only initialization planner and catalog reconciliation.
+ *
+ * This module deliberately uses only list/count/find operations. It must never
+ * call getDb(), ensureIndexes(), createCollection(), or any write helper: the
+ * normal data-access entrypoint initializes indexes as a side effect, which
+ * would make a planning request unsafe.
+ */
+import { createHash } from "node:crypto";
+import type { Db, Document } from "mongodb";
+import { ApiError } from "@/lib/errors";
+import type { BootstrapTarget } from "@/lib/bootstrap-types";
+import { BOOTSTRAP_INTERNAL_COLLECTIONS } from "@/lib/bootstrap-types";
+import { APPLICATION_COLLECTION_NAMES, type CollectionName } from "./collections";
+import { INDEX_DEFINITIONS, type IndexDef } from "./mongo";
+
+export type IndexSummary = {
+  name: string;
+  key: Record<string, unknown>;
+  [option: string]: unknown;
+};
+
+export type IndexIssue = {
+  collection: string;
+  name: string;
+  kind: "missing" | "conflicting" | "unexpected";
+  reason: string;
+  expected?: IndexSummary;
+  actual?: IndexSummary;
+};
+
+export type OwnerSummary = {
+  id: string;
+  username: string;
+  status: string;
+  archived: boolean;
+};
+
+export type InitializationPlan = {
+  readOnly: true;
+  target: { database: string };
+  generatedAt: string;
+  catalogDigest: string;
+  planDigest: string;
+  expectedCollections: string[];
+  actualCollections: string[];
+  internalCollections: string[];
+  missingCollections: string[];
+  unexpectedCollections: { name: string; documentCount: number }[];
+  documentCounts: Record<string, number>;
+  indexes: {
+    expectedCount: number;
+    actualCount: number;
+    matched: number;
+    missing: IndexIssue[];
+    conflicting: IndexIssue[];
+    unexpected: IndexIssue[];
+  };
+  owners: {
+    activeCount: number;
+    archivedCount: number;
+    accounts: OwnerSummary[];
+  };
+  actions: string[];
+  blockingReasons: string[];
+  canInitialize: boolean;
+};
+
+const INTERNAL = new Set<string>(BOOTSTRAP_INTERNAL_COLLECTIONS);
+const DIGEST_EXCLUDED_COLLECTIONS = new Set([
+  // These collections change because of ordinary login/rate-limit/audit traffic.
+  "rateLimitHits",
+  "staffSessions",
+  "loginEvents",
+  "auditLogs",
+]);
+
+function stable(value: unknown): unknown {
+  if (value instanceof Date) return value.toISOString();
+  if (Array.isArray(value)) return value.map(stable);
+  if (value && typeof value === "object") {
+    const source = value as Record<string, unknown>;
+    return Object.fromEntries(
+      Object.keys(source).sort().map((key) => [key, stable(source[key])]),
+    );
+  }
+  return value;
+}
+
+function canonical(value: unknown): string {
+  return JSON.stringify(stable(value));
+}
+
+function digest(value: unknown): string {
+  return createHash("sha256").update(canonical(value)).digest("hex");
+}
+
+const IGNORED_INDEX_FIELDS = new Set(["v", "ns", "background", "name", "key"]);
+
+/** Normalize driver-added fields while retaining security-relevant options. */
+function indexOptions(index: Document): Record<string, unknown> {
+  const options: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(index)) {
+    if (IGNORED_INDEX_FIELDS.has(key) || value === undefined) continue;
+    if (key === "unique") {
+      if (value === true) options.unique = true;
+      continue;
+    }
+    options[key] = value;
+  }
+  return options;
+}
+
+function defaultIndexName(spec: Record<string, unknown>): string {
+  return Object.entries(spec).map(([key, direction]) => `${key}_${direction}`).join("_");
+}
+
+function summary(index: Document): IndexSummary {
+  const options = indexOptions(index);
+  return {
+    name: String(index.name),
+    key: (index.key ?? {}) as Record<string, unknown>,
+    ...options,
+  };
+}
+
+function expectedSummary(def: IndexDef): IndexSummary {
+  const options = def.options ?? {};
+  return summary({
+    ...options,
+    name: options.name ?? defaultIndexName(def.spec),
+    key: def.spec,
+  });
+}
+
+function keyCanonical(index: IndexSummary): string {
+  // Index key order is significant; do not sort it.
+  return JSON.stringify(index.key);
+}
+
+function definitionCanonical(index: IndexSummary): string {
+  const { name: _name, key: _key, ...options } = index;
+  return canonical({ key: index.key, options });
+}
+
+function sameDefinition(a: IndexSummary, b: IndexSummary): boolean {
+  return a.name === b.name &&
+    keyCanonical(a) === keyCanonical(b) &&
+    definitionCanonical(a) === definitionCanonical(b);
+}
+
+function expectedCatalogDigest(): string {
+  return digest({
+    collections: APPLICATION_COLLECTION_NAMES,
+    indexes: INDEX_DEFINITIONS.map((def) => expectedSummary(def)),
+  });
+}
+
+/** Stable digest of the expected schema, independent of the target database. */
+export function getCatalogDigest(): string {
+  return expectedCatalogDigest();
+}
+
+async function collectionNames(db: Db): Promise<string[]> {
+  const rows = await db.listCollections({}, { nameOnly: true }).toArray();
+  return rows.map((row) => row.name).filter((name): name is string => typeof name === "string").sort();
+}
+
+async function indexesFor(db: Db, collection: string): Promise<Document[]> {
+  return db.collection(collection).listIndexes().toArray();
+}
+
+async function countFor(db: Db, collection: string): Promise<number> {
+  return db.collection(collection).countDocuments({});
+}
+
+/**
+ * Compare expected and actual indexes without changing either side. A same-key
+ * index with a different name/options is reported as a conflict, never silently
+ * treated as a match or dropped.
+ */
+export function reconcileIndexes(
+  expected: readonly IndexDef[],
+  actualByCollection: ReadonlyMap<string, readonly Document[]>,
+): InitializationPlan["indexes"] & { expectedSummaries: Map<string, IndexSummary> } {
+  const missing: IndexIssue[] = [];
+  const conflicting: IndexIssue[] = [];
+  const unexpected: IndexIssue[] = [];
+  const expectedSummaries = new Map<string, IndexSummary>();
+  const used = new Set<string>();
+  let matched = 0;
+  let actualCount = 0;
+
+  for (const def of expected) {
+    const wanted = expectedSummary(def);
+    expectedSummaries.set(`${def.collection}:${wanted.name}`, wanted);
+    const actual = actualByCollection.get(def.collection) ?? [];
+    let candidate = actual.find((index) => index.name === wanted.name);
+    if (!candidate) candidate = actual.find((index) => keyCanonical(summary(index)) === keyCanonical(wanted));
+    if (!candidate) {
+      missing.push({
+        collection: def.collection,
+        name: wanted.name,
+        kind: "missing",
+        reason: "Expected index is absent.",
+        expected: wanted,
+      });
+      continue;
+    }
+    used.add(`${def.collection}:${candidate.name}`);
+    const found = summary(candidate);
+    if (!sameDefinition(wanted, found)) {
+      conflicting.push({
+        collection: def.collection,
+        name: wanted.name,
+        kind: "conflicting",
+        reason: "Index name, key, or options differ from the catalog.",
+        expected: wanted,
+        actual: found,
+      });
+    } else {
+      matched++;
+    }
+  }
+
+  for (const [collection, indexes] of actualByCollection) {
+    for (const index of indexes) {
+      actualCount++;
+      if (index.name === "_id_" || used.has(`${collection}:${index.name}`)) continue;
+      unexpected.push({
+        collection,
+        name: String(index.name),
+        kind: "unexpected",
+        reason: "Index is not in the expected application catalog.",
+        actual: summary(index),
+      });
+    }
+  }
+
+  return {
+    expectedCount: expected.length,
+    actualCount,
+    matched,
+    missing,
+    conflicting,
+    unexpected,
+    expectedSummaries,
+  };
+}
+
+/**
+ * Build a plan using read operations only. `target` is used for response
+ * binding; no hostname, URI, credential, document body, or password hash is
+ * included in the returned plan.
+ */
+export async function planInitialization(db: Db, target: BootstrapTarget): Promise<InitializationPlan> {
+  try {
+    const allNames = await collectionNames(db);
+    const internalCollections = allNames.filter((name) => INTERNAL.has(name));
+    const actualCollections = allNames.filter((name) =>
+      !name.startsWith("system.") && !INTERNAL.has(name),
+    );
+    const expected = [...APPLICATION_COLLECTION_NAMES];
+    const expectedSet = new Set<string>(expected);
+    const actualSet = new Set(actualCollections);
+    const missingCollections = expected.filter((name) => !actualSet.has(name));
+    const unexpectedCollections: { name: string; documentCount: number }[] = [];
+    const documentCounts: Record<string, number> = {};
+
+    for (const name of [...new Set([...expected, ...actualCollections])].sort()) {
+      if (!actualSet.has(name)) {
+        documentCounts[name] = 0;
+        continue;
+      }
+      const count = await countFor(db, name);
+      documentCounts[name] = count;
+      if (!expectedSet.has(name)) unexpectedCollections.push({ name, documentCount: count });
+    }
+
+    const actualByCollection = new Map<string, Document[]>();
+    for (const name of actualCollections) {
+      actualByCollection.set(name, await indexesFor(db, name));
+    }
+    const reconciliation = reconcileIndexes(INDEX_DEFINITIONS, actualByCollection);
+    const { expectedSummaries: _expectedSummaries, ...indexes } = reconciliation;
+
+    let ownerRows: Document[] = [];
+    if (actualSet.has("staffAccounts")) {
+      ownerRows = await db.collection("staffAccounts").find(
+        { rank: "owner" },
+        { projection: { _id: 1, username: 1, status: 1, archivedAt: 1 } },
+      ).toArray();
+    }
+    const owners: OwnerSummary[] = ownerRows.map((row) => ({
+      id: String(row._id),
+      username: typeof row.username === "string" ? row.username : "",
+      status: typeof row.status === "string" ? row.status : "",
+      archived: row.archivedAt !== null && row.archivedAt !== undefined,
+    })).sort((a, b) => a.id.localeCompare(b.id));
+    const activeCount = owners.filter((owner) => !owner.archived).length;
+    const archivedCount = owners.length - activeCount;
+
+    const blockingReasons: string[] = [];
+    if (activeCount > 0) blockingReasons.push("active_owner_exists");
+    // Archived owners are also a review stop: the browser workflow never
+    // replaces or resurrects an existing Owner identity.
+    if (owners.length > 0) blockingReasons.push("owner_accounts_present");
+    if (unexpectedCollections.length > 0) blockingReasons.push("unexpected_collections");
+    if (unexpectedCollections.some((collection) => collection.documentCount > 0)) {
+      blockingReasons.push("unexpected_data");
+    }
+    if (indexes.conflicting.length > 0) blockingReasons.push("conflicting_indexes");
+    if (indexes.unexpected.length > 0) blockingReasons.push("unexpected_indexes");
+
+    const actions = [
+      ...missingCollections.map((name) => `create_collection:${name}`),
+      ...indexes.missing.map((issue) => `create_index:${issue.collection}:${issue.name}`),
+    ];
+    const digestCounts = Object.fromEntries(
+      Object.entries(documentCounts).filter(([name]) => !DIGEST_EXCLUDED_COLLECTIONS.has(name)),
+    );
+    const planDigest = digest({
+      catalogDigest: getCatalogDigest(),
+      actualCollections,
+      actualIndexes: [...actualByCollection.entries()].map(([collection, rows]) => ({
+        collection,
+        indexes: rows.filter((row) => row.name !== "_id_").map(summary),
+      })),
+      documentCounts: digestCounts,
+      owners,
+    });
+
+    return {
+      readOnly: true,
+      target: { database: target.database },
+      generatedAt: new Date().toISOString(),
+      catalogDigest: getCatalogDigest(),
+      planDigest,
+      expectedCollections: expected,
+      actualCollections,
+      internalCollections,
+      missingCollections,
+      unexpectedCollections,
+      documentCounts,
+      indexes,
+      owners: { activeCount, archivedCount, accounts: owners },
+      actions,
+      blockingReasons,
+      canInitialize: blockingReasons.length === 0,
+    };
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    // Do not pass driver messages through: they can contain database values.
+    throw new ApiError("service_unavailable", "The initialization plan could not be read safely.");
+  }
+}
