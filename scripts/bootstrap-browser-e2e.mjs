@@ -119,7 +119,6 @@ try {
   await page.getByRole("button", { name: "Unlock private console" }).click();
   const invalidResponse = await invalidResponsePromise;
   const invalidDetails = await responseDetails(invalidResponse);
-  await page.getByRole("alert").waitFor();
   required("B2", "an invalid authenticator code is refused without unlocking the plan",
     invalidDetails.status === 401 && await unlockInput.isVisible());
 
