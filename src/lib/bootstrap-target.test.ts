@@ -92,6 +92,33 @@ describe("bootstrap target and browser binding", () => {
     expect(getBootstrapTarget("planning").hostname).toBe("cluster.example.mongodb.net");
   });
 
+  it("allows only the fixed disposable CI browser execution target", () => {
+    ENV.CI = "true";
+    ENV.NODE_ENV = "development";
+    ENV.MONGODB_URI = "mongodb://127.0.0.1:27017/?directConnection=true";
+    ENV.MONGODB_DB = "pridehaven-bootstrap-browser-test";
+    ENV.BOOTSTRAP_APPROVAL_REFERENCE = "disposable-ci-browser-test";
+    ENV.BOOTSTRAP_EXECUTION_ENABLED = "true";
+    expect(getBootstrapTarget("execution")).toMatchObject({
+      local: true,
+      database: "pridehaven-bootstrap-browser-test",
+    });
+  });
+
+  it("refuses other CI development writes and credentialed browser targets", () => {
+    ENV.CI = "true";
+    ENV.NODE_ENV = "development";
+    ENV.BOOTSTRAP_EXECUTION_ENABLED = "true";
+    expect(() => getBootstrapTarget("execution")).toThrow(/CI/);
+
+    ENV.MONGODB_URI = "mongodb://127.0.0.1:27017/?directConnection=true";
+    ENV.MONGODB_DB = "pridehaven-bootstrap-browser-test";
+    ENV.BOOTSTRAP_APPROVAL_REFERENCE = "disposable-ci-browser-test";
+    expect(getBootstrapTarget("execution")).toBeDefined();
+    ENV.MONGODB_URI = "mongodb://user:password@127.0.0.1:27017/?directConnection=true";
+    expect(() => getBootstrapTarget("execution")).toThrow(/CI/);
+  });
+
   it("issues a host-only private cookie with Secure in production", () => {
     const local = bootstrapAccessCookie("synthetic-token");
     expect(local).toContain("HttpOnly");

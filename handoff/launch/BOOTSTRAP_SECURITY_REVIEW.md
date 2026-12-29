@@ -8,7 +8,9 @@ Production security certification or approval.
 1. **Default denial:** All three bootstrap API operations return the standard
    404 unless `BOOTSTRAP_ENABLED` and an operator approval reference are set.
    The private page also renders a disabled state. The execution write switch is
-   separate and remains unset. CI and standalone-production writes are refused.
+   separate and remains unset. CI and standalone-production writes are refused
+   except for the fixed, credential-free loopback disposable-browser binding
+   documented in `docs/bootstrap.md`; hosted CI writes remain refused.
    `src/routes.test.ts` checks that no other route was added as a bootstrap
    exception.
 2. **Read-only planning:** `planInitialization()` does not use `getDb()`, DAL

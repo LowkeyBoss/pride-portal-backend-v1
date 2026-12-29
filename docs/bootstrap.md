@@ -116,7 +116,12 @@ For local disposable use, the target must be loopback and the database name must
 contain `test` (or `BOOTSTRAP_ALLOW_LOCAL=true` must be deliberately supplied).
 The bootstrap integration suites additionally require a loopback replica set and
 refuse remote `TEST_MONGODB_URI` targets before connecting. CI write attempts are
-refused outside `NODE_ENV=test`; hosted CI writes are always refused.
+refused outside `NODE_ENV=test`, except for the fixed disposable browser E2E
+binding: development CI with the exact `pridehaven-bootstrap-browser-test`
+database and `disposable-ci-browser-test` approval reference, a credential-free
+loopback URI containing only `directConnection=true`, and the separate execution
+switch. This is not a general CI bypass. Hosted CI writes and all Production
+writes remain refused.
 
 ### Production additions
 

@@ -50,6 +50,31 @@ const HOSTED_QUERY_KEYS = new Set([
   "authmechanism",
 ]);
 
+// The real-browser CI job has a fixed, synthetic target. Keeping this binding
+// exact is intentional: it is not a general CI or local-write bypass.
+const DISPOSABLE_CI_BROWSER_DATABASE = "pridehaven-bootstrap-browser-test";
+const DISPOSABLE_CI_BROWSER_REFERENCE = "disposable-ci-browser-test";
+
+function isDisposableCiBrowserTarget(
+  target: BootstrapTarget,
+  database: string,
+  parsed: URL,
+): boolean {
+  const query = [...parsed.searchParams.entries()];
+  return read("CI") === "true" &&
+    process.env.NODE_ENV === "development" &&
+    read("BOOTSTRAP_ENABLED") === "true" &&
+    read("BOOTSTRAP_EXECUTION_ENABLED") === "true" &&
+    read("BOOTSTRAP_APPROVAL_REFERENCE") === DISPOSABLE_CI_BROWSER_REFERENCE &&
+    database === DISPOSABLE_CI_BROWSER_DATABASE &&
+    target.local &&
+    !parsed.username &&
+    !parsed.password &&
+    query.length === 1 &&
+    query[0][0].toLowerCase() === "directconnection" &&
+    query[0][1] === "true";
+}
+
 /**
  * Parse and authorize the target without ever including the URI in an error or
  * log. Local writes require an obviously disposable database; hosted writes
@@ -98,7 +123,12 @@ export function getBootstrapTarget(mode: "planning" | "execution"): BootstrapTar
     if (!/test/i.test(database) && read("BOOTSTRAP_ALLOW_LOCAL") !== "true") {
       refuse("Local bootstrap requires a database name containing 'test'.");
     }
-    if (mode === "execution" && process.env.CI && process.env.NODE_ENV !== "test") {
+    if (
+      mode === "execution" &&
+      process.env.CI &&
+      process.env.NODE_ENV !== "test" &&
+      !isDisposableCiBrowserTarget(target, database, parsed)
+    ) {
       refuse("Bootstrap writes are disabled in CI outside an explicitly disposable test environment.");
     }
     return target;
