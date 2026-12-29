@@ -15,6 +15,9 @@ const results = [];
 function record(id, title, status) {
   results.push({ id, title, status });
   console.log(`[${status}] ${id} ${title}`);
+  // Assertion IDs are safe to surface as PR annotations; never include bodies,
+  // credentials, cookie values, or browser diagnostics in the annotation.
+  if (status === "FAIL") console.error(`::error::Bootstrap browser ${id}: ${title}`);
 }
 function check(id, title, ok) {
   record(id, title, ok ? "PASS" : "FAIL");
@@ -83,12 +86,14 @@ const suffix = randomBytes(4).toString("hex");
 const username = `browser-owner-${suffix}`;
 const email = `browser-owner-${suffix}@example.test`;
 const password = syntheticPassword();
+let stage = "initial render";
 
 try {
   await page.goto(`${API}/bootstrap`);
   required("B1", "the private console renders for the explicitly enabled disposable target",
     await page.getByRole("heading", { name: "Database initialization" }).isVisible());
 
+  stage = "invalid MFA";
   const unlockInput = page.getByLabel("Six-digit authenticator code", { exact: true });
   const validCode = totp();
   await unlockInput.fill(validCode === "000000" ? "000001" : "000000");
@@ -97,6 +102,7 @@ try {
   check("B2", "an invalid authenticator code is refused without unlocking the plan",
     await unlockInput.isVisible());
 
+  stage = "valid MFA";
   const accessResponsePromise = page.waitForResponse((response) =>
     response.url().endsWith("/api/bootstrap/access") && response.request().method() === "POST");
   await unlockInput.fill(totp());
@@ -116,6 +122,7 @@ try {
   check("B6", "the access cookie has no Domain attribute and is not JavaScript-readable",
     !rawCookie || (!/Domain=/i.test(rawCookie) && /HttpOnly/i.test(rawCookie) && /SameSite=Strict/i.test(rawCookie)));
 
+  stage = "credential entry";
   await page.getByLabel("Username", { exact: true }).fill(username);
   await page.getByLabel("Display name", { exact: true }).fill("Disposable Browser Owner");
   await page.getByLabel("Email", { exact: true }).fill(email);
@@ -131,6 +138,7 @@ try {
     return button && !button.disabled;
   });
 
+  stage = "Owner creation";
   const createResponsePromise = page.waitForResponse((response) =>
     response.url().endsWith("/api/bootstrap/execute") && response.request().method() === "POST");
   await createButton.click();
@@ -149,6 +157,7 @@ try {
 
   // Reload clears React state but retains the short-lived access cookie. A fresh
   // MFA unlock must show the durable completed run, not another create form.
+  stage = "reload recovery";
   await page.reload();
   await page.getByLabel("Six-digit authenticator code", { exact: true }).fill(totp());
   await page.getByRole("button", { name: "Unlock private console" }).click();
@@ -158,8 +167,11 @@ try {
     /This run is complete/.test(await page.locator("body").innerText()) &&
       /Existing Owners:\s*1/.test(summary) &&
       !page.getByRole("button", { name: "Create Owner", exact: true }).isVisible());
-} catch {
-  record("X0", "disposable bootstrap browser flow aborted", "FAIL");
+} catch (err) {
+  record("X0", `disposable bootstrap browser flow aborted during ${stage}`, "FAIL");
+  // Error names/stages are safe; do not print Playwright messages that could
+  // include form values or response contents.
+  console.error(`::error::Bootstrap browser aborted during ${stage} (${err instanceof Error ? err.name : "unknown"})`);
 } finally {
   await context.close().catch(() => {});
   await browser.close().catch(() => {});
