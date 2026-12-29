@@ -156,10 +156,7 @@ try {
   check("B5", "Chrome stores the bootstrap access cookie as HttpOnly and SameSite=Strict",
     Boolean(accessCookie && accessCookie.httpOnly && accessCookie.sameSite === "Strict" &&
       accessCookie.path === "/api/bootstrap"));
-  const rawCookie = accessResponse.headersArray()
-    .filter((header) => header.name.toLowerCase() === "set-cookie")
-    .map((header) => header.value)
-    .join("; ");
+  const rawCookie = (await accessResponse.headerValues("set-cookie")).join("; ");
   check("B6", "the access cookie has no Domain attribute and is not JavaScript-readable",
     Boolean(rawCookie) && !/Domain=/i.test(rawCookie) &&
       /HttpOnly/i.test(rawCookie) && /SameSite=Strict/i.test(rawCookie));
