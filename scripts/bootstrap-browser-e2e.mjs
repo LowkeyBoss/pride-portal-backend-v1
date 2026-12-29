@@ -180,13 +180,47 @@ try {
   await page.getByLabel("Email", { exact: true }).fill(email);
   const passwordInput = page.getByLabel("Temporary password", { exact: true });
   await passwordInput.fill(password);
-  await page.getByLabel("Confirm temporary password", { exact: true }).fill(password);
+  const confirmationInput = page.getByLabel("Confirm temporary password", { exact: true });
+  await confirmationInput.fill(password);
   check("B7", "the temporary credential uses a password input rather than a visible text field",
     await passwordInput.getAttribute("type") === "password");
   const executeMfaInput = page.getByLabel("Fresh six-digit authenticator code", { exact: true });
-  const expectedExecuteCode = totp();
+  let expectedExecuteCode = totp();
   await enterCode(executeMfaInput, expectedExecuteCode);
   const createButton = page.getByRole("button", { name: "Create Owner", exact: true });
+  await page.waitForFunction(() => {
+    const button = [...document.querySelectorAll("button")].find((item) => item.textContent === "Create Owner");
+    return button && !button.disabled;
+  });
+
+  stage = "stale plan digest";
+  // Intercept only this disposable request to prove the browser handles a
+  // stale reviewed plan without changing any database state.
+  await page.route("**/api/bootstrap/execute", async (route) => {
+    const parsed = JSON.parse(route.request().postData() || "{}");
+    parsed.planDigest = "0".repeat(64);
+    await route.continue({ postData: JSON.stringify(parsed) });
+  });
+  const staleResponsePromise = page.waitForResponse((response) =>
+    response.url().endsWith("/api/bootstrap/execute") && response.request().method() === "POST");
+  await createButton.click();
+  const staleResponse = await staleResponsePromise;
+  await page.unroute("**/api/bootstrap/execute");
+  const staleDetails = await responseDetails(staleResponse);
+  required("B7A", "a stale plan digest is refused in the real browser", staleDetails.status === 409);
+  await page.getByText(/reviewed plan is stale/i).waitFor();
+  await page.waitForFunction(() =>
+    [...document.querySelectorAll('input[type="password"]')].every((input) => input.value === ""));
+  check("B7B", "the browser clears credentials and refreshes after a rejected plan",
+    await passwordInput.inputValue() === "" && await confirmationInput.inputValue() === "" &&
+      await createButton.isVisible());
+
+  // The rejected attempt did not create a durable run. Refill the synthetic
+  // credentials and use a fresh authenticator step for the valid request.
+  await passwordInput.fill(password);
+  await confirmationInput.fill(password);
+  expectedExecuteCode = totp();
+  await enterCode(executeMfaInput, expectedExecuteCode);
   await page.waitForFunction(() => {
     const button = [...document.querySelectorAll("button")].find((item) => item.textContent === "Create Owner");
     return button && !button.disabled;

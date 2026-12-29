@@ -284,7 +284,14 @@ describe.runIf(mongoReady)("private MongoDB bootstrap workflow", () => {
     // Add only disposable fixtures, then prove reconciliation is still read-only.
     await database.collection<Document & { _id: string }>("unexpected_fixture").insertOne({ _id: "fixture", value: 1 });
     await database.collection("staffAccounts").dropIndex("rank_idx");
-    await database.collection("staffAccounts").createIndex({ rank: 1 }, { name: "rank_idx", unique: true });
+    await database.collection("staffAccounts").createIndex(
+      { rank: 1 },
+      {
+        name: "rank_idx",
+        unique: true,
+        partialFilterExpression: { rank: "owner", archivedAt: null },
+      },
+    );
     const beforeDriftPlan = await snapshot(database);
     const drift = await plan(cookies);
     expect(drift.status, describeResult(drift)).toBe(200);
