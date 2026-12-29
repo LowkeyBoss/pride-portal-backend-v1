@@ -217,10 +217,16 @@ try {
   await page.getByRole("button", { name: "Unlock private console" }).click();
   await page.locator(".plan-summary").waitFor();
   const summary = await page.locator(".plan-summary").innerText();
+  const bodyText = await page.locator("body").innerText();
+  const completeMessage = /This run is complete/.test(bodyText);
+  const ownerCount = /Existing Owners:\s*1/.test(summary);
+  const createVisible = await page.getByRole("button", { name: "Create Owner", exact: true }).isVisible();
+  const runStatus = /Durable run:\s*([a-z]+)/.exec(summary)?.[1] || "missing";
+  if (!completeMessage || !ownerCount || createVisible) {
+    console.error(`::error::Bootstrap reload recovery completeMessage=${completeMessage} ownerCount=${ownerCount} createVisible=${createVisible} runStatus=${runStatus}`);
+  }
   check("B10", "reload recovery shows the completed run and exactly one existing Owner",
-    /This run is complete/.test(await page.locator("body").innerText()) &&
-      /Existing Owners:\s*1/.test(summary) &&
-      !page.getByRole("button", { name: "Create Owner", exact: true }).isVisible());
+    completeMessage && ownerCount && !createVisible);
 } catch (err) {
   record("X0", `disposable bootstrap browser flow aborted during ${stage}`, "FAIL");
   // Error names/stages are safe; do not print Playwright messages that could
