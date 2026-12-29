@@ -321,7 +321,7 @@ describe.runIf(db.ready)("rank hierarchy: records and evaluations only about sta
     const peer = await seedAccount({ username: "hier-peer", rank: "senior_mod" });
     const bodies = (staffId: string) => ({
       warn: { staffId, kind: "warning", severity: "verbal", title: "t", body: "details" },
-      record: { staffId, type: "note", severity: "low", title: "t", description: "internal note" },
+      record: { staffId, type: "performance_improvement", occurredAt: new Date().toISOString(), severity: "low", title: "t", description: "internal note" },
       evaluation: { action: "assign", staffId, evaluatorId: A.senior.id, period: "Q4 2026" },
     });
 
@@ -508,6 +508,17 @@ describe.runIf(db.ready)("account lifecycle", () => {
     // status=terminated, bumps tokenVersion and revokes every session — all in
     // one transaction, which is why the live credentials die with it.
     const { PATCH: administer } = await import("@/app/api/staff/administration/route");
+    const denied = await call(administer, "PATCH", "/api/staff/administration", authed(A.admin.session, {
+      body: { staffId: victim.id, action: "remove", note: "Pending review" },
+    }));
+    expect(denied.status).toBe(403);
+    const { GET, PUT } = await import("@/app/api/permissions/route");
+    const snap = await call(GET, "GET", "/api/permissions", authed(A.owner.session));
+    const grant = await call(PUT, "PUT", "/api/permissions", authed(A.owner.session, {
+      headers: { "If-Match": String(snap.body.revision) },
+      body: { scope: "user", target: A.admin.id, permission: "manage:staff_termination", effect: "allow" },
+    }));
+    expect(grant.status).toBe(200);
     const suspend = await call(administer, "PATCH", "/api/staff/administration", authed(A.admin.session, {
       body: { staffId: victim.id, action: "remove", note: "Pending review" },
     }));

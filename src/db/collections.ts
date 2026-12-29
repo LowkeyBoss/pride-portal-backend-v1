@@ -51,13 +51,15 @@ export type CollectionName =
   | "backgrounds";
 
 /** Stored shape (has `_id`). */
-export type Doc<T> = T & { _id: string };
+// Domain types after ISO hydration; the persistence boundary supplies both stamps.
+export type Doc<T> = T & { _id: string; createdAt?: Date; updatedAt?: Date };
 /** API shape returned to clients (has `id`, never `_id`). */
 export type Api<T> = T & { id: string };
 
 export interface StaffStatistics {
   reportsHandled: number;
   ticketsHandled: number;
+  ticketsSubmitted: number;
   moderations: number;
   messages30d: number;
   voiceHours30d: number;
@@ -97,11 +99,14 @@ export interface StaffAccountFields {
   discordUsername: string | null;
   avatarUrl: string | null;
   bannerUrl: string | null;
-  birthday: string | null; // MM-DD
+  birthday: string | null; // MM-DD-YYYY
   timezone: string | null;
   pronouns: string | null;
   bio: string | null;
-  joinedAt: Date;
+  joinedAt: string; // canonical join day (not a timestamp)
+  lastLoginAt?: Date;
+  passwordChangedAt?: Date;
+  terminatedAt?: Date;
   lastActiveAt: Date | null;
   settings: Record<string, unknown>;
   archivedAt: Date | null;
@@ -159,13 +164,16 @@ export type LoginEvent = Api<LoginEventFields>;
  */
 export interface RateLimitBucketFields {
   bucket: string;
-  windowStart: Date;
+  windowStart: string;
   count: number;
-  expiresAt: Date;
+  expiresAt: string;
+  purgeAt: Date;
 }
 export type RateLimitBucketDoc = Doc<RateLimitBucketFields>;
 
 export interface PermissionOverrideFields {
+  permissionGrantedAt?: Date;
+  permissionRevokedAt?: Date;
   scope: string; // rank | user
   subject: string; // rank name or staff id
   permission: string;
@@ -227,9 +235,9 @@ export interface StaffRecordFields {
   resolvedBy?: string | null;
   resolvedAt?: Date | null;
   acknowledgedAt?: Date | null;
-  reviewAt?: Date | null;
+  reviewAt?: string | null;
   occurredAt?: Date;
-  followUpAt?: Date | null;
+  followUpAt?: string | null;
   internalNotes?: string;
   sourceWarningId?: string | null;
   recordId?: string | null;
@@ -256,7 +264,8 @@ export interface StaffHistoryFields {
   timeKnown?: boolean;
   reference?: string | null;
   metadata?: Record<string, unknown> | null;
-  occurredAt: Date;
+  occurredAt: Date | null;
+  eventDate?: string | null;
   archivedAt: Date | null;
   createdAt: Date;
   updatedAt?: Date;
@@ -295,9 +304,10 @@ export interface EvaluationFields {
   period: string;
   status: EvaluationStatus;
   /** When the scheduled evaluation is due (from the `assign` action). */
-  dueAt: Date | null;
+  dueAt: string | null;
   /** When the evaluation was completed. */
-  evaluationDate: Date | null;
+  evaluationDate: string | null;
+  completedAt?: Date;
   scores: EvaluationScoreFields;
   overallScore: number | null;
   /** Subject's standing at completion — a snapshot only. Never written by completions. */
@@ -306,7 +316,7 @@ export interface EvaluationFields {
   improvements: string[];
   /** Free-text notes; the frontend sends this field as `feedback` on `complete`. */
   notes: string;
-  nextEvaluationDate: Date | null;
+  nextEvaluationDate: string | null;
   acknowledged: boolean;
   acknowledgedAt: Date | null;
   archivedAt: Date | null;
@@ -321,7 +331,7 @@ export type Evaluation = Api<EvaluationFields>;
 export interface EvaluationScheduleFields {
   staffId: string;
   cadenceDays: number;
-  nextDueAt: Date;
+  nextDueAt: string;
   lastCompletedAt: Date | null;
   assigneeId: string | null;
   archivedAt: Date | null;
@@ -342,6 +352,7 @@ export type TrackStatus = (typeof TRACK_STATUSES)[number];
 export type TrackRequirement = { kind: "everyone" } | { kind: "rank"; role: string };
 
 export interface TrainingTrackFields {
+  publishedAt?: Date;
   title: string;
   icon: string;
   accent: string;
@@ -384,6 +395,7 @@ export interface TrainingModuleQuizItem {
 }
 
 export interface TrainingModuleFields {
+  publishedAt?: Date;
   trackId: string | null;
   order: number;
   title: string;
@@ -422,7 +434,7 @@ export interface TrainingProgressFields {
   startedAt: Date | null;
   completedAt: Date | null;
   assignedBy: string | null;
-  dueDate: Date | null;
+  dueDate: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -447,7 +459,7 @@ export interface TrainingAssignmentFields {
   moduleIds: string[];
   assignedBy: string | null;
   assignedAt: Date;
-  dueDate: Date | null;
+  dueDate: string | null;
   note: string | null;
   status: AssignmentStatus;
   completedAt: Date | null;
@@ -670,8 +682,8 @@ export interface CalendarEventFields {
   title: string;
   description: string;
   kind: string;
-  startsAt: Date;
-  endsAt: Date | null;
+  startsAt: Date | string;
+  endsAt: Date | string | null;
   allDay: boolean;
   location: string | null;
   teamId: string | null;
@@ -699,15 +711,17 @@ export type NotificationDoc = Doc<NotificationFields>;
 export type Notification = Api<NotificationFields>;
 
 export interface ChangelogFields {
+  deletedAt?: Date | null;
+  publishedAt?: Date;
   version?: string | null;
   title: string;
   body?: string;
   entries?: { type: string; text: string }[];
-  releasedAt?: Date | null;
+  releasedAt?: Date | string | null;
   /** Frontend DevelopmentLogEntry fields. Legacy rows continue to use body/releasedAt. */
   category?: string | null;
   description?: string;
-  recordedAt?: Date | null;
+  recordedAt?: Date | string | null;
   precision?: "time" | "date" | null;
   build?: string | null;
   author?: string | null;
@@ -748,6 +762,7 @@ export type ApplicationManagerSettingsDoc = Doc<ApplicationManagerSettingsFields
 export type ApplicationManagerSettings = Api<ApplicationManagerSettingsFields>;
 
 export interface ApplicationFields {
+  publishedAt?: Date;
   slug: string;
   title: string;
   description: string;

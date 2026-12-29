@@ -2,7 +2,7 @@
 /**
  * Black-box verification of a RUNNING Pride Portal backend over real HTTP.
  *
- *   node scripts/live-verify.mjs                      # production, unauthenticated checks
+ *   node scripts/live-verify.mjs                      # loopback, unauthenticated checks
  *   BASE_URL=http://127.0.0.1:3000 node scripts/live-verify.mjs
  *   LIVE_USERNAME=... LIVE_PASSWORD=... node scripts/live-verify.mjs   # + authenticated sequence
  *
@@ -36,8 +36,9 @@
  */
 import { writeFileSync } from "node:fs";
 
-const BASE = (process.env.BASE_URL || "https://pride-portal-backend-v1-eta.vercel.app").replace(/\/+$/, "");
-const ORIGIN = (process.env.FRONTEND_ORIGIN || "https://staff-portal-dev-v1.vercel.app").replace(/\/+$/, "");
+import { localTestOrigin } from "./local-test-origin.mjs";
+const BASE = localTestOrigin(process.env.BASE_URL || "http://127.0.0.1:3000");
+const ORIGIN = (process.env.FRONTEND_ORIGIN || "https://portal.example.invalid").replace(/\/+$/, "");
 const USERNAME = process.env.LIVE_USERNAME || "";
 const PASSWORD = process.env.LIVE_PASSWORD || "";
 const MUTATE = process.env.LIVE_MUTATE === "1";
@@ -53,10 +54,14 @@ const EVIL = "https://evil.example";
 
 const results = [];
 let section = "";
-function record(id, title, status, detail = "", severity = "critical") {
-  results.push({ id, section, title, status, detail, severity });
-  const icon = { PASS: "PASS", FAIL: "FAIL", SKIP: "skip", INFO: "info" }[status];
-  console.log(`  [${icon}] ${id} ${title}${detail ? ` — ${detail}` : ""}`);
+function record(id, title, status, _detail, severity = "critical") {
+  // Keep status evidence, never upstream bodies, cookie jars or browser diagnostics.
+  results.push({ id, title, status, detail: "", section, severity });
+  console.log(`[${status}] ${id} ${title}`);
+}
+function containsSecretField(value) {
+  return value !== null && typeof value === "object" && Object.entries(value).some(([key, child]) =>
+    /^(password|passwordHash|accessToken|refreshToken)$/i.test(key) || containsSecretField(child));
 }
 function check(id, title, ok, detail = "", severity = "critical") {
   record(id, title, ok ? "PASS" : "FAIL", ok ? "" : detail, severity);
@@ -403,8 +408,8 @@ async function publicApplications() {
 async function discord() {
   begin("G. Discord OAuth (external dependency)");
   const r = await http("GET", "/api/auth/discord?returnTo=/", { origin: null });
-  if (r.status === 501) {
-    check("G1", "unconfigured Discord OAuth is an honest 501 not_implemented", r.json?.code === "not_implemented", r.text.slice(0, 100));
+  if (r.status === 503) {
+    check("G1", "unconfigured Discord OAuth is 503 service_unavailable", r.json?.code === "service_unavailable" && !r.h("location"), r.text.slice(0, 100));
     record("G2", "Discord login", "INFO", "NOT configured on this deployment (DISCORD_CLIENT_ID/SECRET missing) — external dependency", "info");
   } else {
     const loc = r.h("location") || "";
@@ -449,7 +454,9 @@ async function authenticated() {
   absorb(jar, login.setCookies);
   let csrf = login.json.csrfToken;
   check("I2", "login response exposes { user, csrfToken, absoluteExpiresAt } and CORS headers",
-    Boolean(login.json.user?.username && csrf && login.json.absoluteExpiresAt) && credentialedOk(login), "missing fields or CORS");
+    Boolean((login.json.mustChangePassword
+      ? login.json.user?.mustChangePassword === true && login.json.user?.id && Object.keys(login.json.user).sort().join(",") === "accountStatus,id,mustChangePassword,rank,tokenVersion"
+      : login.json.user?.username === USERNAME.toLowerCase()) && csrf && Number.isFinite(Date.parse(login.json.absoluteExpiresAt))) && credentialedOk(login), "missing fields or CORS");
 
   // ---- cookie attributes (what the browser will accept) ----
   const session = login.setCookies.map(cookieAttrs).find((c) => c.name === "ph_session");
@@ -476,7 +483,7 @@ async function authenticated() {
     const change = await http("POST", "/api/auth/password", { jar, csrf, json: { current: password, next: newPw } });
     check("I10", "POST /api/auth/password accepts the contract body and confirms success", change.status === 200 && change.json?.ok === true, `HTTP ${change.status} ${change.text.slice(0, 100)}`);
     const stale = await http("GET", "/api/auth/session", { jar });
-    check("I11", "the pre-rotation session no longer authenticates", stale.json?.authenticated === false, JSON.stringify(stale.json).slice(0, 80));
+    check("I11", "the pre-rotation session no longer authenticates", stale.status === 401 && stale.json?.code === "token_version", JSON.stringify(stale.json).slice(0, 80));
     password = newPw;
     for (const k of Object.keys(jar)) delete jar[k];
     login = await http("POST", "/api/auth/login", { json: { username: USERNAME, password } });
@@ -503,7 +510,7 @@ async function authenticated() {
   }
   const perms = me.json?.permissions ?? [];
   record("I14", "identity", "INFO", `rank=${me.json?.rank} permissions=${perms.length} idleExpiresAt=${me.json?.session?.idleExpiresAt}`, "info");
-  check("I15", "session/user payload never leaks password material or bearer tokens", !/passwordHash|"password"|accessToken/i.test(me.text), "secret field in payload");
+  check("I15", "session/user payload never leaks password material or bearer tokens", !containsSecretField(me.json) && ![password, jar.ph_session].some(secret => secret && me.text.includes(secret)), "secret field in payload");
 
   // ---- authorised reads ----
   const readFailures = [];
@@ -546,24 +553,18 @@ async function authenticated() {
     record("I22", "write -> persist -> re-read", "SKIP", "set LIVE_MUTATE=1 to run one reversible settings round trip", "info");
   } else {
     const before = await http("GET", "/api/settings", { jar });
-    // Always PUT the COMPLETE current settings plus one probe key, so the round
-    // trip is lossless against any backend build (older builds replace the
-    // whole settings object on PUT).
-    const base = { appearance: before.json?.appearance, language: before.json?.language, notifications: before.json?.notifications ?? {} };
-    const put = await http("PUT", "/api/settings", { jar, csrf, json: { ...base, notifications: { ...base.notifications, liveVerifyProbe: true } } });
-    check("I22", "PUT /api/settings (authorised mutation) -> 200", put.status === 200 && put.json?.ok === true, `HTTP ${put.status} ${put.text.slice(0, 100)}`);
+    const original = before.json?.notifications?.announcements;
+    const toggled = !original;
+    const put = await http("PUT", "/api/settings", { jar, csrf, json: { notifications: { announcements: toggled } } });
+    check("I22", "supported notification setting can be updated", before.status === 200 && typeof original === "boolean" && put.status === 200 && put.json?.ok === true);
     const after = await http("GET", "/api/settings", { jar });
-    check("I23", "re-read shows the persisted change", after.json?.notifications?.liveVerifyProbe === true, JSON.stringify(after.json?.notifications));
+    check("I23", "re-read shows the persisted change", after.status === 200 && after.json?.notifications?.announcements === toggled);
     if (E2E) {
-      const partial = await http("PUT", "/api/settings", { jar, csrf, json: { notifications: { liveVerifyProbe: true } } });
-      const kept = await http("GET", "/api/settings", { jar });
-      check("I24", "saving ONE section leaves the others untouched (no reset to defaults)",
-        partial.status === 200 && JSON.stringify(kept.json?.appearance) === JSON.stringify(before.json?.appearance) && kept.json?.language === before.json?.language,
-        `appearance=${JSON.stringify(kept.json?.appearance)}`);
+      check("I24", "partial update leaves unrelated settings untouched", after.status === 200 && JSON.stringify(after.json?.appearance) === JSON.stringify(before.json?.appearance) && after.json?.language === before.json?.language);
     }
-    const restore = await http("PUT", "/api/settings", { jar, csrf, json: { ...base, notifications: { ...base.notifications, liveVerifyProbe: false } } });
+    const restore = await http("PUT", "/api/settings", { jar, csrf, json: { notifications: { announcements: original } } });
     const final = await http("GET", "/api/settings", { jar });
-    check("I25", "probe value restored", restore.status === 200 && final.json?.notifications?.liveVerifyProbe !== true, `HTTP ${restore.status}`);
+    check("I25", "original notification settings restored", restore.status === 200 && final.status === 200 && JSON.stringify(final.json?.notifications) === JSON.stringify(before.json?.notifications));
   }
 
   // ---- renew ----

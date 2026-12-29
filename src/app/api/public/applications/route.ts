@@ -1,4 +1,5 @@
-import { findOne, insertDoc, type ApplicationSubmissionDoc } from "@/db";
+import { calendarDay } from "@/lib/http";
+import { isDupKeyError,findOne, insertDoc, type ApplicationSubmissionDoc } from "@/db";
 import {
   ApiError,
   newId,
@@ -37,7 +38,10 @@ export const GET = route(async (req: Request) => {
     open: settings.open && scheduledOpen && form !== null,
     closedMessage: settings.closedMessage,
     opensAt: settings.opensAt,
-    form,
+    form: settings.open && scheduledOpen && form ? {
+      id:form.id,historyKey:form.historyKey,versionLabel:form.versionLabel,title:form.title,description:form.description,
+      questions:form.questions,settings:form.settings,
+    } : null,
   }, {
     headers: { ...publicCorsHeaders(req), "Cache-Control": "no-store", Vary: "Origin" },
   });
@@ -66,21 +70,27 @@ export const POST = route(async (req: Request) => {
   const email = requiredText(body.applicantEmail, "applicantEmail", 320);
   const applicantName = requiredText(body.applicantName, "applicantName", 120);
   const confirmation = form.settings.confirmationMessage;
-
-  // Honeypot submissions receive the same success envelope but are not stored.
-  if (typeof companyWebsite === "string" && companyWebsite.trim()) {
-    return Response.json({ ok: true, message: confirmation }, {
-      status: 201,
-      headers: { ...publicCorsHeaders(req), "Cache-Control": "no-store", Vary: "Origin" },
-    });
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ApiError("bad_request", "Invalid applicant email.");
+  for (const question of form.questions) {
+    const answer = answers[String(question.id)];
+    const empty = answer == null || (typeof answer === "string" && !answer.trim()) || (Array.isArray(answer) && !answer.length);
+    if (empty && question.required === true) throw new ApiError("bad_request", "A required answer is missing.");
+    if (!empty && question.type === "date") calendarDay(answer, "application answer");
   }
+
+  // Fresh, duplicate and honeypot requests receive the identical envelope:
+  // a public caller cannot ask whether an identifiable person applied.
+  const accepted = () => Response.json({ ok: true, message: confirmation }, {
+    status: 201, headers: { ...publicCorsHeaders(req), "Cache-Control": "no-store", Vary: "Origin" },
+  });
+  if (typeof companyWebsite === "string" && companyWebsite.trim()) return accepted();
 
   if (!form.settings.allowMultipleSubmissions) {
     const duplicate = await findOne<ApplicationSubmissionDoc>("applicationSubmissions", {
       formId: form.id,
       applicantEmail: email,
     });
-    if (duplicate) throw new ApiError("conflict", "An application has already been submitted for this form and email.");
+    if (duplicate) return accepted();
   }
 
   const now = new Date();
@@ -98,7 +108,8 @@ export const POST = route(async (req: Request) => {
     source: "public",
     sourceMetadata: {},
   };
-  await insertDoc<ApplicationSubmissionDoc>("applicationSubmissions", {
+  try {
+    await insertDoc<ApplicationSubmissionDoc>("applicationSubmissions", {
     _id: submissionId,
     applicationId: form.id,
     formId: form.id,
@@ -124,6 +135,10 @@ export const POST = route(async (req: Request) => {
     updatedAt: now,
   });
 
+  } catch (err) {
+    if (!form.settings.allowMultipleSubmissions && isDupKeyError(err)) return accepted();
+    throw err;
+  }
   // Do not pass the public Request to audit(): the submission does not need a
   // raw IP address stored in the audit log.
   await audit({
@@ -134,10 +149,7 @@ export const POST = route(async (req: Request) => {
     entityId: submissionId,
     metadata: { applicationId: form.id },
   });
-  return Response.json({ ok: true, message: confirmation }, {
-    status: 201,
-    headers: { ...publicCorsHeaders(req), "Cache-Control": "no-store", Vary: "Origin" },
-  });
+  return accepted();
 });
 
 function requiredText(value: unknown, field: string, max: number): string {

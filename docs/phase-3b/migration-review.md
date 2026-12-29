@@ -1,0 +1,13 @@
+## Scope of rehearsal
+
+The pre-change schema inventory is `scripts/legacy-temporal-fields.json`. It is not a production data inventory. `handoff/phase-3b/evidence/disposable-migration.json` reports observed source types, target representations, affected/eligible/written values and reasons for holding records, by collection and path, on a **synthetic copy only**. Reproduce with Node 22.18+ and an isolated `MONGOMS_SYSTEM_BINARY` via `node scripts/rehearse-temporal.mjs`. No environment database URI is consumed. The copy runner uses direct loopback plus both a database name guard and a disposable marker.
+
+The rehearsal compared BSON documents before/after dry-run, checked the independent source remained unchanged, and applied a second time to test idempotence. Of 52 fixture documents, 41 changed, 10 were held in full, and one needed no change. Second application wrote zero. Missing historical timestamps remain missing. An ambiguous month/day pair, month/day without birth year, conflicting join dates, invalid leap day, unzoned wall-clock time or a midnight instant of unknown civil timezone requires independent evidence. Do not infer a birthday year from age or an event from updatedAt.
+
+## Future production decision — not an execution instruction
+
+1. Obtain separate authorization for a bounded inventory and encrypted consistent backup. Verify restoration to an isolated copy and document retention, access and deletion policy. Do not point the rehearsal CLI at production.
+2. On the approved copy, compare actual fields and indexes (including nested and unknown fields) with the schema inventory. Review counts by source type, target and held reason. Resolve ambiguous records only using documented provenance; otherwise retain originals and block incompatible readers. Have the data owner approve decisions.
+3. Rehearse a separately reviewed migration on the restored copy. Compare complete record counts, immutable snapshots, audit contents, effective permissions, date sorting/filtering, pagination and TTL behavior. Preserve BSON dates for TTL keys; verify exact index names/expiry policy and test rollback. No blind index drops.
+4. Require an approved maintenance or compatible dual-read/write strategy: Mongo compares BSON dates and strings as distinct types. Do not roll out ISO query filters to unmigrated collections. Coordinate both application revisions and test all five ranks on the restored dataset.
+5. Require a separate go/no-go, rollback owner and maintenance window. Stop on concurrent modifications, unresolved required data, unexpected expiry or count discrepancies. Retain a verified restoration point and controlled change journal; do not attempt a guessed inverse conversion.

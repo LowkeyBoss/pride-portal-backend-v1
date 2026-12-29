@@ -101,7 +101,10 @@ const KNOWN_COLLECTIONS = [
   "backgrounds",
 ];
 
-const client = new MongoClient(TEST_URI, { serverSelectionTimeoutMS: 10_000 });
+// Dry-run validation above never opens a connection. Actual test I/O must
+// stay on a single loopback node, even if a remote DB name contains "test".
+if (parsedUrl.protocol !== 'mongodb:' || !['127.0.0.1','[::1]'].includes(parsedUrl.hostname)) refuse('Only a disposable loopback MongoDB instance is permitted.');
+const client = new MongoClient(TEST_URI, { directConnection: true, serverSelectionTimeoutMS: 10_000 });
 
 try {
   await client.connect();

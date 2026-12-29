@@ -1,0 +1,12 @@
+src/app/api/applications/privacy/route.ts
+src/app/api/applications/submissions/route.ts
+src/app/api/audit/route.ts
+src/app/api/permissions/route.ts
+src/app/api/public/applications/route.ts
+src/app/api/staff/[id]/applications/route.ts
+src/lib/application-submission-dto.ts
+src/lib/application-wire.ts
+src/lib/applications-dto.ts
+src/lib/permissions.ts
+src/phase-3b.integration.test.ts
+src/resources.integration.test.ts

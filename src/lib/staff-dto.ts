@@ -1,3 +1,4 @@
+import { canonicalDate } from "@/lib/dates";
 import {
   findMany,
   type StaffAccount,
@@ -12,7 +13,7 @@ import {
   type TrainingTrack,
   type TrainingTrackDoc,
 } from "@/db";
-import { publicStaff } from "@/lib/auth";
+import { fullStaff, publicStaff, type Actor } from "@/lib/auth";
 
 /**
  * Measured-metric sources.
@@ -50,7 +51,7 @@ export async function staffProfiles(
   if (!accounts.length) return [];
   const ids = accounts.map((account) => account.id);
   const now = Date.now();
-  const [progressRows, tracks, modules, history, activity, records, resolvedRequests] =
+  const [progressRows, tracks, modules, history, activity, records, resolvedRequests, submittedRequests] =
     await Promise.all([
       findMany<TrainingProgressDoc>("trainingProgress", { staffId: { $in: ids } }),
       findMany<TrainingTrackDoc>("trainingTracks", { archivedAt: null }),
@@ -69,6 +70,7 @@ export async function staffProfiles(
         resolvedBy: { $in: ids },
         resolvedAt: { $ne: null },
       }),
+      findMany<StaffRequestDoc>("requests", { staffId: { $in: ids } }, { projection: { staffId: 1 } }),
     ]);
 
   const publishedTracks = tracks.filter((track) => track.status === "published");
@@ -80,6 +82,7 @@ export async function staffProfiles(
   const historyByStaff = groupBy(history, (item) => item.staffId);
   const activityByActor = groupBy(activity, (item) => item.actorId ?? "");
   const recordsByCreator = groupBy(records, (item) => item.createdBy ?? "");
+  const requestsBySubmitter = groupBy(submittedRequests, item => item.staffId);
   const requestsByResolver = groupBy(resolvedRequests, (item) => item.resolvedBy ?? "");
 
   return accounts.map((account) => {
@@ -167,12 +170,12 @@ export async function staffProfiles(
         })
       : rawHistory.flatMap((item) => {
           const score = (item as typeof item & { score?: unknown }).score;
-          const at = new Date(item.occurredAt);
-          return typeof score === "number" && Number.isFinite(score) && !Number.isNaN(at.getTime())
+          const at = item.occurredAt;
+          return typeof score === "number" && Number.isFinite(score) && at && !Number.isNaN(at.getTime())
             ? [{ date: at, score }]
             : [];
         });
-    const base = publicStaff(account, options);
+    const base = fullStaff(account, options);
     return {
       ...base,
       trainingProgress,
@@ -183,6 +186,7 @@ export async function staffProfiles(
       statistics: {
         reportsHandled,
         ticketsHandled: staffRequests.length,
+        ticketsSubmitted: requestsBySubmitter.get(account.id)?.length ?? 0,
         moderations: actionMix.warnings + actionMix.mutes + actionMix.kicks + actionMix.bans,
         messages30d,
         voiceHours30d,
@@ -199,6 +203,20 @@ export async function staffProfiles(
 export async function staffProfile(account: StaffAccount, options: StaffProjectionOptions = {}) {
   const [result] = await staffProfiles([account], options);
   return result;
+}
+
+/** Do not load or disclose profile, settings, training or activity while gated. */
+export async function sessionIdentity(account: StaffAccount) {
+  if (!account.mustChangePassword) {
+    return staffProfile(account, { includePrivate: true, includeContact: true });
+  }
+  return {
+    id: account.id,
+    rank: account.rank,
+    accountStatus: account.status,
+    tokenVersion: account.tokenVersion,
+    mustChangePassword: true,
+  };
 }
 
 /** A published module is required for members its published track applies to. */
@@ -223,4 +241,46 @@ function groupBy<T>(values: T[], keyOf: (value: T) => string): Map<string, T[]> 
     map.set(key, group);
   }
   return map;
+}
+
+/** Build from allowlists. Directory membership, a full profile, private data,
+ * contact, notes, performance and birthdays are independent grants. */
+export async function visibleStaff(actor: Actor, rows: StaffAccount[], directory = false) {
+  const can = (key: string) => actor.permissions.has(key);
+  const owner = actor.rank === "owner" && !actor.impersonating && !actor.invalidImpersonation;
+  const rich = can("view:staff_profile") || !directory;
+  const full = rich ? await staffProfiles(rows, { includePrivate: true, includeContact: true }) : [];
+  return rows.map((row, index) => {
+    const self = row.id === actor.realAccount.id && !actor.impersonating;
+    const profile = full[index];
+    if (self && !directory) return { ...profile, bio: row.bio };
+    const birthday = owner || self || (can("view:birthdays") && row.birthdayVisible === true);
+    const basic = publicStaff(row);
+    const value: Record<string, unknown> = { ...basic };
+    if (profile && can("view:staff_profile")) Object.assign(value, {
+      bio: row.bio, banner: row.bannerUrl, avatarUrl: row.avatarUrl, bannerUrl: row.bannerUrl,
+      staffSince: profile.staffSince, joinedAt: profile.staffSince, createdAt: profile.createdAt,
+      updatedAt: profile.updatedAt, mentorId: profile.mentorId,
+    });
+    if (birthday && canonicalDate(row.birthday)) Object.assign(value, {
+      birthday: row.birthday, birthdayVisible: row.birthdayVisible === true, birthYear: Number(row.birthday!.slice(-4)),
+    });
+    if (can("view:staff_contact")) Object.assign(value, {
+      email: row.email ?? "", discordUsername: row.discordUsername, discordId: row.discordId,
+    });
+    if (can("view:staff_private")) Object.assign(value, {
+      timezone: row.timezone, username: row.username, lastActiveAt: row.lastActiveAt,
+      accountStatus: row.status, account: { status: row.status, statusSince: row.statusSince },
+    });
+    if (profile && can("view:staff_private")) Object.assign(value, {
+      standing: profile.standing, standingScore: profile.standingScore, standingHistory: profile.standingHistory,
+      statistics: profile.statistics, trainingProgress: profile.trainingProgress,
+    });
+    if (can("view:staff_notes")) Object.assign(value, {
+      standingNotes: row.standingNotes ?? null, standingReason: row.standingReason,
+      staffStatusReason: row.staffStatusReason ?? null,
+      ...(row.status !== "terminated" || owner ? { statusReason: row.statusReason ?? null } : {}),
+    });
+    return value;
+  });
 }

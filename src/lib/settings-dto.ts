@@ -1,3 +1,4 @@
+import { DEFAULT_DATE_FORMAT, isDateFormat, type DateFormat } from "@/lib/dates";
 import { ApiError, safeJsonObject } from "@/lib/http";
 
 export const NOTIFICATION_SETTINGS = [
@@ -12,6 +13,7 @@ export type NotificationSetting = (typeof NOTIFICATION_SETTINGS)[number];
 
 export type UserSettingsDto = {
   language: string;
+  dateFormat: DateFormat;
   appearance: Record<string, unknown>;
   notifications: Record<NotificationSetting, boolean>;
   theme: "dark" | "light" | "system" | null;
@@ -45,6 +47,7 @@ export function settingsDto(raw: unknown, updatedAt: Date | string): UserSetting
   const iso = updatedAtDate.toISOString();
 
   return {
+    dateFormat: isDateFormat(value.dateFormat) ? value.dateFormat : DEFAULT_DATE_FORMAT,
     language: typeof value.language === "string" && value.language.trim() ? value.language : "en",
     appearance,
     notifications,
@@ -61,6 +64,7 @@ export function mergeSettings(currentRaw: unknown, patchRaw: unknown): Record<st
   const current = settingsDto(currentRaw, new Date());
   const patch = record(patchRaw, "Settings body");
   const allowed = new Set([
+    "dateFormat",
     "language",
     "appearance",
     "notifications",
@@ -74,6 +78,8 @@ export function mergeSettings(currentRaw: unknown, patchRaw: unknown): Record<st
   if (unknown.length) throw new ApiError("bad_request", `Unsupported settings field: ${unknown[0]}.`);
 
   const next: Record<string, unknown> = {
+    ...record(currentRaw, "Stored settings"),
+    dateFormat: current.dateFormat,
     language: current.language,
     appearance: current.appearance,
     notifications: { ...current.notifications },
@@ -83,6 +89,10 @@ export function mergeSettings(currentRaw: unknown, patchRaw: unknown): Record<st
     paletteId: current.paletteId,
     paletteCustom: current.paletteCustom,
   };
+  if (patch.dateFormat !== undefined) {
+    if (!isDateFormat(patch.dateFormat)) throw new ApiError("bad_request", "Unsupported date format.");
+    next.dateFormat = patch.dateFormat;
+  }
   if (patch.language !== undefined) {
     if (typeof patch.language !== "string" || !patch.language.trim() || patch.language.length > 40) {
       throw new ApiError("bad_request", "`language` must be a non-empty string of at most 40 characters.");

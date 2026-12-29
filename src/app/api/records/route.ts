@@ -7,7 +7,7 @@ import {
   type StaffRecordDoc,
 } from "@/db";
 import type { ClientSession, Filter } from "mongodb";
-import { ApiError, dateValue, enumValue, json, newId, readJson, str } from "@/lib/http";
+import { ApiError, optionalDay, enumValue, json, newId, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, requireActor, requirePermission } from "@/lib/auth";
 import { assertCanActOnStaff, audit, notifyStaff, recordActivity } from "@/lib/services";
@@ -47,7 +47,7 @@ function publicRecord(row: Omit<StaffRecordDoc, "_id"> & { id: string }) {
     resolvedAt: row.resolvedAt ? new Date(row.resolvedAt).toISOString() : null,
     resolutionNote: row.resolutionNote ?? null,
     acknowledgedAt: row.acknowledgedAt ? new Date(row.acknowledgedAt).toISOString() : null,
-    reviewAt: row.reviewAt ? new Date(row.reviewAt).toISOString() : null,
+    reviewAt: row.reviewAt ?? null,
     ...(row.linkedRecordId ? { recordId: row.linkedRecordId } : {}),
   };
 }
@@ -76,12 +76,12 @@ export const POST = route(async (req: Request) => {
   requirePermission(actor, "create:records");
   const body = await readJson(req);
   const staffId = str(body, "staffId", { required: true, max: 120 })!;
+  await assertCanActOnStaff(actor, staffId);
   const kind = enumValue(body, "kind", KINDS, true)!;
   const severity = kind === "warning" ? enumValue(body, "severity", WARNING_SEVERITIES, true)! : null;
   const title = str(body, "title", { required: true, max: 160 })!;
   const text = str(body, "body", { required: true, max: 5000 })!;
-  const reviewAt = dateValue(body, "reviewAt") ?? null;
-  await assertCanActOnStaff(actor, staffId);
+  const reviewAt = optionalDay(body.reviewAt, "reviewAt");
 
   const created = await withTransaction(async (session: ClientSession | undefined) => {
     const now = new Date();
@@ -190,6 +190,7 @@ export const PATCH = route(async (req: Request) => {
   }
 
   await assertCanActOnStaff(actor, row.staffId);
+  if (row.resolvedAt) throw new ApiError("conflict", "Record is already resolved.");
   const resolutionNote = str(body, "resolutionNote", { required: true, max: 1000 })!;
   const now = new Date();
   await withTransaction(async (session) => {

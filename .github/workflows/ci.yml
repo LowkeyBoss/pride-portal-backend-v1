@@ -11,6 +11,7 @@ on:
     branches: [main, "arena/**"]
   pull_request:
     branches: [main]
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -30,6 +31,8 @@ jobs:
       TEST_MONGODB_DB: pridehaven-integration-test
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
@@ -40,6 +43,9 @@ jobs:
 
       - run: npm ci
 
+      - name: Workflow safety policy
+        run: node --test scripts/phase-3c/local.test.mjs
+
       - name: Lint
         run: npm run lint
 
@@ -48,18 +54,8 @@ jobs:
 
       - name: Test
         shell: bash
-        run: npm test 2>&1 | tee test-output.log
+        run: npm test >/dev/null 2>&1
 
-      - name: Summarise tests
-        if: always()
-        shell: bash
-        run: |
-          {
-            echo "### npm test"
-            echo '```'
-            sed 's/\x1b\[[0-9;]*m//g' test-output.log | grep -E "Test Files|Tests " || echo "(no summary)"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build
         run: npm run build
@@ -71,10 +67,12 @@ jobs:
     env:
       MONGODB_URI: mongodb://127.0.0.1:27017/?directConnection=true
       MONGODB_DB: pridehaven-e2e
-      CORS_ORIGINS: https://staff-portal-dev-v1.vercel.app
+      CORS_ORIGINS: https://portal.example.invalid
       COOKIE_SAMESITE: none
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
@@ -104,17 +102,17 @@ jobs:
 
       - name: Start the production server
         run: |
-          nohup npm start > server.log 2>&1 &
+          nohup npm start -- --hostname 127.0.0.1 > /dev/null 2>&1 &
           for i in $(seq 1 60); do
             if curl -fsS http://127.0.0.1:3000/api/health >/dev/null 2>&1; then echo "server up"; exit 0; fi
             sleep 1
           done
-          cat server.log; exit 1
+          exit 1
 
       - name: Verify (unauthenticated + authenticated sequence)
         env:
           BASE_URL: http://127.0.0.1:3000
-          FRONTEND_ORIGIN: https://staff-portal-dev-v1.vercel.app
+          FRONTEND_ORIGIN: https://portal.example.invalid
           LIVE_USERNAME: e2e-owner
           LIVE_PASSWORD: ${{ env.E2E_PASSWORD }}
           LIVE_NEW_PASSWORD: ${{ env.E2E_NEW_PASSWORD }}
@@ -122,16 +120,17 @@ jobs:
           LIVE_MUTATE: "1"
           LIVE_EXPECT_SAMESITE: None
           LIVE_STRICT: "1"
-          REPORT_JSON: e2e-report.json
-          REPORT_MD: e2e-report.md
-        shell: bash
-        run: node scripts/live-verify.mjs 2>&1 | tee e2e-output.log
-
-      - name: Summarise
-        if: always()
+          REPORT_JSON: /dev/null
+          REPORT_MD: /dev/null
         shell: bash
         run: |
-          if [ -f e2e-report.md ]; then cat e2e-report.md >> "$GITHUB_STEP_SUMMARY"; fi
+          set -o pipefail
+          # Only emit assertion identifiers. Never forward free-form verifier output.
+          node scripts/live-verify.mjs 2>/dev/null | awk '
+            $1 == "[FAIL]" && $2 ~ /^[A-Z][0-9]+[a-z]?$/ { print "HTTP E2E failed assertion: " $2; failures++ }
+            END { print "HTTP E2E reported assertion failures: " failures+0 }
+          '
+
 
   browser:
     name: Real-browser E2E (Chrome - cross-site CORS, cookies, CSRF)
@@ -148,6 +147,8 @@ jobs:
       COOKIE_SAMESITE: none
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-node@v4
         with:
@@ -177,12 +178,12 @@ jobs:
 
       - name: Start the production server
         run: |
-          nohup npm start > server.log 2>&1 &
+          nohup npm start -- --hostname 127.0.0.1 > /dev/null 2>&1 &
           for i in $(seq 1 60); do
             if curl -fsS http://127.0.0.1:3000/api/health >/dev/null 2>&1; then echo "server up"; exit 0; fi
             sleep 1
           done
-          cat server.log; exit 1
+          exit 1
 
       # Test tooling only: kept out of package.json so production installs never carry it.
       - name: Install Playwright (not a project dependency)
@@ -194,14 +195,7 @@ jobs:
         env:
           API_URL: http://127.0.0.1:3000
           BROWSER_USERNAME: browser-owner
-          REPORT_JSON: browser-e2e-report.json
-          REPORT_MD: browser-e2e-report.md
+          REPORT_JSON: /dev/null
+          REPORT_MD: /dev/null
         shell: bash
-        run: node scripts/browser-e2e.mjs 2>&1 | tee browser-output.log
-
-      - name: Summarise
-        if: always()
-        shell: bash
-        run: |
-          if [ -f browser-e2e-report.md ]; then cat browser-e2e-report.md >> "$GITHUB_STEP_SUMMARY"; fi
-
+        run: node scripts/browser-e2e.mjs >/dev/null 2>&1

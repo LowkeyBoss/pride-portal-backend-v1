@@ -62,15 +62,15 @@ describe("evaluation DTO", () => {
     evaluatorId: "staff_b",
     period: "Q4 2026",
     status: "completed" as const,
-    dueAt: new Date("2026-12-01T00:00:00Z"),
-    evaluationDate: new Date("2026-10-01T12:00:00Z"),
+    dueAt: "12-01-2026",
+    evaluationDate: "10-01-2026",
     scores: { moderation: 8, communication: 7, teamwork: 9, activity: 6, judgment: 8 },
     overallScore: 7.6,
     standing: "good",
     strengths: ["reliable"],
     improvements: [],
     notes: "Solid",
-    nextEvaluationDate: new Date("2027-01-01T00:00:00Z"),
+    nextEvaluationDate: "01-01-2027",
     acknowledged: true,
     acknowledgedAt: new Date("2026-10-02T00:00:00Z"),
     archivedAt: null,
@@ -211,14 +211,14 @@ describe("training DTOs", () => {
       startedAt: new Date("2026-09-05T00:00:00Z"),
       completedAt: null,
       assignedBy: "staff_c",
-      dueDate: new Date("2026-10-01T00:00:00Z"),
+      dueDate: "10-01-2026",
       createdAt: new Date("2026-09-01T00:00:00Z"),
       updatedAt: new Date("2026-09-05T00:00:00Z"),
     } as never);
     expect(Object.keys(dto).sort()).toEqual(PROGRESS_KEYS);
     expect(dto.score).toBeNull();
     expect(dto.completedAt).toBeNull();
-    expect(dto.dueDate).toBe("2026-10-01T00:00:00.000Z");
+    expect(dto.dueDate).toBe("10-01-2026");
   });
 
   it("assignment DTO exposes exactly the contract fields", () => {

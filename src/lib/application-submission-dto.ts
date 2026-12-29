@@ -1,3 +1,4 @@
+import { wireAnswers } from "./application-wire";
 import { ApiError, safeJsonObject } from "@/lib/http";
 import { parseSettings, parseQuestions, type ApplicationFormSettingsDto } from "@/lib/applications-dto";
 
@@ -35,6 +36,7 @@ export type ApplicationSubmissionDto = {
   status: ApplicationSubmissionStatus;
   isDemo: boolean;
   submittedAt: string;
+  reviewedAt?: string;
   updatedAt: string;
   updatedBy: string | null;
 };
@@ -43,7 +45,7 @@ export function applicationSubmissionDto(row: Record<string, unknown>): Applicat
   const snapshot = formSnapshot(row.formSnapshot);
   const status = submissionStatus(row.status);
   const source = nonEmpty(row.source ?? snapshot.source, "source");
-  const sourceMetadata = object(row.sourceMetadata ?? snapshot.sourceMetadata, "sourceMetadata");
+  object(row.sourceMetadata ?? snapshot.sourceMetadata, "sourceMetadata");
   const updatedBy = row.updatedBy !== undefined ? nullableText(row.updatedBy, "updatedBy") : nullableText(row.reviewedBy, "updatedBy");
   return {
     id: nonEmpty(row.id, "id"),
@@ -51,15 +53,16 @@ export function applicationSubmissionDto(row: Record<string, unknown>): Applicat
     formVersion: nullableText(row.formVersion ?? null, "formVersion"),
     formSnapshot: snapshot,
     source,
-    sourceMetadata,
+    sourceMetadata: {}, // transport/source diagnostics are not part of a review
     applicantStaffId: row.applicantStaffId !== undefined
       ? nullableText(row.applicantStaffId, "applicantStaffId")
       : nullableText(row.staffId, "applicantStaffId"),
     applicantName: nonEmpty(row.applicantName, "applicantName"),
     applicantEmail: nonEmpty(row.applicantEmail ?? row.applicantContact, "applicantEmail"),
-    answers: object(row.answers, "answers"),
+    answers: wireAnswers(snapshot.questions, object(row.answers, "answers")),
     status,
     isDemo: row.isDemo === undefined ? false : boolean(row.isDemo, "isDemo"),
+    ...(row.reviewedAt ? { reviewedAt: iso(row.reviewedAt, "reviewedAt") } : {}),
     submittedAt: iso(row.submittedAt ?? row.createdAt, "submittedAt"),
     updatedAt: iso(row.updatedAt, "updatedAt"),
     updatedBy,
@@ -77,7 +80,7 @@ function formSnapshot(value: unknown): ApplicationSubmissionDto["formSnapshot"] 
     throw invalid("formSnapshot.settings");
   }
   if (raw.sourceMetadata === null || raw.sourceMetadata === undefined) throw invalid("formSnapshot.sourceMetadata");
-  const sourceMetadata = object(raw.sourceMetadata, "formSnapshot.sourceMetadata");
+  object(raw.sourceMetadata, "formSnapshot.sourceMetadata");
   if (typeof raw.source !== "string" || !raw.source.trim()) throw invalid("formSnapshot.source");
   return {
     id: nonEmpty(raw.id, "formSnapshot.id"),
@@ -88,7 +91,7 @@ function formSnapshot(value: unknown): ApplicationSubmissionDto["formSnapshot"] 
     questions: parsedQuestions,
     settings,
     source: raw.source,
-    sourceMetadata,
+    sourceMetadata: {}, // transport/source diagnostics are not part of a review
   };
 }
 

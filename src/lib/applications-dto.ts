@@ -1,3 +1,4 @@
+import { wireQuestion } from "./application-wire";
 import { ApiError, safeJsonObject } from "@/lib/http";
 
 export const APPLICATION_QUESTION_TYPES = [
@@ -85,7 +86,7 @@ export function parseQuestions(value: unknown, errorCode: "bad_request" | "bad_g
     }
     if (typeof parsed.id !== "string" || !parsed.id.trim()) return fail("questions.id");
     if (typeof parsed.prompt !== "string") return fail("questions.prompt");
-    return parsed;
+    return wireQuestion(parsed);
   });
 }
 

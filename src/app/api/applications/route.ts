@@ -1,3 +1,4 @@
+import { parseInstant } from "@/lib/dates";
 import {
   findById,
   insertDoc,
@@ -105,6 +106,7 @@ export const PATCH = route(async (req: Request) => {
     if (nextOpen && !nextFormId) {
       throw new ApiError("precondition_required", "An active published form is required before applications can be opened.");
     }
+    if (nextOpen && nextFormId) await requirePublishedForm(nextFormId);
     await updateById<ApplicationManagerSettingsDoc>("applicationManagerSettings", APPLICATION_SETTINGS_ID, patch);
     auditAction = "applications.settings_updated";
   } else if (action === "save-form") {
@@ -132,9 +134,11 @@ export const PATCH = route(async (req: Request) => {
     if (!form || !form.historyKey) throw new ApiError("not_found", "Application form not found.");
     const now = new Date();
 
+    if (form.archivedAt && action !== "restore") throw new ApiError("conflict", "Restore archived forms before modifying them.");
     if (action === "publish") {
       await updateById("applications", entityId, {
         formStatus: "published",
+        publishedAt: form.publishedAt ?? now,
         archivedAt: null,
         updatedAt: now,
         updatedBy: actor.realAccount.id,
@@ -256,8 +260,8 @@ function boundedString(value: unknown, field: string, max: number, allowEmpty = 
 function nullableDate(value: unknown, field: string): Date | null {
   if (value === null || value === "") return null;
   if (typeof value !== "string") throw new ApiError("bad_request", `\`${field}\` must be an ISO date string or null.`);
-  const date = new Date(value);
-  if (!Number.isFinite(date.getTime())) throw new ApiError("bad_request", `\`${field}\` must be a valid date.`);
+  const date = parseInstant(value);
+  if (!date) throw new ApiError("bad_request", `\`${field}\` must be a valid date.`);
   return date;
 }
 

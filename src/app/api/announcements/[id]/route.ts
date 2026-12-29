@@ -1,4 +1,4 @@
-import { updateById } from "@/db";
+import { updateById, findById, type AnnouncementDoc } from "@/db";
 import { ApiError, boolValue, enumValue, json, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, requireActor, requirePermission } from "@/lib/auth";
@@ -26,7 +26,9 @@ export const PATCH = route<Ctx>(async (req, ctx) => {
   if (pinned !== undefined) patch.pinned = pinned;
   if (status) {
     patch.status = status;
-    if (status === "published") patch.publishedAt = new Date();
+    const prior = await findById<AnnouncementDoc>("announcements", id);
+    if (status === "published" && !prior?.publishedAt) patch.publishedAt = new Date();
+    patch.archivedAt = status === "archived" ? prior?.archivedAt ?? new Date() : null;
   }
   const row = await updateById("announcements", id, patch);
   if (!row) throw new ApiError("not_found", "Announcement not found.");

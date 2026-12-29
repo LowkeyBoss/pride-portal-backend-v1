@@ -1,3 +1,5 @@
+import { calendarDay } from "@/lib/http";
+import { parseInstant, temporalKey } from "@/lib/dates";
 import {
   deleteOneDoc,
   findById,
@@ -31,6 +33,7 @@ export const GET = route(async (req: Request) => {
 
   const filter: Filter<CalendarEventDoc> = manage ? {} : { archivedAt: null };
   const rows = await findMany<CalendarEventDoc>("calendarEvents", filter, { sort: { startsAt: 1, _id: 1 } });
+  rows.sort((a,b) => temporalKey(a.startsAt).localeCompare(temporalKey(b.startsAt)) || a.id.localeCompare(b.id));
   try {
     return json(req, { events: rows.map((row) => calendarEventDto(row as unknown as Record<string, unknown>, manage)) });
   } catch (error) {
@@ -47,9 +50,10 @@ export const POST = route(async (req: Request) => {
   assertOnlyFields(body, new Set([
     "title", "type", "description", "start", "end", "allDay", "location", "relatedStaffId",
   ]));
-  const start = parseIso(body.start, "start", true) as Date;
-  const end = parseIso(body.end, "end", false);
-  if (end && end < start) throw new ApiError("bad_request", "`end` must not be before `start`.");
+  const allDay = optionalBoolean(body, "allDay") ?? false;
+  const start = eventTime(body.start, "start", allDay);
+  const end = body.end == null ? null : eventTime(body.end, "end", allDay);
+  if (end && temporalKey(end) < temporalKey(start)) throw new ApiError("bad_request", "`end` must not be before `start`.");
   const now = new Date();
   const row = await insertDoc<CalendarEventDoc>("calendarEvents", {
     _id: newId("cal"),
@@ -58,7 +62,7 @@ export const POST = route(async (req: Request) => {
     kind: requiredText(body, "type", 80),
     startsAt: start,
     endsAt: end ?? null,
-    allDay: optionalBoolean(body, "allDay") ?? false,
+    allDay,
     location: nullableText(body, "location", 200) ?? null,
     teamId: null,
     relatedStaffId: nullableText(body, "relatedStaffId", 160) ?? null,
@@ -88,8 +92,10 @@ export const PATCH = route(async (req: Request) => {
   const existing = await findById<CalendarEventDoc>("calendarEvents", id);
   if (!existing) throw new ApiError("not_found", "Event not found.");
 
+  const own = existing.createdBy === actor.realAccount.id && !actor.impersonating && actor.permissions.has("create:calendar");
+  if (!own || action === "restore") requirePermission(actor, "manage:calendar");
   if (action === "archive" || action === "restore") {
-    requirePermission(actor, "manage:calendar");
+    if (action === "archive" && existing.archivedAt) throw new ApiError("conflict", "Event already archived.");
     const row = await updateById("calendarEvents", id, {
       archivedAt: action === "archive" ? new Date() : null,
       updatedAt: new Date(),
@@ -101,7 +107,6 @@ export const PATCH = route(async (req: Request) => {
   }
 
   if (existing.archivedAt) throw new ApiError("not_found", "Event not found.");
-  if (existing.createdBy !== actor.realAccount.id) requirePermission(actor, "manage:calendar");
 
   const patch: Record<string, unknown> = { updatedAt: new Date(), updatedBy: actor.realAccount.id };
   const title = optionalText(body, "title", 200);
@@ -116,23 +121,24 @@ export const PATCH = route(async (req: Request) => {
   }
   const description = optionalText(body, "description", 5000);
   if (description !== undefined) patch.description = description;
-  const start = parseIso(body.start, "start", false);
-  if (start !== undefined) patch.startsAt = start;
-  const end = parseIso(body.end, "end", false);
-  if (end !== undefined) patch.endsAt = end;
-  const allDay = optionalBoolean(body, "allDay");
-  if (allDay !== undefined) patch.allDay = allDay;
+  const allDay = optionalBoolean(body, "allDay") ?? existing.allDay;
+  if (allDay !== existing.allDay && (body.start === undefined || (existing.endsAt && body.end === undefined))) {
+    throw new ApiError("bad_request", "Supply the new start and end when changing event precision.");
+  }
+  if (body.start !== undefined) patch.startsAt = eventTime(body.start, "start", allDay);
+  if (body.end !== undefined) patch.endsAt = body.end === null ? null : eventTime(body.end, "end", allDay);
+  if (body.allDay !== undefined) patch.allDay = allDay;
   const location = nullableText(body, "location", 200);
   if (location !== undefined) patch.location = location;
   const relatedStaffId = nullableText(body, "relatedStaffId", 160);
   if (relatedStaffId !== undefined) patch.relatedStaffId = relatedStaffId;
 
   if (Object.keys(patch).length === 2) throw new ApiError("bad_request", "Provide at least one event field to update.");
-  const nextStart = (patch.startsAt as Date | undefined) ?? existing.startsAt;
+  const nextStart = (patch.startsAt as Date | string | undefined) ?? existing.startsAt;
   const nextEnd = Object.prototype.hasOwnProperty.call(patch, "endsAt")
-    ? patch.endsAt as Date | null
+    ? patch.endsAt as Date | string | null
     : existing.endsAt;
-  if (nextEnd && nextEnd < nextStart) throw new ApiError("bad_request", "`end` must not be before `start`.");
+  if (nextEnd && temporalKey(nextEnd) < temporalKey(nextStart)) throw new ApiError("bad_request", "`end` must not be before `start`.");
 
   const row = await updateById("calendarEvents", id, patch);
   if (!row) throw new ApiError("not_found", "Event not found.");
@@ -180,18 +186,11 @@ function nullableText(body: Record<string, unknown>, key: string, max: number): 
   return optionalText(body, key, max) ?? null;
 }
 
-function parseIso(value: unknown, field: string, required: boolean): Date | null | undefined {
-  if (value === undefined) {
-    if (required) throw new ApiError("bad_request", `\`${field}\` is required.`);
-    return undefined;
-  }
-  if (value === null && field === "end") return null;
-  if (typeof value !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,9})?)?(?:Z|[+-]\d\d:\d\d)$/.test(value)) {
-    throw new ApiError("bad_request", `\`${field}\` must be an ISO date string${field === "end" ? " or null" : ""}.`);
-  }
-  const date = new Date(value);
-  if (!Number.isFinite(date.getTime())) throw new ApiError("bad_request", `\`${field}\` must be a valid ISO date.`);
-  return date;
+function eventTime(value: unknown, field: string, allDay: boolean) {
+  if (allDay) return calendarDay(value, field);
+  const instant = parseInstant(value);
+  if (!instant) throw new ApiError("bad_request", `Invalid ${field}. Timed events require an ISO timestamp with timezone.`);
+  return instant;
 }
 
 function assertOnlyFields(body: Record<string, unknown>, allowed: ReadonlySet<string>): void {

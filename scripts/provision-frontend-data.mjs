@@ -9,14 +9,13 @@
  * Environment
  *   API_URL          backend base URL                (default http://127.0.0.1:3000)
  *   ORIGIN           browser Origin sent with every request
- *                                                         default https://staff-portal-dev-v1.vercel.app
+ *                                                         default https://portal.example.invalid
  *   OWNER_USERNAME   seeded owner username              (default: SEED_OWNER_USERNAME or "owner")
  *   OWNER_PASSWORD   the owner's CURRENT password       (required; never written to a report)
  *   STAFF_PASSWORD   password the synthetic staff accounts are left with
  *                    (required; never written to a report)
- *   OWNER_NEW_PASSWORD  optional: password to rotate the owner to when the
+ *   OWNER_NEW_PASSWORD  required when rotating a fixture owner if the
  *                       account is still flagged `mustChangePassword`
- *   WRITE_ENV=1      rewrite OWNER_NEW_PASSWORD into .env (SEED_OWNER_PASSWORD)
  *   OUT_JSON / OUT_MD  report paths (default arena-artifacts/provision.json/.md)
  *   ONLY=steps,a,b   run only the named steps (see STEPS below)
  *   SKIP=steps,a,b   skip the named steps
@@ -30,11 +29,12 @@
  *   - Reports contain counts, ids and status codes only — no passwords, tokens,
  *     cookie values or connection strings.
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { createHash, randomBytes } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 
-const BASE = (process.env.API_URL || "http://127.0.0.1:3000").replace(/\/+$/, "");
-const ORIGIN = (process.env.ORIGIN || "https://staff-portal-dev-v1.vercel.app").replace(/\/+$/, "");
+import { localTestOrigin } from "./local-test-origin.mjs";
+const BASE = localTestOrigin(process.env.API_URL || "http://127.0.0.1:3000");
+const ORIGIN = (process.env.ORIGIN || "https://portal.example.invalid").replace(/\/+$/, "");
 const OWNER_USERNAME = (process.env.OWNER_USERNAME || process.env.SEED_OWNER_USERNAME || "owner").trim();
 const OWNER_PASSWORD = process.env.OWNER_PASSWORD || "";
 const STAFF_PASSWORD = process.env.STAFF_PASSWORD || "";
@@ -93,7 +93,7 @@ function step(name, fn) {
     })
     .catch((err) => {
       report.steps.push({ name, status: "fail", ms: Date.now() - started, error: String(err?.message ?? err).slice(0, 400) });
-      log("fail", String(err?.message ?? err));
+      log("fail", "Step failed; no response content is recorded");
     });
 }
 
@@ -144,7 +144,7 @@ async function raw(method, path, { body, token, headers = {}, expect = null } = 
     json = null;
   }
   if (expect !== null && res.status !== expect) {
-    const err = new Error(`${method} ${path} -> HTTP ${res.status} ${text.slice(0, 300)}`);
+    const err = new Error(`${method} ${path} -> HTTP ${res.status}`);
     err.status = res.status;
     err.body = json;
     err.text = text;
@@ -184,7 +184,7 @@ class Client {
       token: this.token,
     });
     if (res.status !== 200) {
-      throw new Error(`password change for ${this.username} failed: HTTP ${res.status} ${res.text.slice(0, 200)}`);
+      throw new Error(`password change for ${this.username} failed: HTTP ${res.status}`);
     }
     // The change rotates tokenVersion, so every previous credential is dead.
     return Client.login(this.username, next);
@@ -227,14 +227,13 @@ async function main() {
     };
     log("info", `owner session established (rank ${owner.rank}, ${owner.staffCode})`);
     if (owner.mustChangePassword) {
-      const next = OWNER_NEW_PASSWORD || `${randomBytes(9).toString("base64url")}7q`;
+      if (!OWNER_NEW_PASSWORD) throw new Error("Require a private replacement credential before rotating the fixture Owner");
+      const next = OWNER_NEW_PASSWORD;
       log("info", "owner still has mustChangePassword=true — rotating through POST /auth/password (the real first-login flow)");
       owner = await owner.changePassword(OWNER_PASSWORD, next);
       report.owner.passwordRotated = true;
       report.owner.newPasswordIsSecret = true;
-      if (process.env.WRITE_ENV === "1") writeEnvPassword(next);
-      // Printed for the operator running this script; never stored in a report.
-      console.log(`\nOWNER_NEW_PASSWORD=${next}\n`);
+      log("info", "temporary credential rotated");
     }
     clients.owner = owner;
   });
@@ -275,7 +274,7 @@ async function main() {
       const created = res.json;
       log("info", `created ${plan.username} as ${plan.role} (${created.modId})`);
       tally("staff");
-      report.accounts.push({ username: plan.username, role: plan.role, id: created.staff, modId: created.modId });
+      report.accounts.push({ username: plan.username, role: plan.role, id: typeof created.staff === "string" ? created.staff : created.staff?.id, modId: created.modId });
     }
   });
 
@@ -937,7 +936,7 @@ async function main() {
     // public submissions through the unauthenticated contract
     const pub = await raw("GET", "/api/public/applications");
     if (pub.status !== 200 || !pub.json?.form) {
-      log("fail", `GET /public/applications returned ${pub.status} — the public contract shape is not satisfied`, { body: pub.text?.slice(0, 200) });
+      log("fail", `GET /public/applications returned ${pub.status} — the public contract shape is not satisfied`, { status: pub.status });
     } else {
       report.publicApplicationShape = {
         open: pub.json.open,
@@ -963,7 +962,7 @@ async function main() {
           body: { applicantName: name, applicantEmail: `${name.toLowerCase().replace(/[^a-z0-9]+/g, ".")}@example.invalid`, answers },
         });
         if (res.status !== 200 && res.status !== 201) {
-          log("fail", `public submission ${name} failed: HTTP ${res.status}`, { detail: res.text?.slice(0, 200) });
+          log("fail", `public submission ${name} failed: HTTP ${res.status}`);
           continue;
         }
         tally("applicationSubmissions");
@@ -978,7 +977,7 @@ async function main() {
           body: { id: targets[i].id, status: wanted[i] },
         });
         if (res.status !== 200) {
-          log("fail", `submission status ${wanted[i]} failed: HTTP ${res.status}`, { detail: res.text?.slice(0, 200) });
+          log("fail", `submission status ${wanted[i]} failed: HTTP ${res.status}`);
           continue;
         }
         tally("applicationStatusChanges");
@@ -1009,7 +1008,7 @@ async function main() {
         headers: { "If-Match": current.json.revision ?? revision },
       });
       if (res.status !== 200) {
-        log("fail", `permission override ${o.permission}/${o.effect} failed: HTTP ${res.status}`, { detail: res.text?.slice(0, 200) });
+        log("fail", `permission override ${o.permission}/${o.effect} failed: HTTP ${res.status}`);
         continue;
       }
       tally("permissionOverrides");
@@ -1091,7 +1090,7 @@ async function main() {
       const res = await clients.owner.call("GET", path);
       const ok = res.status === 200 && predicate(res.json ?? {});
       report.envelopeChecks.push({ label, path, status: res.status, ok });
-      if (!ok) log("fail", `${label} FAILED`, { status: res.status, body: (res.text ?? "").slice(0, 200) });
+      if (!ok) log("fail", `${label} FAILED`, { status: res.status });
     }
     const pubRes = await raw("GET", "/api/public/applications");
     const pubOk =
@@ -1101,26 +1100,8 @@ async function main() {
       ("opensAt" in (pubRes.json ?? {})) &&
       (pubRes.json?.form === null || typeof pubRes.json?.form === "object");
     report.envelopeChecks.push({ label: "GET /public/applications -> {open,closedMessage,opensAt,form}", path: "/api/public/applications", status: pubRes.status, ok: pubOk });
-    if (!pubOk) log("fail", "public application contract envelope mismatch", { body: (pubRes.text ?? "").slice(0, 200) });
+    if (!pubOk) log("fail", "public application contract envelope mismatch", { status: pubRes.status });
   });
-}
-
-/* ------------------------------ env rewrite ------------------------------ */
-
-function writeEnvPassword(next) {
-  const path = process.env.ENV_FILE || ".env";
-  try {
-    const text = readFileSync(path, "utf8");
-    const updated = text.replace(/^(\s*SEED_OWNER_PASSWORD=).*$/m, `$1${next}`);
-    if (updated === text && !/^(\s*SEED_OWNER_PASSWORD=)/m.test(text)) {
-      writeFileSync(path, `${text.trimEnd()}\nSEED_OWNER_PASSWORD=${next}\n`, { mode: 0o600 });
-    } else {
-      writeFileSync(path, updated, { mode: 0o600 });
-    }
-    log("info", `wrote the rotated owner password into ${path} (never committed)`);
-  } catch (err) {
-    log("warn", `could not update ${path}: ${err.message}`);
-  }
 }
 
 /* --------------------------------- run ---------------------------------- */
@@ -1129,7 +1110,7 @@ const started = Date.now();
 try {
   await main();
 } catch (err) {
-  log("fail", `provisioning aborted: ${err?.message ?? err}`);
+  log("fail", "Provisioning aborted");
   report.aborted = true;
 } finally {
   report.durationMs = Date.now() - started;

@@ -1,0 +1,208 @@
+{
+  "staffAccounts": [
+    "standingHistory[].date",
+    "staffStatusSince",
+    "statusSince",
+    "staffSince",
+    "birthYear",
+    "birthday",
+    "joinedAt",
+    "lastActiveAt",
+    "archivedAt",
+    "createdAt",
+    "updatedAt",
+    "settings.updatedAt"
+  ],
+  "staffSessions": [
+    "createdAt",
+    "lastSeenAt",
+    "absoluteExpiresAt",
+    "revokedAt",
+    "impersonationStartedAt"
+  ],
+  "loginEvents": [
+    "createdAt"
+  ],
+  "rateLimitHits": [
+    "windowStart",
+    "expiresAt"
+  ],
+  "permissionOverrides": [
+    "createdAt",
+    "updatedAt"
+  ],
+  "permissionRevisions": [
+    "updatedAt"
+  ],
+  "auditLogs": [
+    "createdAt"
+  ],
+  "staffActivity": [
+    "createdAt"
+  ],
+  "staffRecords": [
+    "resolvedAt",
+    "acknowledgedAt",
+    "reviewAt",
+    "occurredAt",
+    "followUpAt",
+    "archivedAt",
+    "createdAt",
+    "updatedAt"
+  ],
+  "staffHistory": [
+    "occurredAt",
+    "archivedAt",
+    "createdAt",
+    "updatedAt"
+  ],
+  "evaluationTemplates": [
+    "archivedAt",
+    "createdAt",
+    "updatedAt"
+  ],
+  "evaluations": [
+    "dueAt",
+    "evaluationDate",
+    "nextEvaluationDate",
+    "acknowledgedAt",
+    "archivedAt",
+    "createdAt",
+    "updatedAt"
+  ],
+  "evaluationSchedules": [
+    "nextDueAt",
+    "lastCompletedAt",
+    "archivedAt",
+    "createdAt",
+    "updatedAt"
+  ],
+  "trainingTracks": [
+    "archivedAt",
+    "createdAt",
+    "updatedAt"
+  ],
+  "trainingModules": [
+    "archivedAt",
+    "createdAt",
+    "updatedAt"
+  ],
+  "trainingProgress": [
+    "startedAt",
+    "completedAt",
+    "dueDate",
+    "createdAt",
+    "updatedAt"
+  ],
+  "trainingAssignments": [
+    "assignedAt",
+    "dueDate",
+    "completedAt",
+    "unassignedAt",
+    "createdAt",
+    "updatedAt",
+    "events[].at"
+  ],
+  "documents": [
+    "publishedAt",
+    "lastReviewedAt",
+    "collaboratorDrafts[].baseDocumentUpdatedAt",
+    "collaboratorDrafts[].updatedAt",
+    "collaboratorDrafts[].createdAt",
+    "archivedAt",
+    "createdAt",
+    "updatedAt"
+  ],
+  "documentRevisions": [
+    "createdAt"
+  ],
+  "documentCollaborators": [
+    "acknowledgedAt",
+    "createdAt"
+  ],
+  "documentBookmarks": [
+    "createdAt"
+  ],
+  "teams": [
+    "archivedAt",
+    "createdAt",
+    "updatedAt"
+  ],
+  "teamMembers": [
+    "createdAt"
+  ],
+  "teamBulletins": [
+    "archivedAt",
+    "createdAt",
+    "updatedAt"
+  ],
+  "commendations": [
+    "archivedAt",
+    "createdAt"
+  ],
+  "announcements": [
+    "publishedAt",
+    "archivedAt",
+    "createdAt",
+    "updatedAt"
+  ],
+  "announcementReads": [
+    "readAt"
+  ],
+  "requests": [
+    "resolvedAt",
+    "archivedAt",
+    "createdAt",
+    "updatedAt"
+  ],
+  "suggestions": [
+    "archivedAt",
+    "createdAt",
+    "updatedAt"
+  ],
+  "suggestionVotes": [
+    "createdAt"
+  ],
+  "calendarEvents": [
+    "startsAt",
+    "endsAt",
+    "archivedAt",
+    "createdAt",
+    "updatedAt"
+  ],
+  "notifications": [
+    "readAt",
+    "createdAt"
+  ],
+  "changelogs": [
+    "releasedAt",
+    "recordedAt",
+    "archivedAt",
+    "createdAt",
+    "updatedAt"
+  ],
+  "applications": [
+    "archivedAt",
+    "createdAt",
+    "updatedAt"
+  ],
+  "applicationSubmissions": [
+    "reviewedAt",
+    "submittedAt",
+    "createdAt",
+    "updatedAt"
+  ],
+  "applicationManagerSettings": [
+    "opensAt",
+    "updatedAt"
+  ],
+  "profileLinks": [
+    "createdAt",
+    "updatedAt"
+  ],
+  "backgrounds": [
+    "archivedAt",
+    "createdAt",
+    "updatedAt"
+  ]
+}

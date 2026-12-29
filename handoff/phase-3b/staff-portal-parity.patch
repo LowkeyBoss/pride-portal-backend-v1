@@ -1,0 +1,630 @@
+--- /dev/null
++++ b/drizzle/0010_explicit_permission_grants.sql
+@@ -0,0 +1,2 @@
++-- Existing allows deliberately remain unmarked; never convert an implicit termination grant.
++ALTER TABLE permission_overrides ADD COLUMN IF NOT EXISTS permission_granted_at timestamptz;
+--- a/drizzle/meta/_journal.json
++++ b/drizzle/meta/_journal.json
+@@ -71,6 +71,13 @@
+       "when": 1790810000000,
+       "tag": "0009_user_backgrounds",
+       "breakpoints": true
++    },
++    {
++      "idx": 10,
++      "version": "7",
++      "when": 1790810000001,
++      "tag": "0010_explicit_permission_grants",
++      "breakpoints": true
+     }
+   ]
+ }
+--- a/src/app/api/applications/privacy/route.ts
++++ b/src/app/api/applications/privacy/route.ts
+@@ -7,30 +7,28 @@
+ 
+ /** A member's own application-history visibility preference; never accepts a target id. */
+ export const GET = protectedEndpoint(async (request) => {
+-  const auth = await authorize(request, "view:profile");
+-  // Normal impersonation hides this; master shows subject's actual setting.
+-  if (auth.impersonating && auth.impersonationMode !== "master") return NextResponse.json({ showHistory: false, editable: false });
+-  const userId = auth.impersonating ? auth.subject.id : auth.actor.id;
++  const auth = await authorize(request, "view:settings");
++  // Consent is subject-owned. Never read or change it through impersonation.
++  if (auth.impersonating || auth.invalidImpersonation) return NextResponse.json({ showHistory: false, editable: false });
++  const userId = auth.actor.id;
+   const privacy = await getOwnApplicationPrivacy(userId);
+-  return NextResponse.json({ ...privacy, editable: !auth.impersonating || auth.impersonationMode === "master" });
++  return NextResponse.json({ ...privacy, editable: auth.permissions.includes("manage:application_privacy") });
+ });
+ 
+ export const PUT = protectedEndpoint(async (request) => {
+-  const auth = await authorize(request, "view:profile", { mutation: true });
++  const auth = await authorize(request, "manage:application_privacy", { mutation: true });
++  if (auth.impersonating || auth.invalidImpersonation) throw new AccessError(403,"forbidden","Privacy preferences require your own session.");
+   const body = await jsonObject(request);
++  if (Object.keys(body).some(k=>k!=="showHistory")) throw new AccessError(400,"invalid_input","Unexpected privacy field.");
+   if (typeof body.showHistory !== "boolean") throw new AccessError(400, "invalid_input", "Choose whether application history can appear on your profile.");
+-  const effectiveUserId = auth.impersonating && auth.impersonationMode === "master" ? auth.subject.id : auth.actor.id;
++  const effectiveUserId = auth.actor.id;
+   const privacy = await setOwnApplicationPrivacy(effectiveUserId, body.showHistory);
+   await writeAudit({
+     actorId: auth.actor.id,
+     actorName: auth.actor.displayName,
+     action: "application.privacy_changed",
+-    summary: auth.impersonating && auth.impersonationMode === "master" ? `${body.showHistory ? "Enabled" : "Disabled"} application history for ${auth.subject.displayName} via master impersonation` : `${body.showHistory ? "Enabled" : "Disabled"} application history on own profile`,
+-    detail: auth.impersonating ? JSON.stringify({ mode: auth.impersonationMode, impersonationId: auth.impersonationId, targetId: auth.subject.id }) : null,
+-    targetType: "staff",
+-    targetId: effectiveUserId,
+-    targetName: auth.impersonating ? auth.subject.displayName : null,
+-    impersonating: auth.impersonating ? auth.subject.id : null,
++    summary: `${body.showHistory ? "Enabled" : "Disabled"} application history on own profile`,
++    detail:null, targetType:"staff", targetId:effectiveUserId, targetName:null, impersonating:null,
+   });
+-  return NextResponse.json({ ...privacy, editable: true });
++  return NextResponse.json({ ok:true, ...privacy, editable: true });
+ });
+--- a/src/app/api/audit/route.ts
++++ b/src/app/api/audit/route.ts
+@@ -1,4 +1,4 @@
+-import { desc } from "drizzle-orm";
++import { and,desc,sql } from "drizzle-orm";
+ import { NextResponse } from "next/server";
+ import { getDb } from "@/db";
+ import { auditLogs } from "@/db/schema";
+@@ -13,7 +13,10 @@
+   if (!Number.isInteger(limit) || limit < 1 || limit > 800) throw new AccessError(400, "invalid_input", "Limit must be between 1 and 800.");
+   const canViewIp = auth.permissions.includes("view:ip_details");
+   // Explicit projection: never serialize a DB row with arbitrary new fields.
+-  const rows = await getDb().select({ id: auditLogs.id, at: auditLogs.at, actorId: auditLogs.actorId, actorName: auditLogs.actorName, impersonating: auditLogs.impersonating, action: auditLogs.action, targetType: auditLogs.targetType, targetId: auditLogs.targetId, targetName: auditLogs.targetName, severity: auditLogs.severity, summary: auditLogs.summary, detail: auditLogs.detail, ...(canViewIp ? { ip: auditLogs.ip } : {}) }).from(auditLogs).orderBy(desc(auditLogs.at), desc(auditLogs.id)).limit(limit);
+-  const entries = rows.map((row) => ({ ...row, at: row.at.toISOString(), severity: ["info", "notice", "warning", "critical"].includes(row.severity) ? row.severity : "info" }));
++  const rows = await getDb().select({ id: auditLogs.id, at: auditLogs.at, actorId: auditLogs.actorId, actorName: auditLogs.actorName, impersonating: auditLogs.impersonating, action: auditLogs.action, targetType: auditLogs.targetType, targetId: auditLogs.targetId, targetName: auditLogs.targetName, severity: auditLogs.severity, summary: auditLogs.summary, detail: auditLogs.detail, ...(canViewIp ? { ip: auditLogs.ip } : {}) }).from(auditLogs).where(and(
++    auth.permissions.includes("view:application_submissions") && !auth.impersonating ? undefined : sql`${auditLogs.action} NOT IN ('application.submitted','application.submission_updated')`,
++    auth.actor.rank==='owner' && !auth.impersonating ? undefined : sql`${auditLogs.action} NOT IN ('application.history_viewed','application.history_viewed_bypass','application.privacy_changed')`,
++  )).orderBy(desc(auditLogs.at), desc(auditLogs.id)).limit(limit);
++  const entries = rows.map((row) => ({ ...row, ...(row.action.startsWith('application.') ? { detail:null,ip:undefined,targetName:null } : {}), at: row.at.toISOString(), severity: ["info", "notice", "warning", "critical"].includes(row.severity) ? row.severity : "info" }));
+   return NextResponse.json({ entries: canViewIp ? entries : redactNetworkData(entries), window: { limit, description: "Most recent events; not an all-time archive." } });
+ });
+--- a/src/app/api/auth/sessions/route.ts
++++ b/src/app/api/auth/sessions/route.ts
+@@ -83,6 +83,8 @@
+   const actor = auth.actor;
+   const actorRank = actor.rank as Role;
+   const body = await jsonObject(request);
++  if(body.status === "terminated" && auth.impersonating) throw new AccessError(403,"forbidden","Termination is unavailable during impersonation.");
++  if (body.status === "terminated") assertPermission(auth, "manage:staff_termination");
+   if (body.status !== undefined) assertPermission(auth, "manage:account_status");
+   if (body.rotateToken !== undefined) {
+     if (body.rotateToken !== true) throw new AccessError(400, "invalid_input", "Invalid rotation flag.");
+@@ -98,6 +100,8 @@
+   const [target] = await getDb().select().from(staffAccounts).where(eq(staffAccounts.id, body.staffId)).limit(1);
+   if (!target) return NextResponse.json({ error: "Staff member not found." }, { status: 404 });
+ 
++  if (body.status === "terminated" && target.rank === "owner") throw new AccessError(403,"forbidden","The Owner cannot be terminated.");
++
+   // Rank ceiling: administrators cannot act at or above their own rank.
+   if (!canManageRole(actorRank, target.rank as Role)) {
+     await writeAudit({ actorId: actor.id, actorName: actor.displayName, action: "auth.admin_denied", severity: "warning", summary: `Denied account administration for ${target.displayName} — above actor's rank`, targetType: "staff", targetId: target.id, targetName: target.displayName });
+--- a/src/app/api/permissions/route.ts
++++ b/src/app/api/permissions/route.ts
+@@ -1,5 +1,6 @@
++import { assignmentRestriction, permissionGroup, TERMINATION } from "@/lib/server-policy";
+ import { randomUUID } from "node:crypto";
+-import { and, eq, sql } from "drizzle-orm";
++import { and, eq, inArray, sql } from "drizzle-orm";
+ import { NextResponse } from "next/server";
+ import { getDb } from "@/db";
+ import { auditLogs, permissionOverrides, staffAccounts } from "@/db/schema";
+@@ -34,7 +35,7 @@
+         if (typeof body.id !== "string" || body.id.length > 128) throw new AccessError(400, "invalid_input", "Provide an override ID.");
+         const existing = auth.overrides.find((o) => o.id === body.id);
+         if (!existing) throw new AccessError(404, "not_found", "Override not found.");
+-        await tx.delete(permissionOverrides).where(and(eq(permissionOverrides.scope, existing.scope), eq(permissionOverrides.target, existing.target), eq(permissionOverrides.permission, existing.permission)));
++        await tx.delete(permissionOverrides).where(and(eq(permissionOverrides.scope, existing.scope), eq(permissionOverrides.target, existing.target), inArray(permissionOverrides.permission, permissionGroup(existing.permission))));
+         target = existing.target;
+         summary = `Removed ${existing.scope} override for ${existing.permission}`;
+       }
+@@ -42,15 +43,23 @@
+       const { scope, target: targetId, permission, effect, note } = body;
+       if ((scope !== "rank" && scope !== "user") || typeof targetId !== "string" || !targetId || targetId.length > 128 || !isPermission(permission) || (effect !== "allow" && effect !== "deny") || (note !== undefined && note !== null && (typeof note !== "string" || note.length > 1000))) throw new AccessError(400, "invalid_input", "Invalid permission override.");
+       if (OWNER_ONLY.includes(permission)) throw new AccessError(400, "owner_only", "Owner-only authority cannot be delegated or revoked.");
++      let rank;
+       if (scope === "rank") {
+         if (!isRole(targetId) || targetId === "owner") throw new AccessError(400, "invalid_input", "Choose a non-Owner rank.");
++        rank = targetId;
+       } else {
+-        const [account] = await tx.select({ rank: staffAccounts.rank }).from(staffAccounts).where(eq(staffAccounts.id, targetId));
++        const [account] = await tx.select({ rank: staffAccounts.rank, status: staffAccounts.status, pending: staffAccounts.mustChangePassword }).from(staffAccounts).where(eq(staffAccounts.id, targetId));
+         if (!account) throw new AccessError(404, "not_found", "Account not found.");
++        rank = account.rank;
++        if (effect === "allow" && (account.status !== "active" || account.pending)) throw new AccessError(403,"forbidden","Choose an active member who has completed first login.");
+         if (account.rank === "owner") throw new AccessError(400, "owner_only", "Owner authority cannot be overridden.");
+       }
+-      await tx.delete(permissionOverrides).where(and(eq(permissionOverrides.scope, scope), eq(permissionOverrides.target, targetId), eq(permissionOverrides.permission, permission)));
+-      await tx.insert(permissionOverrides).values({ id: randomUUID(), scope, target: targetId, permission, effect, note: typeof note === "string" ? note.trim() || null : null, updatedBy: auth.actor.id, updatedAt: new Date() });
++      if (!isRole(rank)) throw new AccessError(400, "invalid_input", "Unknown rank.");
++      const reason = assignmentRestriction(rank, scope, permission, effect);
++      if (reason) throw new AccessError(403, "forbidden", reason);
++      if (scope === 'rank' && permission === TERMINATION) await tx.delete(permissionOverrides).where(and(eq(permissionOverrides.scope, 'user'), eq(permissionOverrides.permission, TERMINATION)));
++      await tx.delete(permissionOverrides).where(and(eq(permissionOverrides.scope, scope), eq(permissionOverrides.target, targetId), inArray(permissionOverrides.permission, permissionGroup(permission))));
++      await tx.insert(permissionOverrides).values({ id: randomUUID(), scope, target: targetId, permission, effect, permissionGrantedAt: effect === "allow" ? new Date() : null, note: typeof note === "string" ? note.trim() || null : null, updatedBy: auth.actor.id, updatedAt: new Date() });
+       target = targetId;
+       detail = typeof note === "string" ? note : null;
+       summary = `${effect === "allow" ? "Granted" : "Denied"} ${permission} for ${scope} ${targetId}`;
+--- a/src/app/api/staff/[id]/applications/route.ts
++++ b/src/app/api/staff/[id]/applications/route.ts
+@@ -1,5 +1,5 @@
+ import { NextResponse } from "next/server";
+-import { assertPermission, authorize, protectedEndpoint } from "@/server/authorization";
++import { AccessError, authorize, protectedEndpoint } from "@/server/authorization";
+ import { getApplicationProfileHistory, authorizeApplicationHistory, recordApplicationHistoryRead } from "@/server/applications-service";
+ import { loadAccount } from "@/server/staff-service";
+ 
+@@ -10,9 +10,14 @@
+   const auth = await authorize(request);
+   const segments = new URL(request.url).pathname.split("/").filter(Boolean);
+   const id = decodeURIComponent(segments.at(-2) ?? "");
+-  if (auth.actor.id !== id) assertPermission(auth, "view:directory");
++  let decision;
++  try { decision = await authorizeApplicationHistory(auth, id); }
++  catch (error) {
++    if (error instanceof AccessError && error.code === "privacy_restricted") return NextResponse.json({applications:[],self:false,visible:false});
++    throw error;
++  }
+   await loadAccount(id);
+-  const { access, self } = await authorizeApplicationHistory(auth, id);
++  const {access,self}=decision;
+   const applications = await getApplicationProfileHistory(id);
+   await recordApplicationHistoryRead(auth, id, access);
+   return NextResponse.json({ applications, self, visible: true });
+--- a/src/app/api/staff/administration/route.ts
++++ b/src/app/api/staff/administration/route.ts
+@@ -67,8 +67,11 @@
+   }
+ 
+   if (action === "remove") {
++    if(auth.impersonating) throw new AccessError(403,"forbidden","Termination is unavailable during impersonation.");
++    requirePermission(auth, "manage:staff_termination");
+     requirePermission(auth, "manage:staff");
+     const target = await loadAccount(body.staffId);
++    if (target.rank === "owner") throw new AccessError(403,"forbidden","The Owner cannot be terminated.");
+     assertCeiling(auth, target, "remove");
+     if (target.id === auth.actor.id) throw new AccessError(400, "invalid_input", "You can't remove your own account.");
+     const note = typeof body.note === "string" ? body.note.trim().slice(0, 500) : "";
+--- a/src/components/domain/manager-policy.tsx
++++ b/src/components/domain/manager-policy.tsx
+@@ -3,7 +3,7 @@
+ import {IS_PRODUCTION} from '@/config/app.config';
+ import {mockManagerPolicy} from '@/services/mock/manager-policy';
+ import {loadManagerPolicy as externalPolicy,type ManagerPolicy} from '@/services/api/permissions';
+-import {assignableApplicationRight} from "@/lib/server-policy";
++import {assignmentRestriction} from "@/lib/server-policy";
+ import {ROLE_META} from '@/lib/permissions';
+ import type {Role} from '@/lib/types';
+ import {Button} from '@/components/ui/button';
+@@ -26,6 +26,6 @@
+   return <div className="space-y-5"><Card><h2>Staff access policy</h2><p>Owner access cannot be removed. Only the Owner may terminate an Admin or archive or delete a changelog. Admin termination grants apply only to lower ranks.</p><Button disabled={busy} onClick={refresh}>Refresh policy</Button>{error&&<p role="alert">{error}</p>}
+   {policy&&<><label>Scope <select value={scope} onChange={e=>setScope(e.target.value as typeof scope)}><option value="rank">Rank</option><option value="user">Individual</option></select></label>{scope==='rank'?<label>Rank <select value={rank} onChange={e=>setRank(e.target.value as Role)}>{policy.ranks.map(r=><option key={r} value={r}>{ROLE_META[r].label}</option>)}</select></label>:<label>Staff member <select value={staff} onChange={e=>setStaff(e.target.value)}><option value="">Select staff</option>{policy.members.map(m=><option key={m.id} value={m.id}>{m.displayName} · {ROLE_META[m.role].label}</option>)}</select></label>}
+   <p>Admins currently authorized to terminate lower staff: {policy.members.filter(m=>m.role==='admin'&&m.effective.includes('manage:staff_termination')).map(m=>m.displayName).join(', ')||'None'}</p></>}</Card>
+-  {policy&&role&&policy.catalog.map(group=><Card key={group.id}><h3>{group.label}</h3>{group.items.map(p=>{const keys=policy.aliases[p.id]??[p.id];const override=policy.overrides.find(o=>o.target===target&&o.scope===scope&&keys.includes(o.permission));const inherited=(scope==='rank'?policy.baseline:policy.effectiveByRank)[role].includes(p.id);const granted=(scope==='rank'?policy.effectiveByRank[role]:member?.effective)?.includes(p.id);return <div className="border-b border-border py-3" key={p.id}><label>{p.id} <select disabled={busy||role==='owner'||policy.ownerOnly.includes(p.id)||(policy.adminOnly.includes(p.id)&&role!=='admin')} value={override?.effect??'inherit'} onChange={e=>void set(p.id,e.target.value,override?.id)}><option value="inherit">Inherit</option><option value="allow" disabled={!assignableApplicationRight(role,scope,p.id)}>Grant</option><option value="deny">Revoke</option></select></label><p>Inherited: {inherited?'allowed':'denied'} · Effective: {granted?'allowed':'denied'}{override&&` · ${name(override.updatedBy??'Unknown issuer')} · ${new Date(override.updatedAt).toLocaleString()}`}</p></div>})}</Card>)}
++  {policy&&role&&policy.catalog.map(group=><Card key={group.id}><h3>{group.label}</h3>{group.items.map(p=>{const keys=policy.aliases[p.id]??[p.id];const override=policy.overrides.filter(o=>o.target===target&&o.scope===scope&&keys.includes(o.permission)).sort((a,b)=>Number(b.effect==='deny')-Number(a.effect==='deny'))[0];const inherited=(scope==='rank'?policy.baseline:policy.effectiveByRank)[role].includes(p.id);const reason=scope==='user' && member && (member.status!=='active'||member.pending) ? 'Grants require an active member who has completed first login.' : assignmentRestriction(role,scope,p.id,'allow');const granted=(scope==='rank'?policy.effectiveByRank[role]:member?.effective)?.includes(p.id);return <div className="border-b border-border py-3" key={p.id}><label>{p.id} <select disabled={busy||role==='owner'||policy.ownerOnly.includes(p.id)||(policy.adminOnly.includes(p.id)&&role!=='admin')} value={override?.effect??'inherit'} onChange={e=>void set(p.id,e.target.value,override?.id)}><option value="inherit">Inherit</option><option value="allow" disabled={!!reason}>Grant</option><option value="deny">Revoke</option></select></label>{reason&&<p>{reason}</p>}<p>Inherited: {inherited?'allowed':'denied'} · Effective: {granted?'allowed':'denied'}{override&&` · ${name(override.updatedBy??'Unknown issuer')} · ${new Date(override.updatedAt).toLocaleString()}`}</p></div>})}</Card>)}
+   {policy&&<Card><h3>Latest policy changes</h3>{policy.history.map(h=><p key={h.id}>{new Date(h.createdAt).toLocaleString()} · {name(h.actorId)} · {h.action} · {name(h.entityId)} · {String(h.metadata.permission??'')} {String(h.metadata.effect??'')}</p>)}</Card>}</div>;
+ }
+--- a/src/db/schema.ts
++++ b/src/db/schema.ts
+@@ -101,6 +101,7 @@
+     /** Role key or staff id. */
+     target: text("target").notNull(),
+     permission: text("permission").notNull(),
++    permissionGrantedAt: timestamp("permission_granted_at", { withTimezone: true }),
+     /** allow | deny */
+     effect: text("effect").notNull(),
+     note: text("note"),
+--- /dev/null
++++ b/src/lib/application-response.ts
+@@ -0,0 +1,13 @@
++import type { ApplicationForm, ApplicationFormSnapshot, ApplicationFormSettings, ApplicationQuestion } from './applications';
++import { wireFields, wireQuestion } from './application-wire';
++
++export function publicSnapshotFields(form: Partial<ApplicationFormSnapshot>): ApplicationFormSnapshot {
++  return {
++    ...wireFields(form,['id','historyKey','versionLabel','title','description','source']), sourceMetadata: {},
++    questions: (Array.isArray(form.questions) ? form.questions.map(wireQuestion) : []) as unknown as ApplicationQuestion[],
++    settings: wireFields(form.settings,['introMessage','confirmationMessage','allowMultipleSubmissions']) as unknown as ApplicationFormSettings,
++  } as ApplicationFormSnapshot;
++}
++export function managerForm(form: ApplicationForm): ApplicationForm {
++  return { ...publicSnapshotFields(form), status:form.status,isDemo:form.isDemo,createdBy:form.createdBy,createdAt:form.createdAt,updatedAt:form.updatedAt,publishedAt:form.publishedAt,archivedAt:form.archivedAt };
++}
+--- /dev/null
++++ b/src/lib/application-wire.ts
+@@ -0,0 +1,17 @@
++/** Response-only allowlists: never rewrite archival/import records to redact a response. */
++const scalar = (v: unknown) => typeof v === 'string' || typeof v === 'boolean' || typeof v === 'number' || v === null;
++export function wireFields(value: unknown, keys: readonly string[]): Record<string, unknown> {
++  if (!value || typeof value !== 'object') return {};
++  return Object.fromEntries(Object.entries(value).filter(([key, v]) => keys.includes(key) && scalar(v)));
++}
++export function wireQuestion(value: unknown): Record<string, unknown> {
++  const row = wireFields(value, ['id','type','prompt','required','helpText','placeholder','minLength','maxLength','min','max','minSelections','maxSelections']);
++  if (value && typeof value === 'object' && 'options' in value && Array.isArray(value.options)) {
++    row.options = value.options.map(v => typeof v === 'string' ? v : wireFields(v, ['id','label','description']));
++  }
++  return row;
++}
++export function wireAnswers(questions: readonly {id?: unknown}[], answers: Record<string, unknown>) {
++  const ids = new Set(questions.map(q => q.id));
++  return Object.fromEntries(Object.entries(answers).filter(([key, v]) => ids.has(key) && (scalar(v) || (Array.isArray(v) && v.every(x => typeof x === 'string')))));
++}
+--- a/src/lib/server-policy.ts
++++ b/src/lib/server-policy.ts
+@@ -504,6 +504,18 @@
+   return rank === "owner" || rank === "admin" || (rank === "senior_mod" && scope === "user");
+ }
+ 
++/** Validate policy writes using the same absolute boundaries as effective reads. */
++export function assignmentRestriction(rank: Rank, scope: Override['scope'], permission: string, effect: Override['effect']): string | null {
++  if (!isKnownPermission(permission)) return 'Unknown permission key.';
++  if (rank === 'owner') return 'The Owner always has full access.';
++  if (OWNER_ONLY.includes(permission)) return 'This authority is permanently Owner-only.';
++  if (permission === TERMINATION && rank !== 'admin') return 'Only Admins may receive delegated termination authority, for lower ranks only.';
++  if (effect === 'allow' && !assignableApplicationRight(rank, scope, permission)) return rank === 'senior_mod'
++    ? 'Identifiable application access requires an individual Senior Moderator grant, not a rank grant.'
++    : 'This rank cannot receive identifiable application access.';
++  return null;
++}
++
+ export function computeEffectivePermissions(rank: Rank, overrides: Override[]): Set<string> {
+   if (rank === "owner") return new Set(PERMISSION_CATALOG);
+   const effective = new Set(BASELINE_PERMISSIONS[rank]);
+@@ -512,7 +524,7 @@
+   for (const scope of ["rank", "user"] as const) for (const effect of ["allow", "deny"] as const) {
+     for (const o of overrides) {
+       if (o.scope !== scope || o.effect !== effect || !isKnownPermission(o.permission) || o.permission === TERMINATION) continue;
+-      if(effect === "allow" && !assignableApplicationRight(rank,scope,o.permission)) continue;
++      if (assignmentRestriction(rank, scope, o.permission, effect)) continue;
+       for (const key of permissionGroup(o.permission)) {
+         if (effect === "deny") effective.delete(key);
+         else effective.add(key);
+--- a/src/server/applications-service.ts
++++ b/src/server/applications-service.ts
+@@ -1,4 +1,6 @@
+ import "server-only";
++import { wireAnswers } from "@/lib/application-wire";
++import { managerForm,publicSnapshotFields } from "@/lib/application-response";
+ import { createHmac } from "node:crypto";
+ import { and, asc, desc, eq, ilike, isNull, lt, ne, or, sql } from "drizzle-orm";
+ import { getDb } from "@/db";
+@@ -78,16 +80,16 @@
+     formId: row.formId,
+     formVersion: row.formVersion,
+     formSnapshot: {
+-      ...storedSnapshot,
++      ...publicSnapshotFields(storedSnapshot),
+       source: typeof storedSnapshot.source === "string" && storedSnapshot.source.trim() ? storedSnapshot.source : "legacy",
+-      sourceMetadata: cloneApplicationSourceMetadata(storedSnapshot.sourceMetadata),
++      sourceMetadata: {},
+     } as ApplicationSubmission["formSnapshot"],
+     source: typeof row.source === "string" && row.source.trim() ? row.source.trim() : "legacy",
+-    sourceMetadata: cloneApplicationSourceMetadata(row.sourceMetadata),
++    sourceMetadata: {},
+     applicantStaffId: row.applicantStaffId,
+     applicantName: row.applicantName,
+     applicantEmail: row.applicantEmail,
+-    answers: (row.answers ?? {}) as Record<string, unknown>,
++    answers: wireAnswers(storedSnapshot.questions ?? [], (row.answers ?? {}) as Record<string, unknown>),
+     status: row.status as ApplicationSubmissionStatus,
+     isDemo: row.isDemo,
+     submittedAt: row.submittedAt.toISOString(),
+@@ -244,7 +246,7 @@
+     db.select().from(applicationForms).orderBy(desc(applicationForms.updatedAt), asc(applicationForms.historyKey), asc(applicationForms.versionLabel)),
+     db.select().from(applicationStatusEvents).orderBy(desc(applicationStatusEvents.changedAt)).limit(100),
+   ]);
+-  return { settings: mapSettings(settingsRow), forms: formRows.map(mapApplicationForm), statusHistory: eventRows.map(mapStatusEvent) };
++  return { settings: mapSettings(settingsRow), forms: formRows.map(row => managerForm(mapApplicationForm(row))), statusHistory: eventRows.map(mapStatusEvent) };
+ }
+ 
+ function toPublicForm(form: ApplicationForm) {
+@@ -265,12 +267,12 @@
+   const [active] = settings.activeFormId
+     ? await db.select().from(applicationForms).where(and(eq(applicationForms.id, settings.activeFormId), eq(applicationForms.status, "published"), isNull(applicationForms.archivedAt))).limit(1)
+     : [];
+-  const open = settings.open && !!active;
++  const open = settings.open && (!settings.opensAt || settings.opensAt.getTime() <= Date.now()) && !!active;
+   return {
+     open,
+     closedMessage: settings.closedMessage,
+     opensAt: settings.opensAt?.toISOString() ?? null,
+-    form: open && active ? toPublicForm(mapApplicationForm(active)) : null,
++    form: open && active ? toPublicForm(managerForm(mapApplicationForm(active))) : null,
+   };
+ }
+ 
+@@ -476,6 +478,7 @@
+ }
+ 
+ export async function updateApplicationSubmission(auth: Authorization, raw: Record<string, unknown>) {
++  if (auth.impersonating || auth.invalidImpersonation) throw new AccessError(403,"forbidden","Review requires your own session.");
+   requireApplicationPermissions(auth, "view:application_submissions", "manage:application_submissions");
+   const id = typeof raw.id === "string" ? raw.id.slice(0, 80) : "";
+   if (!id) throw new AccessError(400, "invalid_input", "Choose an application submission.");
+@@ -520,17 +523,17 @@
+     .orderBy(desc(applicationSubmissions.submittedAt)).limit(100);
+   return rows.map((row) => {
+     const snapshot = row.formSnapshot as ApplicationSubmission["formSnapshot"];
+-    const questions = Array.isArray(snapshot?.questions) ? snapshot.questions : [];
+-    const answers = (row.answers ?? {}) as Record<string, unknown>;
++    const questions = publicSnapshotFields(snapshot ?? {}).questions;
++    const answers = wireAnswers(questions,(row.answers ?? {}) as Record<string, unknown>);
+     return {
+       submissionId: row.id,
+       formId: row.formId,
+       formTitle: snapshot?.title ?? "Staff application",
+       formVersion: row.formVersion,
+       formSource: typeof snapshot?.source === "string" && snapshot.source.trim() ? snapshot.source : "legacy",
+-      formSourceMetadata: cloneApplicationSourceMetadata(snapshot?.sourceMetadata),
++      formSourceMetadata: {},
+       source: typeof row.source === "string" && row.source.trim() ? row.source.trim() : "legacy",
+-      sourceMetadata: cloneApplicationSourceMetadata(row.sourceMetadata),
++      sourceMetadata: {},
+       submittedAt: row.submittedAt.toISOString(),
+       responseCount: countApplicationResponses(answers),
+       status: row.status as ApplicationSubmissionStatus,
+@@ -617,7 +620,7 @@
+   const [formRow] = settings.open && settings.activeFormId
+     ? await db.select().from(applicationForms).where(and(eq(applicationForms.id, settings.activeFormId), eq(applicationForms.status, "published"), isNull(applicationForms.archivedAt))).limit(1)
+     : [];
+-  if (!settings.open || !formRow) throw new AccessError(409, "applications_closed", settings.closedMessage || "Applications are currently closed.");
++  if (!settings.open || (settings.opensAt && settings.opensAt.getTime() > Date.now()) || !formRow) throw new AccessError(409, "applications_closed", settings.closedMessage || "Applications are currently closed.");
+   const form = mapApplicationForm(formRow);
+   const adapted = applicationSourceAdapterRegistry.adaptSubmission("custom_website", raw, form);
+   const applicantName = cleanText(adapted.input.applicantName, 120, "Name", true);
+@@ -640,7 +643,7 @@
+     // an active-form switch/archive atomic with acceptance of a public response.
+     const [lockedSettings] = await tx.select().from(staffApplicationSettings)
+       .where(eq(staffApplicationSettings.id, SETTINGS_ID)).for("update").limit(1);
+-    if (!lockedSettings?.open || lockedSettings.activeFormId !== form.id) {
++    if (!lockedSettings?.open || (lockedSettings.opensAt && lockedSettings.opensAt.getTime() > Date.now()) || lockedSettings.activeFormId !== form.id) {
+       throw new AccessError(409, "applications_closed", lockedSettings?.closedMessage || "Applications are currently closed.");
+     }
+     const [lockedFormRow] = await tx.select().from(applicationForms)
+--- a/src/server/authorization.ts
++++ b/src/server/authorization.ts
+@@ -28,7 +28,7 @@
+ export async function authorizationFor(actor: AccountRow, cookie: string | null): Promise<Authorization> {
+   if (!isRole(actor.rank) || actor.status !== "active") throw new AccessError(403, "forbidden", "Account access is unavailable.");
+   const rows = await getDb().select().from(permissionOverrides);
+-  const overrides = rows.map((r) => ({ ...r, updatedAt: r.updatedAt.toISOString() })) as PermissionOverride[];
++  const overrides = rows.map((r) => ({ ...r, permissionGrantedAt: r.permissionGrantedAt?.toISOString() ?? null, updatedAt: r.updatedAt.toISOString() })) as PermissionOverride[];
+   const identity = (a: AccountRow) => ({ id: a.id, role: a.rank as Role, status: a.status });
+   const actorCan = (p: Permission) => evaluatePermission(identity(actor), p, overrides);
+ 
+--- a/src/services/api/permissions.ts
++++ b/src/services/api/permissions.ts
+@@ -77,7 +77,7 @@
+ export interface ManagerPolicy {
+   revision: string; ranks: Role[]; catalog: PermissionGroup[]; ownerOnly: string[]; adminOnly: string[];
+   aliases: Record<string,string[]>; baseline: Record<Role,string[]>; effectiveByRank: Record<Role,string[]>;
+-  members: { id:string; displayName:string; role:Role; status:string; effective:string[]; assigned:string[] }[];
++  members: { id:string; displayName:string; role:Role; status:string; pending?:boolean; effective:string[]; assigned:string[] }[];
+   overrides: PermissionOverride[];
+   history: {id:string; action:string; actorId:string; entityId:string; createdAt:string; metadata:Record<string,unknown>}[];
+ }
+--- a/src/services/mock/applications.ts
++++ b/src/services/mock/applications.ts
+@@ -1,3 +1,5 @@
++import { managerForm,publicSnapshotFields } from "@/lib/application-response";
++import { wireAnswers } from "@/lib/application-wire";
+ import type { StaffApplicationSettings } from "@/lib/types";
+ import {
+   DEFAULT_APPLICATION_FORM_SETTINGS, validateApplicationAnswers,
+@@ -16,7 +18,7 @@
+ 
+ function manager(): ApplicationManagerSnapshot {
+   const state = getState();
+-  return clone({ settings: state.applications, forms: state.applicationForms, statusHistory: state.applicationStatusHistory });
++  return clone({ settings: state.applications, forms: state.applicationForms.map(managerForm), statusHistory: state.applicationStatusHistory });
+ }
+ 
+ function normalizeInput(input: ApplicationFormInput): ApplicationFormInput {
+@@ -60,11 +62,11 @@
+ 
+ // Source diagnostics may contain IPs, linked IDs or an original transport payload.
+ function redactSubmission(s: ReturnType<typeof getState>['applicationSubmissions'][number]) {
+-  return {...s,sourceMetadata:{},formSnapshot:{...s.formSnapshot,sourceMetadata:{}}};
++  return {id:s.id,formId:s.formId,formVersion:s.formVersion,source:s.source,sourceMetadata:{},formSnapshot:publicSnapshotFields(s.formSnapshot),answers:wireAnswers(s.formSnapshot.questions,s.answers),applicantName:s.applicantName,applicantEmail:s.applicantEmail,applicantStaffId:s.applicantStaffId,status:s.status,isDemo:s.isDemo,submittedAt:s.submittedAt,updatedAt:s.updatedAt,updatedBy:s.updatedBy};
+ }
+ function profileItems(staffId: string): ApplicationProfileHistoryItem[] {
+   return getState().applicationSubmissions
+-    .filter((submission) => submission.applicantStaffId === staffId)
++    .filter((submission) => submission.applicantStaffId === staffId).map(redactSubmission)
+     .sort((a, b) => b.submittedAt.localeCompare(a.submittedAt))
+     .map((submission) => ({
+       submissionId: submission.id,
+@@ -272,8 +274,8 @@
+     await delay(0.2);
+     const state = getState();
+     const form = activeForm();
+-    const open = state.applications.open && !!form;
+-    return { open, closedMessage: state.applications.closedMessage, opensAt: state.applications.opensAt, form: open && form ? { id: form.id, historyKey: form.historyKey, versionLabel: form.versionLabel, title: form.title, description: form.description, questions: clone(form.questions), settings: clone(form.settings) } : null };
++    const open = state.applications.open && (!state.applications.opensAt || Date.parse(state.applications.opensAt)<=Date.now()) && !!form;
++    return { open, closedMessage: state.applications.closedMessage, opensAt: state.applications.opensAt, form: open && form ? { id: form.id, historyKey: form.historyKey, versionLabel: form.versionLabel, title: form.title, description: form.description, questions: managerForm(form).questions, settings: managerForm(form).settings } : null };
+   },
+ 
+   async submitPublic(input) {
+@@ -281,7 +283,7 @@
+     if (input.companyWebsite?.trim()) return { message: "Thank you. Your application has been submitted for review." };
+     const state = getState();
+     const form = activeForm();
+-    if (!state.applications.open || !form) throw new DemoAccessError(state.applications.closedMessage || "Applications are currently closed.");
++    if (!state.applications.open || (state.applications.opensAt && Date.parse(state.applications.opensAt)>Date.now()) || !form) throw new DemoAccessError(state.applications.closedMessage || "Applications are currently closed.");
+     const adapted = applicationSourceAdapterRegistry.adaptSubmission("custom_website", input, form);
+     const applicantName = adapted.input.applicantName.trim().slice(0, 120);
+     const applicantEmail = adapted.input.applicantEmail.trim().toLowerCase().slice(0, 254);
+@@ -313,13 +315,13 @@
+   async getPrivacy() {
+     await delay(0.15);
+     if (isDemoImpersonating()) return { showHistory: false, editable: false };
+-    requireDemoPermission("view:profile");
+-    return { showHistory: !!getState().applicationPrivacy[demoActor().id], editable: true };
++    requireDemoPermission("view:settings");
++    return { showHistory: !!getState().applicationPrivacy[demoActor().id], editable: demoActor().permissions.includes("manage:application_privacy") };
+   },
+ 
+   async setPrivacy(showHistory) {
+     await delay(0.2);
+-    requireDemoPermission("view:profile");
++    requireDemoPermission("manage:application_privacy");
+     requireDemoNotImpersonating();
+     const state = getState();
+     state.applicationPrivacy[demoActor().id] = showHistory;
+--- a/src/services/mock/governance.ts
++++ b/src/services/mock/governance.ts
+@@ -1,5 +1,5 @@
+ import type { AuditAction, AuditEntry, AuditSeverity, PermissionOverride, StaffWarning, WarningSeverity } from "@/lib/types";
+-import {assignableApplicationRight,OWNER_ONLY,isKnownPermission,isRank} from "@/lib/server-policy";
++import {assignmentRestriction,permissionGroup,isRank} from "@/lib/server-policy";
+ import { ROLE_META, STANDING_META, STANDING_ORDER, roleRank } from "@/lib/permissions";
+ import { meetsRankRequirement } from "@/lib/training";
+ import { average, round1, uid } from "@/lib/utils";
+@@ -22,6 +22,8 @@
+     const q = params.query?.trim().toLowerCase();
+     let rows = getState().audit.filter(row=>demoActor().role==="owner"||!(["staff.removed","permission.override_changed"].includes(row.action)));
+     if(!can("view:application_submissions")) rows=rows.filter(row=>!/^application\.(submitted|submission_|history_|privacy_)/.test(row.action));
++    if(demoActor().role!=='owner'||isDemoImpersonating())rows=rows.filter(r=>!/^application\.(history_|privacy_)/.test(r.action));
++    rows = rows.map(r=>r.action.startsWith('application.') ? {...r,ip:null,detail:null,targetName:null} : r);
+     if (params.action && params.action !== "all") rows = rows.filter((r) => r.action === params.action);
+     if (params.severity && params.severity !== "all") rows = rows.filter((r) => r.severity === params.severity);
+     if (params.actorId) rows = rows.filter((r) => r.actorId === params.actorId);
+@@ -81,7 +83,13 @@
+   async setOverride(input) {
+     requireDemoPermission('manage:permissions');const actorId=demoActor().id;
+     const rank=input.scope==='rank'?input.target:findStaff(input.target)?.role;
+-    if(!rank||!isRank(rank)||(input.effect==='allow'&&!assignableApplicationRight(rank,input.scope,input.permission))||rank==='owner'||OWNER_ONLY.includes(input.permission)||!isKnownPermission(input.permission)||input.permission==='manage:staff_termination'&&rank!=='admin')throw new DemoAccessError('Restricted assignment.');
++    if(!rank||!isRank(rank)) throw new DemoAccessError('Unknown rank.');
++    const reason=assignmentRestriction(rank,input.scope,input.permission,input.effect);
++    if(reason)throw new DemoAccessError(reason);
++    const subject=input.scope==='user'?findStaff(input.target):null;
++    if(subject && input.effect==='allow' && (subject.account.status!=='active'||subject.account.mustChangePassword))throw new DemoAccessError('Choose an active member who has completed first login.');
++    const group=permissionGroup(input.permission);
++    getState().overrides=getState().overrides.filter(o=>o.scope!==input.scope||o.target!==input.target||o.permission===input.permission||!group.includes(o.permission));
+     if(input.scope==='rank'&&input.permission==='manage:staff_termination')getState().overrides=getState().overrides.filter(o=>o.scope!=='user'||o.permission!==input.permission);
+ 
+     await delay();
+@@ -106,7 +114,8 @@
+     await delay();
+     const s = getState();
+     const target = s.overrides.find((o) => o.id === id);
+-    s.overrides = s.overrides.filter((o) => o.id !== id);
++    if(!target)throw new DemoAccessError('Override not found.');
++    s.overrides = s.overrides.filter(o=>o.scope!==target.scope||o.target!==target.target||!permissionGroup(target.permission).includes(o.permission));
+     if (target) pushAudit({ actorId, action: "permission.override_changed", targetType: "permission", targetId: target.target, severity: "warning", summary: `Removed ${target.effect} override for \`${target.permission}\`` });
+     commit();
+     return clone(s.overrides);
+--- a/src/services/mock/manager-policy.ts
++++ b/src/services/mock/manager-policy.ts
+@@ -21,6 +21,6 @@
+   return {revision:revision(),ranks:[...RANKS],catalog:frontendPermissionCatalog(),ownerOnly:[...OWNER_ONLY],adminOnly:[TERMINATION],overrides,
+     aliases:Object.fromEntries(BASELINE_PERMISSIONS.owner.map(k=>[k,permissionGroup(k)])),baseline:BASELINE_PERMISSIONS,
+     effectiveByRank:Object.fromEntries(RANKS.map(r=>[r,resolve(r)])) as ManagerPolicy['effectiveByRank'],
+-    members:state.staff.map(s=>({id:s.id,displayName:s.displayName,role:s.role,status:s.account.status,assigned:resolve(s.role,s.id),effective:s.account.status==='active'&&!s.account.mustChangePassword?resolve(s.role,s.id):[]})),
++    members:state.staff.map(s=>({id:s.id,displayName:s.displayName,role:s.role,status:s.account.status,pending:s.account.mustChangePassword,assigned:resolve(s.role,s.id),effective:s.account.status==='active'&&!s.account.mustChangePassword?resolve(s.role,s.id):[]})),
+     history:state.audit.filter(e=>e.action==='permission.override_changed').map(e=>({id:e.id,action:e.summary,actorId:e.actorId??'',entityId:e.targetId??'',createdAt:e.at,metadata:{}}))};
+ }
+--- a/tests/applications-security-contract.test.mjs
++++ b/tests/applications-security-contract.test.mjs
+@@ -70,7 +70,7 @@
+   const historyAt = profileRoute.indexOf("await getApplicationProfileHistory(id)");
+   const auditAt = profileRoute.indexOf("await recordApplicationHistoryRead(auth, id, access)");
+   assert.ok(authorizeAt >= 0 && historyAt > authorizeAt && auditAt > historyAt, "authorization must precede response reads, which must be audited");
+-  assert.match(profileRoute, /if \(auth\.actor\.id !== id\) assertPermission\(auth, "view:directory"\)/);
++  assert.ok(profileRoute.indexOf("await loadAccount(id)") > authorizeAt, "do not disclose even target existence before authorizing history access");
+   assert.match(service, /authorizeApplicationHistory[\s\S]*?if \(auth\.impersonating\) throw new AccessError\(403, "impersonation_read_only"/);
+   assert.match(service, /const bypass = auth\.permissions\.includes\("view:staff_applications_bypass"\)/);
+   assert.match(service, /!auth\.permissions\.includes\("view:staff_profile"\) \|\| !auth\.permissions\.includes\("view:staff_applications"\)/);
+@@ -82,11 +82,12 @@
+   assert.match(mockService, /formId: submission\.formId/);
+   assert.match(mockService, /presentApplicationAnswer\(question, submission\.answers\[question\.id\]\)/);
+ 
+-  assert.match(privacyRoute, /authorize\(request, "view:profile"\)/);
+-  // Privacy route now supports master impersonation: normal hides, master shows subject's setting.
++  assert.match(privacyRoute, /authorize\(request, "view:settings"\)/);
++  // A permission to impersonate is never consent to change the subject's privacy.
+   assert.match(privacyRoute, /getOwnApplicationPrivacy/);
+   assert.match(privacyRoute, /setOwnApplicationPrivacy/);
+-  assert.match(privacyRoute, /impersonationMode/);
++  assert.match(privacyRoute, /auth\.impersonating \|\| auth\.invalidImpersonation/);
++  assert.match(privacyRoute, /authorize\(request, "manage:application_privacy", \{ mutation: true/);
+   assert.match(privacyRoute, /showHistory: false/);
+   assert.doesNotMatch(privacyRoute, /body\.staffId|body\.targetId|query.*staffId/i);
+ });
+--- a/tests/permissions.integration.test.mjs
++++ b/tests/permissions.integration.test.mjs
+@@ -34,7 +34,7 @@
+     };
+     const accounts = {};
+     const tokens = {};
+-    for (const rank of ["owner", "admin", "moderator", "junior_mod"]) {
++    for (const rank of ["owner", "admin", "senior_mod", "moderator", "junior_mod"]) {
+       [accounts[rank]] = await db.insert(schema.staffAccounts).values({ id: rank, modId: `TEST-${rank}`, username: `test-${rank}`, displayName: `Test ${rank}`, rank, passwordHash: auth.hashPassword("TestOnlyPassword123") }).returning();
+       tokens[rank] = (await auth.createSession(accounts[rank], { device: "Test device", location: "Unknown", ip: "192.0.2.55" })).token;
+     }
+@@ -51,6 +51,58 @@
+     }
+     const grant = (permission, effect = "allow", target = "moderator") => ({ scope: "user", target, permission, effect });
+ 
++    await t.test("absolute assignments fail before persistence; signed-in Senior receives only individual review", async()=>{
++      const review='view:application_submissions';const before=await pool.query('SELECT count(*) FROM permission_overrides');
++      for(const entry of [{...grant(review,'allow','senior_mod'),scope:'rank'},grant(review,'allow','junior_mod'),grant('view:staff_applications_bypass'),grant('manage:staff_termination')]){
++        const denied=await edit(entry);assert.equal(denied.status,403);assert.ok((await denied.json()).error);
++      }
++      assert.deepEqual((await pool.query('SELECT count(*) FROM permission_overrides')).rows,before.rows);
++      const stampDDL=(await import('node:fs/promises')).readFile(new URL('../drizzle/0010_explicit_permission_grants.sql',import.meta.url),'utf8');
++      await pool.query(await stampDDL);await pool.query(await stampDDL);
++      const manager=load('src/app/api/applications/route.ts'),queue=load('src/app/api/applications/submissions/route.ts'),profile=load('src/app/api/staff/[id]/applications/route.ts'),pub=load('src/app/api/public/applications/route.ts');
++      const marker='internal-only-192.0.2.37',email='private@example.invalid';
++      const form={id:'form',historyKey:'history',versionLabel:'v1',title:'Form',status:'published',questions:[{id:'q',type:'short_text',prompt:'Answer',required:true,originalSnapshot:marker}],sourceMetadata:{sourceUrl:marker},settings:{confirmationMessage:'ok',introMessage:'Intro',allowMultipleSubmissions:false}};
++      await db.insert(schema.applicationForms).values(form);await db.insert(schema.staffApplicationSettings).values({id:'staff-applications',open:true,activeFormId:'form'});
++      await db.insert(schema.applicationSubmissions).values({id:'sub',formId:'form',formVersion:'v1',formSnapshot:{...form,diagnostics:marker},sourceMetadata:{importMetadata:marker},applicantName:'Private applicant',applicantEmail:email,applicantStaffId:'admin',answers:{q:'reviewable',debug:marker}});
++      const req=(r,path)=>new Request('https://portal.test/api/'+path,{headers:{Cookie:`ph_token=${tokens[r]}`}});
++      const visible=async(res,code,needle)=>{assert.equal(res.status,code);const text=await res.text();assert.ok(!text.includes(marker));if(needle)assert.ok(text.includes(needle));else assert.ok(!text.includes(email));};
++      await visible(await pub.GET(req('junior_mod','public/applications')),200,'Form');
++      const publicPost=()=>pub.POST(request(null,'POST',{applicantName:'Another synthetic applicant',applicantEmail:'second@example.invalid',answers:{q:'Response'},companyWebsite:''}));
++      const first=await publicPost(), second=await publicPost();assert.equal(first.status,200);assert.equal(second.status,200);assert.deepEqual(await first.json(),await second.json());
++      assert.equal((await pool.query("SELECT count(*)::int AS n FROM application_submissions WHERE applicant_email='second@example.invalid'")).rows[0].n,1);
++      const notices=load('src/app/api/notifications/route.ts');
++      for(const r of Object.keys(accounts)){
++        const reviewer=['admin','owner'].includes(r);
++        await visible(await manager.GET(req(r,'applications')),(await effective(r)).permissions.includes('view:application_forms')?200:403);
++        await visible(await queue.GET(req(r,'applications/submissions?q=private')),reviewer?200:403,reviewer?email:null);
++        await visible(await profile.GET(req(r,'staff/admin/applications')),reviewer?200:403,reviewer?'reviewable':null);
++        const rights=(await effective(r)).permissions;
++        await visible(await manager.POST(request(r,'POST',{...form,action:'create-form',versionLabel:'draft-'+r})),rights.includes('create:application_forms')&&rights.includes('view:application_forms')?200:403);
++        const n=await notices.GET(req(r,'notifications'));assert.equal(n.status,200);const noticesText=await n.text();assert.ok(!noticesText.includes(marker)&&!noticesText.includes(email));if(r!=='owner')assert.ok(!noticesText.includes('tools/applications?submission='));
++        const patch=await queue.PATCH(request(r,'PATCH',{id:'sub',status:'reviewing'}));await visible(patch,reviewer?200:403,reviewer?email:null);
++      }
++      assert.equal((await edit(grant(review,'allow','senior_mod'))).status,200);await visible(await queue.GET(req('senior_mod','applications/submissions')),200,email);
++      await visible(await profile.GET(req('senior_mod','staff/admin/applications')),403);
++      const privacy=load('src/app/api/applications/privacy/route.ts');
++      for(const rank of Object.keys(accounts)){
++        const permitted=(await effective(rank)).permissions.includes('manage:application_privacy');
++        const res=await privacy.GET(req(rank,'applications/privacy'));assert.equal(res.status,200);assert.equal((await res.json()).editable,permitted);
++        assert.equal((await privacy.PUT(request(rank,'PUT',{showHistory:false}))).status,permitted?200:403);
++      }
++      assert.equal((await edit(grant('view:staff_applications','allow','senior_mod'))).status,200);
++      const history=()=>profile.GET(req('senior_mod','staff/admin/applications'));
++      assert.deepEqual((await (await history()).json()).applications,[]);
++      assert.equal((await privacy.PUT(request('admin','PUT',{showHistory:true}))).status,200);await visible(await history(),200,'reviewable');
++      assert.equal((await privacy.PUT(request('admin','PUT',{showHistory:false}))).status,200);assert.deepEqual((await (await history()).json()).applications,[]);
++      assert.equal((await edit(grant('view:staff_applications_bypass','allow','senior_mod'))).status,200);await visible(await history(),200,'reviewable');
++      assert.equal((await edit(grant(review,'deny','senior_mod'))).status,200);await visible(await queue.GET(req('senior_mod','applications/submissions')),403);
++      assert.equal((await edit(grant('manage:staff_termination','allow','admin'))).status,200);assert.ok((await effective('admin')).permissions.includes('manage:staff_termination'));
++      for(const target of ['owner','admin'])assert.equal((await endpoints.sessions.PATCH(request('admin','PATCH',{staffId:target,status:'terminated',reason:'Synthetic ceiling check'}))).status,403);
++      assert.equal((await edit(grant('manage:staff_termination','deny','admin'))).status,200);assert.ok(!(await effective('admin')).permissions.includes('manage:staff_termination'));
++      assert.equal((await edit(grant('view:documents','deny','senior_mod'))).status,200);assert.equal((await edit(grant('view:handbook','allow','senior_mod'))).status,200);
++      assert.ok((await effective('senior_mod')).permissions.includes('view:documents'));
++      assert.equal((await pool.query("select source_metadata->>'importMetadata' as saved from application_submissions where id='sub'")).rows[0].saved,marker);
++    });
+     await t.test("unauthenticated and forged client roles/actor IDs cannot administer permissions", async () => {
+       assert.equal((await endpoints.permissions.GET(request(null))).status, 401);
+       assert.equal((await endpoints.permissions.PUT(request("admin", "PUT", { ...grant("manage:permissions"), actorId: "owner", rank: "owner" }))).status, 403);

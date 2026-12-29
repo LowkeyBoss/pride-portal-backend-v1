@@ -93,7 +93,7 @@ export const PATCH = route(async (req: Request) => {
   const row = await updateById("requests", id, {
     ...(status ? { status } : {}),
     ...(note !== undefined ? { resolutionNote: note } : {}),
-    ...(resolving ? { resolvedBy: actor.realAccount.id, resolvedAt: new Date() } : {}),
+    ...(resolving && !existing.resolvedAt ? { resolvedBy: actor.realAccount.id, resolvedAt: new Date() } : {}),
     ...(title && own ? { title } : {}),
     updatedAt: new Date(),
     updatedBy: actor.realAccount.id,

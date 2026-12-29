@@ -24,7 +24,8 @@ export const GET = route(async (req: Request) => {
   const filter: Filter<StaffActivityDoc> = {};
   if (staffId) filter.staffId = staffId;
   else if (!canSeeAll) filter.staffId = actor.account.id;
-  if (!canSeeAll) filter.visibility = "staff";
+  if (!canSeeAll || !actor.permissions.has("view:staff_notes")) filter.visibility = "staff";
+  if (actor.rank !== "owner") filter.kind = { $ne: "staff_remove" };
   if (cursor) {
     filter.$or = [
       { createdAt: { $lt: cursor.createdAt } },

@@ -19,6 +19,7 @@ export type EvaluationDto = {
   staffId: string;
   evaluatorId: string | null;
   evaluationDate: string | null;
+  completedAt?: string;
   period: string;
   status: EvaluationStatus;
   scores: EvaluationScoreFields;
@@ -38,7 +39,8 @@ export function evaluationDto(row: Evaluation): EvaluationDto {
     id: row.id,
     staffId: row.staffId,
     evaluatorId: row.evaluatorId ?? null,
-    evaluationDate: isoOrNull(row.evaluationDate),
+    evaluationDate: row.evaluationDate,
+    ...(row.completedAt ? { completedAt: iso(row.completedAt) } : {}),
     period: row.period,
     status: row.status,
     scores: scoresDto(row.scores),
@@ -47,7 +49,7 @@ export function evaluationDto(row: Evaluation): EvaluationDto {
     strengths: strings(row.strengths),
     improvements: strings(row.improvements),
     notes: row.notes ?? "",
-    nextEvaluationDate: isoOrNull(row.nextEvaluationDate),
+    nextEvaluationDate: row.nextEvaluationDate,
     acknowledged: Boolean(row.acknowledged),
     createdAt: iso(row.createdAt),
     updatedAt: iso(row.updatedAt),
@@ -119,10 +121,4 @@ function iso(value: Date | string | null | undefined): string {
   const date = new Date(value as Date);
   if (Number.isNaN(date.getTime())) throw new ApiError("internal_error", "Invalid stored date.");
   return date.toISOString();
-}
-
-function isoOrNull(value: Date | string | null | undefined): string | null {
-  if (value === null || value === undefined) return null;
-  const date = new Date(value as Date);
-  return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }

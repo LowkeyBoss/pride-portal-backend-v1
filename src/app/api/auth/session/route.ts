@@ -10,7 +10,7 @@ import {
   csrfCookie,
   ACCESS_TOKEN_TTL_MS,
 } from "@/lib/auth";
-import { staffProfile } from "@/lib/staff-dto";
+import { sessionIdentity, visibleStaff } from "@/lib/staff-dto";
 
 export { OPTIONS } from "@/lib/route";
 export const runtime = "nodejs";
@@ -43,10 +43,12 @@ export const GET = route(async (req: Request) => {
   const sessionExpiresAt = new Date(
     Math.min(new Date(timing.idleExpiresAt).getTime(), absoluteExpiry),
   ).toISOString();
-  const user = await staffProfile(actor.account, { includePrivate: true, includeContact: true });
-  const realUser = actor.impersonating
-    ? await staffProfile(actor.realAccount, { includePrivate: true, includeContact: true })
-    : null;
+  const pending = actor.realAccount.mustChangePassword;
+  // The password gate belongs to the real staff member, not a viewed profile.
+  const user = !pending && actor.impersonating
+    ? (await visibleStaff(actor, [actor.account]))[0]
+    : await sessionIdentity(actor.realAccount);
+  const realUser = !pending && actor.impersonating ? await sessionIdentity(actor.realAccount) : null;
   const expiresAt = sessionExpiresAt < tokenExpiresAt ? sessionExpiresAt : tokenExpiresAt;
   const res = json(req, {
     authenticated: true,

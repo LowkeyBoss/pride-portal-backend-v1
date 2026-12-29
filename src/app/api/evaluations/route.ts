@@ -1,14 +1,17 @@
+import { utcDay } from "@/lib/dates";
 import {
   findMany,
   findOne,
   insertDoc,
+  findOneAndUpdateGet,
+  withTransaction,
   updateById,
   type EvaluationDoc,
   type EvaluationScheduleDoc,
   type StaffAccountDoc,
 } from "@/db";
 import type { Filter } from "mongodb";
-import { ApiError, dateValue, json, newId, readJson, str } from "@/lib/http";
+import { ApiError, optionalDay, json, newId, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, requireActor, requirePermission, type Actor } from "@/lib/auth";
 import { assertCanActOnStaff, audit, notifyStaff, recordActivity } from "@/lib/services";
@@ -59,6 +62,8 @@ export const POST = route(async (req: Request) => {
   const actor = await requireActor(req);
   assertMutationAllowed(req, actor);
   const body = await readJson(req);
+  // The only operation available to non-evaluators is self acknowledgement.
+  requirePermission(actor, body.action === "acknowledge" ? "view:evaluations" : "create:evaluations");
   const action = str(body, "action", { required: true })!;
 
   if (action === "assign") return assignEvaluation(req, actor, body);
@@ -70,15 +75,15 @@ export const POST = route(async (req: Request) => {
 async function assignEvaluation(req: Request, actor: Actor, body: Record<string, unknown>) {
   requirePermission(actor, "create:evaluations");
   const staffId = str(body, "staffId", { required: true })!;
+  await assertCanActOnStaff(actor, staffId);
   const evaluatorId = str(body, "evaluatorId", { required: true })!;
   const period = str(body, "period", { required: true, max: 80 })!;
-  await assertCanActOnStaff(actor, staffId);
 
   const evaluator = await findOne<StaffAccountDoc>("staffAccounts", { _id: evaluatorId, archivedAt: null });
   if (!evaluator) throw new ApiError("not_found", "Evaluator not found.");
 
   const now = new Date();
-  const dueAt = dateValue(body, "dueAt") ?? null;
+  const dueAt = optionalDay(body.dueAt, "dueAt");
   const row = await insertDoc<EvaluationDoc>("evaluations", {
     _id: newId("eval"),
     staffId,
@@ -146,18 +151,9 @@ async function completeEvaluation(req: Request, actor: Actor, body: Record<strin
   // Completion rolls the member's review schedule forward (real persisted
   // schedule data) — it does not touch their standing.
   const schedule = await findOne<EvaluationScheduleDoc>("evaluationSchedules", { staffId: row.staffId, archivedAt: null });
-  let nextEvaluationDate: Date | null = null;
-  if (schedule) {
-    nextEvaluationDate = new Date(now.getTime() + schedule.cadenceDays * 86400000);
-    await updateById("evaluationSchedules", schedule.id, {
-      lastCompletedAt: now,
-      nextDueAt: nextEvaluationDate,
-      updatedAt: now,
-      updatedBy: actor.realAccount.id,
-    });
-  }
-
-  const updated = await updateById<EvaluationDoc>("evaluations", row.id, {
+  const nextEvaluationDate = schedule ? utcDay(new Date(now.getTime() + schedule.cadenceDays * 86400000)) : null;
+  const updated = await withTransaction(async session => {
+    const completed = await findOneAndUpdateGet<EvaluationDoc>("evaluations", { _id: row.id, status: row.status, archivedAt: null }, {
     status: "completed",
     scores,
     overallScore: overallScoreOf(scores),
@@ -167,12 +163,18 @@ async function completeEvaluation(req: Request, actor: Actor, body: Record<strin
     strengths,
     improvements,
     notes: feedback,
-    evaluationDate: now,
+    completedAt: now,
+    evaluationDate: utcDay(now),
     nextEvaluationDate,
     updatedAt: now,
     updatedBy: actor.realAccount.id,
+    }, session);
+    if (!completed) throw new ApiError("conflict", "Evaluation changed during completion.");
+    if (schedule) await updateById("evaluationSchedules", schedule.id, {
+      lastCompletedAt: now, nextDueAt: nextEvaluationDate, updatedAt: now, updatedBy: actor.realAccount.id,
+    }, session);
+    return completed;
   });
-  if (!updated) throw new ApiError("not_found", "Evaluation not found.");
 
   await recordActivity({
     staffId: row.staffId,
@@ -205,7 +207,7 @@ async function acknowledgeEvaluation(req: Request, actor: Actor, body: Record<st
   const now = new Date();
   const updated = await updateById<EvaluationDoc>("evaluations", row.id, {
     acknowledged: true,
-    acknowledgedAt: now,
+    acknowledgedAt: row.acknowledgedAt ?? now,
     updatedAt: now,
     updatedBy: actor.realAccount.id,
   });

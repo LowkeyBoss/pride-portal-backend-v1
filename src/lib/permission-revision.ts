@@ -21,7 +21,7 @@ export async function readPermissionRevision(session?: ClientSession): Promise<s
     await insertDoc<PermissionRevisionDoc>("permissionRevisions", {
       _id: REVISION_ID,
       revision: "r0",
-      updatedAt: new Date(0),
+      updatedAt: new Date(),
       updatedBy: null,
     }, session);
     return "r0";

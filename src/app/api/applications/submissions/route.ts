@@ -1,9 +1,9 @@
-import { findById, findMany, updateById, type ApplicationSubmissionDoc } from "@/db";
+import { findById, findMany, withTransaction, findOneAndUpdateGet, type ApplicationSubmissionDoc } from "@/db";
 import type { Filter } from "mongodb";
 import { ApiError, escapeRegex, json, readJson, str } from "@/lib/http";
 import { route } from "@/lib/route";
 import { assertMutationAllowed, requireActor, requirePermission } from "@/lib/auth";
-import { audit, getStaffOrThrow } from "@/lib/services";
+import { writeAudit, getStaffOrThrow } from "@/lib/services";
 import { applicationSubmissionDto, APPLICATION_SUBMISSION_STATUSES } from "@/lib/application-submission-dto";
 
 export { OPTIONS } from "@/lib/route";
@@ -12,6 +12,7 @@ export const dynamic = "force-dynamic";
 
 export const GET = route(async (req: Request) => {
   const actor = await requireActor(req);
+  if(actor.impersonating || actor.invalidImpersonation) throw new ApiError("forbidden", "Application records are restricted during impersonation.");
   requirePermission(actor, "view:application_submissions");
   const q = new URL(req.url).searchParams.get("q")?.trim();
   const filter: Filter<ApplicationSubmissionDoc> = {};
@@ -32,8 +33,10 @@ export const GET = route(async (req: Request) => {
 
 export const PATCH = route(async (req: Request) => {
   const actor = await requireActor(req);
+  if(actor.impersonating || actor.invalidImpersonation) throw new ApiError("forbidden", "Application records are restricted during impersonation.");
   assertMutationAllowed(req, actor);
   requirePermission(actor, "manage:application_submissions");
+  requirePermission(actor, "view:application_submissions");
   const body = await readJson<Record<string, unknown>>(req);
   const unknown = Object.keys(body).find((key) => !["id", "status", "applicantStaffId"].includes(key));
   if (unknown) throw new ApiError("bad_request", `Unsupported submission field: ${unknown}.`);
@@ -51,7 +54,6 @@ export const PATCH = route(async (req: Request) => {
     if (body.applicantStaffId !== null && typeof body.applicantStaffId !== "string") {
       throw new ApiError("bad_request", "`applicantStaffId` must be a string or null.");
     }
-    if (typeof body.applicantStaffId === "string") await getStaffOrThrow(body.applicantStaffId);
     patch.applicantStaffId = body.applicantStaffId;
     patch.staffId = body.applicantStaffId;
   }
@@ -59,9 +61,23 @@ export const PATCH = route(async (req: Request) => {
 
   const existing = await findById<ApplicationSubmissionDoc>("applicationSubmissions", id);
   if (!existing) throw new ApiError("not_found", "Application submission not found.");
-  const row = await updateById("applicationSubmissions", id, patch);
-  if (!row) throw new ApiError("not_found", "Application submission not found.");
-  await audit({ req, actor, action: "applications.submission_updated", severity: "moderate", entityId: id });
+  if (typeof patch.applicantStaffId === 'string' && patch.applicantStaffId !== existing.applicantStaffId) {
+    const subject = await getStaffOrThrow(patch.applicantStaffId);
+    const email = existing.applicantEmail ?? existing.applicantContact;
+    if (!subject.email || !email || subject.email.trim().toLowerCase() !== email.trim().toLowerCase()) {
+      throw new ApiError('conflict', 'Link this response only to a profile with a matching email address.');
+    }
+  }
+  if (patch.status === existing.status) {
+    delete patch.reviewedAt;
+    delete patch.reviewedBy;
+  }
+  await withTransaction(async session => {
+    const row = await findOneAndUpdateGet<ApplicationSubmissionDoc>("applicationSubmissions", { _id: id, updatedAt: existing.updatedAt }, patch, session);
+    if (!row) throw new ApiError("conflict", "Submission changed. Refresh and retry.");
+    await writeAudit({ req, actor, action: "applications.submission_updated", severity: "moderate", entityType: "application_submission",
+      entityId: id, metadata: { from: existing.status, to: row.status, linkChanged: body.applicantStaffId !== undefined } }, session);
+  });
   return json(req, { ok: true, submissions: await loadSubmissions({}) });
 });
 

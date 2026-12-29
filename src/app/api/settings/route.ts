@@ -34,7 +34,7 @@ export const PUT = route(async (req: Request) => {
   const updatedAt = new Date();
   settings.updatedAt = updatedAt.toISOString();
   const row = await updateById("staffAccounts", actor.account.id, {
-    settings,
+    ...Object.fromEntries([...Object.keys(body), "updatedAt"].map(key => [`settings.${key}`, settings[key]])),
     updatedAt,
     updatedBy: actor.realAccount.id,
   });

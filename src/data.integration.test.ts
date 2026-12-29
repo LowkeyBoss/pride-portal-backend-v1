@@ -20,6 +20,7 @@ import {
   FRONTEND,
   loginAs,
   PASSWORD,
+  randomPassword,
   seedAccount,
   seedActors,
   startTestDatabase,
@@ -216,7 +217,8 @@ describe.runIf(db.ready)("notifications", () => {
         scores: { moderation: 7, communication: 8, teamwork: 8, activity: 7, judgment: 8 },
         strengths: ["reliable"], improvements: [], feedback: "Solid quarter",
       },
-    })));
+    })), 200);
+    expect((await notificationsOf(S)).items.filter(n => n.type === "evaluation")).toHaveLength(2);
 
     const track = await call(createModule, "POST", "/api/training/catalog", authed(A.admin.session, {
       body: { entity: "track", title: "Onboarding", requirement: { kind: "everyone" } },
@@ -229,11 +231,11 @@ describe.runIf(db.ready)("notifications", () => {
     expect(mod.status, describeResult(mod)).toBe(201);
     const moduleId = (mod.body.module as { id: string }).id;
     await ok(call(assign, "POST", "/api/training/assignments", authed(A.senior.session, {
-      body: { action: "assign", staffId: S.id, trackId, moduleIds: [moduleId], dueDate: "2030-01-15T00:00:00Z" },
+      body: { action: "assign", staffId: S.id, trackId, moduleIds: [moduleId], dueDate: "01-15-2030" },
     })));
 
     await ok(call(administer, "PATCH", "/api/staff/administration", authed(A.admin.session, {
-      body: { staffId: S.id, standing: "monitoring", reason: "Pattern of lateness" },
+      body: { staffId: S.id, standing: "probation", reason: "Pattern of lateness" },
     })), 200);
     await ok(call(administer, "PATCH", "/api/staff/administration", authed(A.admin.session, {
       body: { staffId: S.id, rank: "senior_mod" },
@@ -249,14 +251,14 @@ describe.runIf(db.ready)("notifications", () => {
       "A warning was added to your record",
       "You received a commendation",
       "Your rank changed to senior mod",
-      "Your standing was updated to monitoring",
+      "Your standing was updated to probation",
       "An evaluation was scheduled for you",
       "An evaluation was completed for you",
     ].sort());
     expect(byTitle["You received a commendation"]).toMatchObject({ type: "system", body: "Great shift" });
     expect(byTitle["A warning was added to your record"]).toMatchObject({ type: "warning", body: "Late" });
-    expect(byTitle["1 training module(s) assigned to you"]).toMatchObject({ type: "training", body: "Due 2030-01-15" });
-    expect(byTitle["Your standing was updated to monitoring"]).toMatchObject({ type: "system" });
+    expect(byTitle["1 training module(s) assigned to you"]).toMatchObject({ type: "training", body: "Due 01-15-2030" });
+    expect(byTitle["Your standing was updated to probation"]).toMatchObject({ type: "system" });
     expect(byTitle["Your rank changed to senior mod"]).toMatchObject({ type: "promotion" });
     expect(byTitle["An evaluation was scheduled for you"]).toMatchObject({ type: "evaluation" });
     expect(byTitle["An evaluation was completed for you"]).toMatchObject({ type: "evaluation" });
@@ -444,7 +446,8 @@ describe.runIf(db.ready)("error contract: the real status, the standard body, CO
       403,
       "forbidden",
     );
-    expectContract(await call(staffOne, "GET", "/api/staff/staff_ghost", authed(A.junior.session, { origin: FRONTEND, params: { id: "staff_ghost" } })), 404, "not_found");
+    expectContract(await call(staffOne, "GET", "/api/staff/staff_ghost", authed(A.junior.session, { origin: FRONTEND, params: { id: "staff_ghost" } })), 403, "forbidden");
+    expectContract(await call(staffOne, "GET", "/api/staff/staff_ghost", authed(A.admin.session, { origin: FRONTEND, params: { id: "staff_ghost" } })), 404, "not_found");
     expectContract(
       await call(create, "POST", "/api/requests", authed(A.junior.session, { origin: FRONTEND, body: { title: "x", body: "y".repeat(20_000) } })),
       413,
@@ -467,21 +470,17 @@ describe.runIf(db.ready)("error contract: the real status, the standard body, CO
       role: "junior_mod",
       pronouns: "they/them",
       timezone: "UTC",
-      birthday: "01-01",
-      staffSince: "2026-01-01",
-      tempPassword: "temp-password-123",
+      birthday: "01-01-2000",
+      staffSince: "01-01-2026",
+      tempPassword: randomPassword(),
     };
     const first = await call(createStaff, "POST", "/api/staff", authed(A.admin.session, { origin: FRONTEND, body: newStaff }));
-    expect(first.status, describeResult(first)).toBe(201);
-    // The answer is the contract's {staff,modId,tempPassword}: the new account
-    // starts on a temporary password and no credential material is echoed back.
+    expect(first.status).toBe(201);
     expect(typeof first.body.staff).toBe("string");
     expect(first.body.modId).toMatch(/^PH-\d{4}$/);
-    expect(first.body).not.toHaveProperty("passwordHash");
-    const tempPassword = first.body.tempPassword as string;
-    expect(tempPassword.length).toBeGreaterThanOrEqual(10);
-    const gate = await loginAs("err409-new", tempPassword);
-    expect(gate.status, JSON.stringify(gate.body)).toBe(200);
+    expect(Object.keys(first.body).sort()).toEqual(["modId", "staff"]);
+    const gate = await loginAs("err409-new", newStaff.tempPassword);
+    expect(gate.status).toBe(200);
     expect(gate.body.mustChangePassword).toBe(true);
     expectContract(await call(createStaff, "POST", "/api/staff", authed(A.admin.session, { origin: FRONTEND, body: newStaff })), 409, "conflict");
     // The Discord link is a second unique axis: the same snowflake is a conflict too.

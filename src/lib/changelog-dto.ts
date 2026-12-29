@@ -1,3 +1,4 @@
+import { canonicalDate } from "./dates";
 import { ApiError } from "@/lib/http";
 
 export const CHANGELOG_CATEGORIES = [
@@ -36,7 +37,7 @@ export function changelogDto(row: Record<string, unknown>): DevelopmentLogEntryD
     title: requiredText(row.title, "title"),
     category: category(row.category, "category"),
     description: requiredText(row.description ?? row.body, "description", true),
-    recordedAt: nullableIso(row.recordedAt !== undefined ? row.recordedAt : row.releasedAt, "recordedAt"),
+    recordedAt: row.precision === "date" ? canonicalDate(row.recordedAt ?? row.releasedAt) : nullableIso(row.recordedAt !== undefined ? row.recordedAt : row.releasedAt, "recordedAt"),
     precision: precision(row.precision),
     version: nullableText(row.version, "version"),
     build: nullableText(row.build, "build"),

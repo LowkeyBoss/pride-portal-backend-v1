@@ -1,3 +1,5 @@
+import { calendarDay } from "@/lib/http";
+import { temporalKey } from "@/lib/dates";
 import {
   deleteOneDoc,
   findById,
@@ -26,7 +28,7 @@ function shape(row: StaffHistory) {
     from: row.fromValue ?? null,
     to: row.toValue ?? null,
     note: row.reason ?? "",
-    date: new Date(row.occurredAt).toISOString(),
+    date: row.eventDate ?? row.occurredAt?.toISOString() ?? "",
     ...(row.title !== undefined ? { title: row.title } : {}),
     ...(row.description !== undefined ? { description: row.description } : {}),
     ...(row.icon !== undefined ? { icon: row.icon } : {}),
@@ -46,7 +48,7 @@ function parseHistoryInput(body: Record<string, unknown>) {
   const title = str(body, "title", { required: true, max: 160 })!;
   const description = str(body, "description", { required: true, max: 5000 })!;
   const icon = str(body, "icon", { required: true, max: 60 })!;
-  const date = dateValue(body, "date");
+  const date = body.timeKnown === false ? calendarDay(body.date, "date") : dateValue(body, "date");
   if (!date) throw new ApiError("bad_request", "`date` is required.");
   const timeKnown = boolValue(body, "timeKnown");
   if (timeKnown === undefined) throw new ApiError("bad_request", "`timeKnown` is required.");
@@ -62,8 +64,8 @@ export const GET = route(async (req: Request) => {
   const url = new URL(req.url);
   const staffId = url.searchParams.get("staffId");
   if (staffId) {
+    if (staffId !== actor.realAccount.id || actor.impersonating) requirePermission(actor, "view:staff_history");
     await assertStaffExists(staffId);
-    if (staffId !== actor.account.id) requirePermission(actor, "view:staff_history");
   } else {
     requirePermission(actor, "view:staff_history");
   }
@@ -72,6 +74,8 @@ export const GET = route(async (req: Request) => {
   const type = url.searchParams.get("type");
   const q = url.searchParams.get("q")?.trim();
   const clauses: Filter<StaffHistoryDoc>[] = [];
+  if (!actor.permissions.has("view:staff_notes")) clauses.push({ kind: { $nin: ["standing", "status", "promotion", "demotion"] } });
+  if (actor.rank !== "owner") clauses.push({ toValue: { $ne: "terminated" } });
   if (staffId) clauses.push({ staffId });
   if (!includeArchived) clauses.push({ archivedAt: null });
   if (type && type !== "all") clauses.push({ $or: [{ type }, { kind: type }] });
@@ -84,7 +88,7 @@ export const GET = route(async (req: Request) => {
   }
   const filter: Filter<StaffHistoryDoc> = clauses.length ? { $and: clauses } : {};
   const rows = await findMany<StaffHistoryDoc>("staffHistory", filter, { sort: { occurredAt: -1, _id: -1 } });
-  return json(req, { history: rows.map(shape) });
+  return json(req, { history: rows.map(shape).sort((a,b) => temporalKey(b.date).localeCompare(temporalKey(a.date))) });
 });
 
 export const POST = route(async (req: Request) => {
@@ -109,7 +113,8 @@ export const POST = route(async (req: Request) => {
     timeKnown: input.timeKnown,
     reference: input.reference,
     metadata: input.metadata,
-    occurredAt: input.date,
+    eventDate: typeof input.date === "string" ? input.date : null,
+    occurredAt: input.date instanceof Date ? input.date : null,
     archivedAt: null,
     createdAt: now,
     updatedAt: now,
@@ -129,6 +134,7 @@ export const PATCH = route(async (req: Request) => {
   const id = str(body, "id", { required: true, max: 120 })!;
   const existing = await findById<StaffHistoryDoc>("staffHistory", id);
   if (!existing) throw new ApiError("not_found", "History event not found.");
+  if (existing.toValue === "terminated") throw new ApiError("forbidden", "Termination history is immutable.");
   await assertCanActOnStaff(actor, existing.staffId);
   const now = new Date();
   let updated: StaffHistory | null;
@@ -145,7 +151,7 @@ export const PATCH = route(async (req: Request) => {
       timeKnown: input.timeKnown,
       reference: input.reference,
       metadata: input.metadata,
-      occurredAt: input.date,
+      ...(input.date instanceof Date ? { occurredAt: input.date, eventDate: null } : { eventDate: input.date, occurredAt: null }),
       updatedAt: now,
       updatedBy: actor.realAccount.id,
     });
@@ -171,6 +177,7 @@ export const DELETE = route(async (req: Request) => {
   if (!id) throw new ApiError("bad_request", "`id` is required.");
   const existing = await findById<StaffHistoryDoc>("staffHistory", id);
   if (!existing) throw new ApiError("not_found", "History event not found.");
+  if (existing.toValue === "terminated") throw new ApiError("forbidden", "Termination history is immutable.");
   await assertCanActOnStaff(actor, existing.staffId);
   const deleted = await deleteOneDoc<StaffHistoryDoc>("staffHistory", { _id: id });
   if (!deleted) throw new ApiError("not_found", "History event not found.");

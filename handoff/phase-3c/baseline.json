@@ -1,0 +1,41 @@
+{
+  "backend": "146dbdc3846375bb3b513ab6ebf2265b29b07e0a",
+  "implementation": "eea2243a5b4d96f08b17aaf3f07730cfe97cacef",
+  "frontend": "17b80b96a7df3da76c0e03c99d4c3ae2027c129a",
+  "frontendDigest": "ade39d053b0ba6a6154bf751bea5dc94a2363c2f1f85bbf26271c8f78fca3b37",
+  "patches": [
+    {
+      "path": "handoff/phase-3a/staff-portal-dev-v1.patch",
+      "sha256": "89a5f7f8a6d39f50f6945eda465a8daabcb712453df109a0dc2f02c3081b5d06"
+    },
+    {
+      "path": "handoff/phase-3b/staff-portal-incremental.patch",
+      "sha256": "7d12870a421c0d2ac13015769f9a67ba3784c54746045371197eb7532f769611"
+    },
+    {
+      "path": "handoff/phase-3b/staff-portal-continuation.patch",
+      "sha256": "1da89bb00664692dec77c5e29b3daa182ceb4ea5de6c51c7b40d23255aa42912"
+    },
+    {
+      "path": "handoff/phase-3b/staff-portal-policy.patch",
+      "sha256": "39db3c228779e66fa461ab721d55ad0a80f2625de10fb878526eb855ca109cff"
+    },
+    {
+      "path": "handoff/phase-3b/staff-portal-parity.patch",
+      "sha256": "a32445eb8af25ecc2a771296a1708e461a342eb1bd69a56836f6b8c9157219df"
+    }
+  ],
+  "phase3cFrontendDigest": "4a473ed4700118bb6d2178c9cece20f476bc016fd55d1f1db9ea255a8f337108",
+  "dashboardPatchDigest": "c3dffa340b9e747600d242997addd9950adc33ba8a6f255cc177aca62ed0d0e3",
+  "frontendConfiguration": {
+    ".env.example": "5e7d9785dcb5e5e7eab2aa1a18afb83c0b4870116e691ccbc8217b529bb3a5be",
+    ".github/workflows/backend-contract-probe.yml": "089273eee44db32c68557ba4780830593a3cc09a422b1148fb2868bf21a0064e",
+    ".github/workflows/browser-verification.yml": "df093655a1009ec05c116427a3217011618685e86c3efac5727dc8aae6a649cb",
+    "scripts/backend-contract-probe.mjs": "6d687d4d768ce9146dff99ef40dee0a21d0159adea137466550c8dc85d3311a2",
+    "scripts/browser-verification.mjs": "6d687d4d768ce9146dff99ef40dee0a21d0159adea137466550c8dc85d3311a2",
+    "scripts/seed.mjs": "6d687d4d768ce9146dff99ef40dee0a21d0159adea137466550c8dc85d3311a2",
+    "scripts/seed-documents.mjs": "6d687d4d768ce9146dff99ef40dee0a21d0159adea137466550c8dc85d3311a2"
+  },
+  "reconstructedBackend": "9f9120d8bfd19fb9a727acff86be75f0dd1e44a0",
+  "launchFrontendDigest": "a7d7fad598d38e75ffb443bb80cfbb87af3f4493b0552e315e124170c78627bf"
+}

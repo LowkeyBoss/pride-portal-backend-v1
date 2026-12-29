@@ -214,7 +214,7 @@ const daysAgo = (n) => new Date(now.getTime() - n * DAY);
 const daysFromNow = (n) => new Date(now.getTime() + n * DAY);
 const mmdd = (d) => `${String(d.getUTCMonth() + 1).padStart(2, "0")}-${String(d.getUTCDate()).padStart(2, "0")}`;
 
-const TEST_PASSWORD = "TestPride!Portal-2026"; // fictional, published in README — not a secret
+const TEST_PASSWORD = randomBytes(32).toString('base64url');
 
 const AVATAR = (n) => `https://res.cloudinary.com/demo/image/upload/v1/pridehaven-test/avatar-${n}.png`;
 const BANNER = (n) => `https://res.cloudinary.com/demo/image/upload/v1/pridehaven-test/banner-${n}.png`;
@@ -1581,7 +1581,10 @@ function buildFixtures(passwordHash) {
 const passwordHash = await hashPassword(TEST_PASSWORD);
 const fixtures = buildFixtures(passwordHash);
 
-const client = new MongoClient(TEST_URI, {
+// Dry-run validation above never opens a connection. Actual test I/O must
+// stay on a single loopback node, even if a remote DB name contains "test".
+if (parsedUrl.protocol !== 'mongodb:' || !['127.0.0.1','[::1]'].includes(parsedUrl.hostname)) refuse('Only a disposable loopback MongoDB instance is permitted.');
+const client = new MongoClient(TEST_URI, { directConnection: true,
   maxPoolSize: 10,
   serverSelectionTimeoutMS: 10_000,
 });
@@ -1630,7 +1633,7 @@ try {
   }
   console.log(`  ${"TOTAL".padEnd(24)} ${String(total).padStart(3)} documents across ${summary.length} collections`);
 
-  console.log(`\n[seed-test-data] Test logins (password for ALL accounts: ${TEST_PASSWORD}):`);
+  console.log("\n[seed-test-data] Fictional test accounts:");
   for (const a of fixtures.staffAccounts) {
     const state =
       a.archivedAt != null

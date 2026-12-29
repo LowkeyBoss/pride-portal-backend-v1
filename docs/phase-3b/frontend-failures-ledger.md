@@ -1,0 +1,30 @@
+# The 22 frontend failures at ab0359f
+
+The runner counted 14 top-level failures and eight failed children. Three top-level failures were parent summaries, not three extra defects. The numbers below are the original top-level TAP numbers or the child number within that test. All 22 passed in the final isolated run; `handoff/phase-3b/evidence/frontend-full.txt` contains the individual passing names. No test was removed or marked skipped.
+
+| TAP / test | Classification, consequence and correction |
+|---|---|
+| 30 · application role defaults | Policy mismatch. Senior had identifiable review and inherited history; the old fixture also expected an Admin bypass. Changed the shared catalog and the expected matrix: Admin review, no automatic bypass, Senior neither by default. |
+| 31 · Global Permission Manager application overrides | Policy mismatch. The old test treated forms as unavailable to Admin. Exercise a genuinely default-off right (privacy bypass); retain unknown-key, inactive-account, assignment scope and read-only settings checks. |
+| 55 · account administration ceiling | Implementation. Senior inherited impersonation, giving access beyond the tested administrative boundary. Moved the default to Admin; kept the original account/peer ceiling assertions. |
+| 92.1 · warning issuance and acknowledgement | Fixture and alias defect. Admin was not a negative fixture for record administration. Explicitly revoke that authority in the ownership check; isolate warning management from general record-management aliases so a warning grant alone cannot acknowledge for others. |
+| 92.2 · warning reads | Fixture and mock defect. Explicitly give warning-only rights, not private-record visibility. Correct inverted rank comparison on unfiltered lists; require a real lower subject, no higher subjects, no restricted record ID. |
+| 92.5 · team operations | Fixture. Posting the bulletin requires a separate grant; supply it for the authorized writer rather than widening all Seniors. Keep commendation and sweep checks. |
+| 92 · demo governance | Aggregate of the preceding three children. No independent fix or waived assertions. |
+| 138 · demo applications | Contract and mock defect. Review, consented history and bypass were conflated in fixtures. Explicit grants now exercise denial, consent off, and bypass independently; strip diagnostic payloads without modifying stored snapshots. Check duplicate suppression and notifications. |
+| 144 · resource lifecycle | Fixture. The author lacked publish-own; grant it explicitly before exercising publication. Collaborator still cannot publish. |
+| 149 · old slug | Fixture. Publication failed before the rename. Author now has the explicit publishing grant; both new and historical addresses are still tested. |
+| 150 · version restoration | Fixture. Restoration requires separate version authority. Grant to the author; still assert existing-version selection does not append history. |
+| 151 · calendar management | Obsolete rank assumption. Senior was not read-only. Use an actual read-only Junior and keep Admin creation and denied reader mutations; do not remove Senior calendar access to pass a fixture. |
+| 160 · defaults → rank → individual | Implementation. Cross-scope deny overrode an individual allow. Resolve rank first then individual; deny wins only within a scope. Absolute restrictions still win. |
+| 174 · new keys and defaults | Obsolete assertion. Own sessions are not administrative sessions. Assert Moderator can view own sessions but cannot view administrative sessions. |
+| 187 · Global Permissions Manager authority | Implementation. Same precedence bug surfaced through a different consumer. Shared resolution drives both settings and authorization; no local UI exception. |
+| 219.1 · private reads/writes and rank ceilings | Fixture. Senior was not default-denied the record view. Explicit denial then grant exercises the intended states; higher-rank targets and create-without-view remain denied. |
+| 219.3 · restricted record lifecycle | Date-contract mismatch. Use canonical follow-up day and adapt legacy timestamp column at the DTO boundary. Keep audit and non-disclosure checks; a restricted note is not a member warning. |
+| 219.4 · staff timeline | Date-contract mismatch. A known day without a known hour must not become an API midnight. Exercise canonical event day separately from timed history; preserve archive filter and ordering. |
+| 219.5 · changelog author/time | Fixture plus legacy handler defect. Ordinary editing does not imply archive, unpublish or deletion; guard destructive transitions on the server. Preserve author, timestamp and forgery checks. |
+| 219 · production governance | Aggregate of four failed children. The suite also continues exercising session renewal. |
+| 220.1 · mirrored warning and projected record ID | Fixture and privacy boundary. Grant warning authority separately and deny private view; positive lower-subject read must succeed without exposing the mirror ID. |
+| 220 · mirrors and bundle editing | Aggregate of the preceding failure. Kept bundle and linkage regressions. |
+
+**Additional verification discoveries.** The profile-tab source test still expected bypass alone to expose history. Changed it to require the history right, consistent with the service; the companion contract checks profile and history permission before access. The previously skipped PostgreSQL tests actually ran: own-session rights were an invalid rank-change signal (use staff administration); the Senior training reader hit a separate administrative ceiling (test denied Senior and authorized Admin); the deleted-track fixture had no remaining active assignment (create one); the warning subject `j2` did not exist (use the seeded Junior); and Admin was not a changelog non-editor (use Junior). The migration mirror check had failed downstream of missing warnings. These were tested against a fresh, Unix-socket-only disposable database, including failure injection for transaction rollback.

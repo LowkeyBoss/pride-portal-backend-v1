@@ -15,6 +15,8 @@ export function isRank(v: string): v is Rank {
 /** Server-enforced permission names retained by the original route layer. */
 const BACKEND_PERMISSION_CATALOG = [
   // staff
+  "view:staff_profile",
+  "view:staff_notes",
   "view:staff",
   "view:staff_private",
   "view:staff_contact",
@@ -130,8 +132,8 @@ const BACKEND_PERMISSION_CATALOG = [
   "manage:sessions",
   "view:admin_sessions",
   "manage:admin_sessions",
-  "view:login_history",
   "view:ip_details",
+  "view:login_history",
   "view:health",
   "view:permissions",
   "manage:permissions",
@@ -210,7 +212,7 @@ export function frontendPermissionCatalog(): PermissionCatalogGroup[] {
     team: "Team-scoped actions",
   };
   const groups = new Map<string, PermissionCatalogGroup>();
-  for (const id of FRONTEND_PERMISSION_KEYS) {
+  for (const id of PERMISSION_CATALOG) {
     const [prefix, name] = id.split(":", 2);
     const label = name.split("_").map((word) => word[0]?.toUpperCase() + word.slice(1)).join(" ");
     const group = groups.get(prefix) ?? {
@@ -238,7 +240,10 @@ export function isKnownPermission(p: string): p is Permission {
   return CATALOG_SET.has(p);
 }
 
+export const TERMINATION = "manage:staff_termination";
 export const OWNER_ONLY: readonly string[] = [
+  "delete:changelog",
+  "view:permissions",
   "manage:permissions",
   "manage:admins",
   "manage:portal",
@@ -246,24 +251,20 @@ export const OWNER_ONLY: readonly string[] = [
 ];
 
 /** Frontend UI keys mapped to the corresponding server-side route permission. */
-const FRONTEND_PERMISSION_ALIASES: Record<string, string[]> = {
-  "view:directory": ["view:staff"],
-  "view:birthdays": ["view:staff"],
-  "view:standing": ["view:staff"],
+export const FRONTEND_PERMISSION_ALIASES: Record<string, string[]> = {
+  "view:directory": ["view:staff_directory"],
   "view:handbook": ["view:documents"],
   "view:resources": ["view:documents"],
   "view:moderation": ["view:moderation_procedures"],
   "view:activity": ["view:staff_activity"],
   "view:management": ["manage:staff"],
-  "view:mentorship": ["view:staff_history", "create:records"],
-  "view:tools": ["view:permissions"],
+  "view:mentorship": ["view:staff_history"],
   "view:training_builder": ["manage:training_catalog"],
   "view:team_training": ["view:training_all"],
   "view:team_evaluations": ["view:evaluations_all"],
   "view:team_standings": ["view:staff_history"],
   "view:sensitive_info": ["view:staff_private"],
   "view:staff_records": ["view:records_private"],
-  "view:staff_applications": ["view:application_submissions"],
   "view:application_forms": ["view:applications"],
   "view:application_submissions": ["view:application_submissions"],
   "view:handbook_manager": ["manage:documents"],
@@ -298,7 +299,7 @@ const FRONTEND_PERMISSION_ALIASES: Record<string, string[]> = {
   "restore:application_versions": ["manage:applications"],
   "unassign:training": ["assign:training"],
   "manage:standing": ["manage:staff_standing"],
-  "manage:warnings": ["manage:records"],
+  // Issuing a warning is not permission to manage private notes or acknowledge for others.
   "manage:mentorship": ["view:staff_history"],
   "manage:handbook": ["manage:documents"],
   "manage:resources": ["manage:documents"],
@@ -322,14 +323,15 @@ const FRONTEND_PERMISSION_ALIASES: Record<string, string[]> = {
 };
 
 const FRONTEND_DIRECT_BASELINE: Record<Rank, string[]> = {
-  junior_mod: ["view:profile", "view:staff_applications"],
-  moderator: ["view:profile", "view:staff_applications"],
-  senior_mod: ["view:profile", "view:staff_applications", "view:mentorship"],
+  junior_mod: ["view:profile"],
+  moderator: ["view:profile"],
+  senior_mod: ["view:profile", "view:mentorship"],
   admin: ["view:profile", "view:staff_applications", "view:management", "view:tools"],
   owner: [...FRONTEND_PERMISSION_KEYS],
 };
 
 const JUNIOR: string[] = [
+  "view:standing",
   "view:staff",
   "view:staff_directory",
   "view:staff_activity",
@@ -368,6 +370,8 @@ const JUNIOR: string[] = [
 
 const MODERATOR: string[] = [
   ...JUNIOR,
+  "view:staff_profile",
+  "view:birthdays",
   "create:commendations",
   "create:calendar",
   "view:staff_contact",
@@ -392,11 +396,12 @@ const SENIOR: string[] = [
   "view:evaluation_schedules",
   "create:evaluations",
   "view:staff_activity_all",
-  "view:impersonation",
 ];
 
 const ADMIN: string[] = [
   ...SENIOR,
+  "manage:warnings",
+  "view:impersonation",
   "view:staff_private",
   "manage:staff",
   "create:staff",
@@ -437,10 +442,9 @@ const ADMIN: string[] = [
   "view:audit",
   "view:admin_sessions",
   "manage:admin_sessions",
-  "view:login_history",
-  "view:ip_details",
+  // Network identifiers and login history require a separate Owner grant.
   "view:health",
-  "view:permissions",
+  "view:staff_notes",
   "use:impersonation",
   "export:data",
 ];
@@ -481,36 +485,57 @@ function unique(v: string[]) {
 
 export type Override = { scope: "rank" | "user"; permission: string; effect: "allow" | "deny" };
 
-/** Deny wins. Owner short-circuits. Owner-only never delegated. */
-export function computeEffectivePermissions(
-  rank: Rank,
-  overrides: Override[],
-): Set<string> {
+/** Alias groups are capabilities, not additional ways around a denial. */
+export function permissionGroup(key: string): string[] {
+  const group = new Set([key]);
+  for (const name of group) {
+    for (const [alias, keys] of Object.entries(FRONTEND_PERMISSION_ALIASES)) {
+      if (alias === name || keys.includes(name)) for (const k of [alias, ...keys]) group.add(k);
+    }
+  }
+  return [...group];
+}
+
+/** Identifiable rights below Admin require an individual decision; this policy
+ * authorizes Senior exceptions, not Junior/Moderator exceptions. Self-history
+ * is a separate subject-owned endpoint, not authority over other applicants. */
+export function assignableApplicationRight(rank: Rank, scope: "rank"|"user", permission:string) {
+  if (!["view:application_submissions","manage:application_submissions","view:staff_applications","view:staff_applications_bypass"].includes(permission)) return true;
+  return rank === "owner" || rank === "admin" || (rank === "senior_mod" && scope === "user");
+}
+
+/** Validate policy writes using the same absolute boundaries as effective reads. */
+export function assignmentRestriction(rank: Rank, scope: Override['scope'], permission: string, effect: Override['effect']): string | null {
+  if (!isKnownPermission(permission)) return 'Unknown permission key.';
+  if (rank === 'owner') return 'The Owner always has full access.';
+  if (OWNER_ONLY.includes(permission)) return 'This authority is permanently Owner-only.';
+  if (permission === TERMINATION && rank !== 'admin') return 'Only Admins may receive delegated termination authority, for lower ranks only.';
+  if (effect === 'allow' && !assignableApplicationRight(rank, scope, permission)) return rank === 'senior_mod'
+    ? 'Identifiable application access requires an individual Senior Moderator grant, not a rank grant.'
+    : 'This rank cannot receive identifiable application access.';
+  return null;
+}
+
+export function computeEffectivePermissions(rank: Rank, overrides: Override[]): Set<string> {
   if (rank === "owner") return new Set(PERMISSION_CATALOG);
   const effective = new Set(BASELINE_PERMISSIONS[rank]);
-  const denies = new Set<string>();
-  for (const o of overrides) {
-    if (!isKnownPermission(o.permission)) continue;
-    if (o.effect === "deny") denies.add(o.permission);
-    else if (!OWNER_ONLY.includes(o.permission)) effective.add(o.permission);
-  }
-  for (const p of OWNER_ONLY) effective.delete(p);
-  for (const d of denies) effective.delete(d);
-  // Frontend and original route keys are aliases for the same capability.
-  // Keep them synchronized so an explicit deny cannot hide a control in the UI
-  // while leaving the corresponding API permission enabled.
-  for (const [frontendKey, backendKeys] of Object.entries(FRONTEND_PERMISSION_ALIASES)) {
-    const group = [frontendKey, ...backendKeys];
-    if (group.some((key) => denies.has(key))) {
-      for (const key of group) effective.delete(key);
-      continue;
-    }
-    if (group.some((key) => effective.has(key))) {
-      for (const key of group) {
-        if (!OWNER_ONLY.includes(key)) effective.add(key);
+  // Rank configuration first, individual decisions last. Within a scope a
+  // denial wins even when two spellings name the same capability.
+  for (const scope of ["rank", "user"] as const) for (const effect of ["allow", "deny"] as const) {
+    for (const o of overrides) {
+      if (o.scope !== scope || o.effect !== effect || !isKnownPermission(o.permission) || o.permission === TERMINATION) continue;
+      if (assignmentRestriction(rank, scope, o.permission, effect)) continue;
+      for (const key of permissionGroup(o.permission)) {
+        if (effect === "deny") effective.delete(key);
+        else effective.add(key);
       }
     }
   }
+  for (const key of OWNER_ONLY) effective.delete(key);
+  const termination = overrides.filter(o => o.permission === TERMINATION);
+  const policy = termination.find(o => o.scope === "user") ?? termination.find(o => o.scope === "rank");
+  if (rank === "admin" && policy?.effect === "allow") effective.add(TERMINATION);
+  else effective.delete(TERMINATION);
   return effective;
 }
 
@@ -520,6 +545,10 @@ export const READ_ONLY_IMPERSONATION_STRIPPED = [
   "view:ip_details",
   "view:login_history",
   "view:staff_records",
+  "view:staff_notes",
+  "view:application_submissions",
+  "view:staff_applications",
+  "view:audit_sensitive",
 ];
 
 /** Highest rank an actor may assign to someone else (strictly below own rank, except owner). */

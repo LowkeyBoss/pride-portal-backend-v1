@@ -11,6 +11,7 @@ export const dynamic = "force-dynamic";
 export const GET = route(async (req: Request) => {
   const actor = await requireActor(req);
   requirePermission(actor, "view:settings");
+  if (actor.impersonating || actor.invalidImpersonation) return json(req, {showHistory:false, editable:false});
   const privacy = readApplicationPrivacy(actor.account.settings);
   return json(req, {
     showHistory: privacy.showHistory,
@@ -21,6 +22,7 @@ export const GET = route(async (req: Request) => {
 export const PUT = route(async (req: Request) => {
   const actor = await requireActor(req);
   assertMutationAllowed(req, actor);
+  if (actor.impersonating || actor.invalidImpersonation) throw new ApiError("forbidden", "Privacy preferences require your own session.");
   requirePermission(actor, "manage:application_privacy");
   const body = await readJson<Record<string, unknown>>(req);
   const unknown = Object.keys(body).find((key) => key !== "showHistory");
@@ -28,16 +30,8 @@ export const PUT = route(async (req: Request) => {
   if (typeof body.showHistory !== "boolean") {
     throw new ApiError("bad_request", "`showHistory` must be a boolean.");
   }
-  const settings = actor.account.settings ?? {};
-  const current = settings.applicationPrivacy;
-  const applicationPrivacy = typeof current === "object" && current !== null && !Array.isArray(current)
-    ? current as Record<string, unknown>
-    : {};
   const row = await updateById("staffAccounts", actor.account.id, {
-    settings: {
-      ...settings,
-      applicationPrivacy: { ...applicationPrivacy, showHistory: body.showHistory },
-    },
+    "settings.applicationPrivacy.showHistory": body.showHistory,
     updatedAt: new Date(),
     updatedBy: actor.realAccount.id,
   });

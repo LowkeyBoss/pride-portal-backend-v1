@@ -1,3 +1,5 @@
+import { canonicalDate, temporalKey, dayKey, utcDay } from "@/lib/dates";
+import { calendarEventDto } from "@/lib/calendar-dto";
 import {
   collection,
   findMany,
@@ -41,8 +43,8 @@ function upcomingBirthdays<T extends { birthday: string | null; id: string }>(ro
   const start = mmdd(today);
   const end = mmdd(new Date(today.getTime() + 30 * 86400000));
   return rows.filter((r) => {
-    if (!r.birthday) return false;
-    return start <= end ? r.birthday >= start && r.birthday <= end : r.birthday >= start || r.birthday <= end;
+    const md = canonicalDate(r.birthday)?.slice(0,5);
+    return !!md && (start <= end ? md >= start && md <= end : md >= start || md <= end);
   });
 }
 
@@ -64,15 +66,19 @@ export const GET = route(async (req: Request) => {
           total: rows.length,
           active: rows.filter((r) => r.status === "active").length,
           byRank,
-          byStanding,
-          upcomingBirthdays: upcomingBirthdays(rows).slice(0, 10).map((r) => publicStaff(r)),
+          ...(actor.permissions.has("view:staff_private") ? { byStanding } : {}),
+          ...(actor.permissions.has("view:birthdays") && actor.permissions.has("view:staff") ? {
+            upcomingBirthdays: upcomingBirthdays(rows.filter(r => r.status === "active" && (r.birthdayVisible || actor.rank === "owner" || actor.realAccount.id === r.id)))
+              .slice(0, 10).map(r => ({ ...publicStaff(r), birthday: r.birthday })),
+          } : {}),
         };
       }),
       panel("evaluations", async () => {
+        if (!actor.permissions.has("view:evaluations")) return null;
         const col = await collection("evaluations");
         const rows = (await col
           .aggregate([
-            { $match: { archivedAt: null } },
+            { $match: { archivedAt: null, ...(actor.permissions.has("view:evaluations_all") ? {} : { staffId: actor.account.id }) } },
             {
               $group: {
                 _id: null,
@@ -86,8 +92,9 @@ export const GET = route(async (req: Request) => {
         return rows[0] ?? { total: 0, completed: 0, scheduled: 0 };
       }),
       panel("training", async () => {
+        if (!actor.permissions.has("view:training")) return null;
         const [progressRows, tracks, modules] = await Promise.all([
-          findMany<TrainingProgressDoc>("trainingProgress", {}),
+          findMany<TrainingProgressDoc>("trainingProgress", actor.permissions.has("view:training_all") ? {} : { staffId: actor.account.id }),
           findMany<TrainingTrackDoc>("trainingTracks", { archivedAt: null }),
           findMany<TrainingModuleDoc>("trainingModules", { archivedAt: null }),
         ]);
@@ -108,26 +115,26 @@ export const GET = route(async (req: Request) => {
           percent: required.length ? Math.round((completed / required.length) * 100) : 100,
         };
       }),
-      panel("calendar", async () =>
-        findMany<CalendarEventDoc>(
-          "calendarEvents",
-          { archivedAt: null, startsAt: { $gte: new Date() } },
-          { sort: { startsAt: 1 }, limit: 5 },
-        ),
-      ),
-      panel("announcements", async () =>
+      panel("calendar", async () => {
+        if (!actor.permissions.has("view:calendar")) return [];
+        const rows = await findMany<CalendarEventDoc>("calendarEvents", { archivedAt: null });
+        const now = new Date();
+        return rows.filter(row => temporalKey(row.startsAt) >= (row.allDay ? dayKey(utcDay(now)) : now.toISOString()))
+          .sort((a,b) => temporalKey(a.startsAt).localeCompare(temporalKey(b.startsAt)))
+          .slice(0,5).map(row => calendarEventDto(row));
+      }),
+      panel("announcements", async () => !actor.permissions.has("view:announcements") ? [] :
         findMany<AnnouncementDoc>(
           "announcements",
           { archivedAt: null, status: "published" },
           { sort: { pinned: -1, createdAt: -1 }, limit: 5 },
         ),
       ),
-      panel("activity", async () =>
+      panel("activity", async () => !actor.permissions.has("view:staff_activity") ? [] :
         findMany<StaffActivityDoc>(
           "staffActivity",
-          actor.permissions.has("view:staff_activity_all")
-            ? {}
-            : { staffId: actor.account.id },
+          { visibility: "staff", ...(actor.permissions.has("view:staff_activity_all") ? {} : { staffId: actor.account.id }),
+            kind: { $ne: "staff_remove" } },
           { sort: { createdAt: -1 }, limit: 10 },
         ),
       ),

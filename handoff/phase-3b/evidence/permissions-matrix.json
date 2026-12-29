@@ -1,0 +1,1403 @@
+{
+  "ranks": [
+    "junior_mod",
+    "moderator",
+    "senior_mod",
+    "admin",
+    "owner"
+  ],
+  "ownerOnly": [
+    "delete:changelog",
+    "view:permissions",
+    "manage:permissions",
+    "manage:admins",
+    "manage:portal",
+    "manage:teams"
+  ],
+  "baseline": {
+    "junior_mod": [
+      "view:standing",
+      "view:staff",
+      "view:staff_directory",
+      "view:staff_activity",
+      "view:evaluations",
+      "view:training",
+      "complete:training",
+      "view:documents",
+      "view:moderation_procedures",
+      "view:punishment_guidelines",
+      "view:teams",
+      "view:team_bulletins",
+      "view:commendations",
+      "view:announcements",
+      "view:requests",
+      "create:requests",
+      "view:suggestions",
+      "create:suggestions",
+      "vote:suggestions",
+      "view:calendar",
+      "view:notifications",
+      "manage:notifications",
+      "view:changelog",
+      "view:dashboard",
+      "view:search",
+      "view:settings",
+      "manage:own_profile",
+      "manage:profile_links",
+      "view:profile_links",
+      "manage:appearance",
+      "view:backgrounds",
+      "upload:media",
+      "view:sessions",
+      "manage:sessions",
+      "view:records",
+      "view:profile",
+      "view:directory",
+      "view:handbook",
+      "view:resources",
+      "view:moderation",
+      "view:activity"
+    ],
+    "moderator": [
+      "view:standing",
+      "view:staff",
+      "view:staff_directory",
+      "view:staff_activity",
+      "view:evaluations",
+      "view:training",
+      "complete:training",
+      "view:documents",
+      "view:moderation_procedures",
+      "view:punishment_guidelines",
+      "view:teams",
+      "view:team_bulletins",
+      "view:commendations",
+      "view:announcements",
+      "view:requests",
+      "create:requests",
+      "view:suggestions",
+      "create:suggestions",
+      "vote:suggestions",
+      "view:calendar",
+      "view:notifications",
+      "manage:notifications",
+      "view:changelog",
+      "view:dashboard",
+      "view:search",
+      "view:settings",
+      "manage:own_profile",
+      "manage:profile_links",
+      "view:profile_links",
+      "manage:appearance",
+      "view:backgrounds",
+      "upload:media",
+      "view:sessions",
+      "manage:sessions",
+      "view:records",
+      "view:staff_profile",
+      "view:birthdays",
+      "create:commendations",
+      "create:calendar",
+      "view:staff_contact",
+      "view:analytics",
+      "view:profile",
+      "view:directory",
+      "view:handbook",
+      "view:resources",
+      "view:moderation",
+      "view:activity",
+      "team:commend"
+    ],
+    "senior_mod": [
+      "view:standing",
+      "view:staff",
+      "view:staff_directory",
+      "view:staff_activity",
+      "view:evaluations",
+      "view:training",
+      "complete:training",
+      "view:documents",
+      "view:moderation_procedures",
+      "view:punishment_guidelines",
+      "view:teams",
+      "view:team_bulletins",
+      "view:commendations",
+      "view:announcements",
+      "view:requests",
+      "create:requests",
+      "view:suggestions",
+      "create:suggestions",
+      "vote:suggestions",
+      "view:calendar",
+      "view:notifications",
+      "manage:notifications",
+      "view:changelog",
+      "view:dashboard",
+      "view:search",
+      "view:settings",
+      "manage:own_profile",
+      "manage:profile_links",
+      "view:profile_links",
+      "manage:appearance",
+      "view:backgrounds",
+      "upload:media",
+      "view:sessions",
+      "manage:sessions",
+      "view:records",
+      "view:staff_profile",
+      "view:birthdays",
+      "create:commendations",
+      "create:calendar",
+      "view:staff_contact",
+      "view:analytics",
+      "create:records",
+      "view:records_private",
+      "view:staff_history",
+      "view:evaluations_all",
+      "view:training_all",
+      "assign:training",
+      "create:documents",
+      "view:documents_drafts",
+      "view:document_revisions",
+      "create:announcements",
+      "view:requests_all",
+      "manage:requests",
+      "manage:calendar",
+      "view:evaluation_schedules",
+      "create:evaluations",
+      "view:staff_activity_all",
+      "view:profile",
+      "view:mentorship",
+      "view:directory",
+      "view:handbook",
+      "view:resources",
+      "view:moderation",
+      "view:activity",
+      "view:team_training",
+      "view:team_evaluations",
+      "view:team_standings",
+      "view:staff_records",
+      "view:calendar_manager",
+      "create:resources",
+      "create:staff_records",
+      "unassign:training",
+      "manage:mentorship",
+      "manage:calendar_events",
+      "team:issue_warning",
+      "team:commend",
+      "team:assign_training"
+    ],
+    "admin": [
+      "view:standing",
+      "view:staff",
+      "view:staff_directory",
+      "view:staff_activity",
+      "view:evaluations",
+      "view:training",
+      "complete:training",
+      "view:documents",
+      "view:moderation_procedures",
+      "view:punishment_guidelines",
+      "view:teams",
+      "view:team_bulletins",
+      "view:commendations",
+      "view:announcements",
+      "view:requests",
+      "create:requests",
+      "view:suggestions",
+      "create:suggestions",
+      "vote:suggestions",
+      "view:calendar",
+      "view:notifications",
+      "manage:notifications",
+      "view:changelog",
+      "view:dashboard",
+      "view:search",
+      "view:settings",
+      "manage:own_profile",
+      "manage:profile_links",
+      "view:profile_links",
+      "manage:appearance",
+      "view:backgrounds",
+      "upload:media",
+      "view:sessions",
+      "manage:sessions",
+      "view:records",
+      "view:staff_profile",
+      "view:birthdays",
+      "create:commendations",
+      "create:calendar",
+      "view:staff_contact",
+      "view:analytics",
+      "create:records",
+      "view:records_private",
+      "view:staff_history",
+      "view:evaluations_all",
+      "view:training_all",
+      "assign:training",
+      "create:documents",
+      "view:documents_drafts",
+      "view:document_revisions",
+      "create:announcements",
+      "view:requests_all",
+      "manage:requests",
+      "manage:calendar",
+      "view:evaluation_schedules",
+      "create:evaluations",
+      "view:staff_activity_all",
+      "manage:warnings",
+      "view:impersonation",
+      "view:staff_private",
+      "manage:staff",
+      "create:staff",
+      "manage:staff_status",
+      "manage:staff_standing",
+      "manage:staff_rank",
+      "manage:staff_history",
+      "manage:records",
+      "manage:evaluations",
+      "manage:evaluation_schedules",
+      "manage:training",
+      "manage:training_catalog",
+      "manage:documents",
+      "publish:documents",
+      "manage:document_collaborators",
+      "manage:document_order",
+      "restore:document_revisions",
+      "manage:moderation_procedures",
+      "manage:punishment_guidelines",
+      "manage:team_members",
+      "manage:team_bulletins",
+      "manage:commendations",
+      "manage:announcements",
+      "delete:announcements",
+      "manage:suggestions",
+      "delete:calendar",
+      "create:changelog",
+      "manage:changelog",
+      "view:applications",
+      "manage:applications",
+      "view:application_submissions",
+      "manage:application_submissions",
+      "manage:application_privacy",
+      "view:analytics_sensitive",
+      "manage:other_profiles",
+      "manage:backgrounds",
+      "delete:backgrounds",
+      "view:audit",
+      "view:admin_sessions",
+      "manage:admin_sessions",
+      "view:health",
+      "view:staff_notes",
+      "use:impersonation",
+      "export:data",
+      "view:profile",
+      "view:staff_applications",
+      "view:management",
+      "view:tools",
+      "view:directory",
+      "view:handbook",
+      "view:resources",
+      "view:moderation",
+      "view:activity",
+      "view:mentorship",
+      "view:training_builder",
+      "view:team_training",
+      "view:team_evaluations",
+      "view:team_standings",
+      "view:sensitive_info",
+      "view:staff_records",
+      "view:application_forms",
+      "view:handbook_manager",
+      "view:resource_manager",
+      "view:article_manager",
+      "view:calendar_manager",
+      "create:resources",
+      "create:staff_records",
+      "create:staff_history",
+      "create:training_tracks",
+      "create:training_modules",
+      "create:application_forms",
+      "edit:staff_records",
+      "edit:staff_history",
+      "edit:training_tracks",
+      "edit:training_modules",
+      "edit:application_forms",
+      "archive:staff_history",
+      "archive:training_tracks",
+      "archive:training_modules",
+      "delete:staff_history",
+      "resolve:staff_records",
+      "publish:handbook",
+      "publish:own_resources",
+      "publish:training_tracks",
+      "publish:training_modules",
+      "publish:application_forms",
+      "restore:handbook_versions",
+      "restore:resource_versions",
+      "restore:application_versions",
+      "unassign:training",
+      "manage:standing",
+      "manage:mentorship",
+      "manage:handbook",
+      "manage:resources",
+      "manage:other_authors_articles",
+      "manage:calendar_events",
+      "manage:account_status",
+      "manage:staff_records",
+      "manage:animated_backgrounds",
+      "manage:application_availability",
+      "manage:application_versions",
+      "team:change_rank",
+      "team:edit_profile",
+      "team:issue_warning",
+      "team:commend",
+      "team:post_bulletin",
+      "team:assign_training",
+      "team:schedule_evaluation",
+      "team:publish_evaluation"
+    ],
+    "owner": [
+      "view:staff_profile",
+      "view:staff_notes",
+      "view:staff",
+      "view:staff_private",
+      "view:staff_contact",
+      "manage:staff",
+      "create:staff",
+      "manage:staff_status",
+      "manage:staff_standing",
+      "manage:staff_rank",
+      "manage:staff_termination",
+      "view:staff_history",
+      "manage:staff_history",
+      "view:staff_activity",
+      "view:staff_activity_all",
+      "view:records",
+      "view:records_private",
+      "create:records",
+      "manage:records",
+      "delete:records",
+      "view:evaluations",
+      "view:evaluations_all",
+      "create:evaluations",
+      "manage:evaluations",
+      "view:evaluation_schedules",
+      "manage:evaluation_schedules",
+      "view:training",
+      "view:training_all",
+      "manage:training",
+      "manage:training_catalog",
+      "assign:training",
+      "complete:training",
+      "view:documents",
+      "view:documents_drafts",
+      "create:documents",
+      "manage:documents",
+      "publish:documents",
+      "delete:documents",
+      "manage:document_collaborators",
+      "manage:document_order",
+      "view:document_revisions",
+      "restore:document_revisions",
+      "view:moderation_procedures",
+      "manage:moderation_procedures",
+      "view:punishment_guidelines",
+      "manage:punishment_guidelines",
+      "view:teams",
+      "manage:teams",
+      "manage:team_members",
+      "view:team_bulletins",
+      "manage:team_bulletins",
+      "view:commendations",
+      "create:commendations",
+      "manage:commendations",
+      "view:announcements",
+      "create:announcements",
+      "manage:announcements",
+      "delete:announcements",
+      "view:requests",
+      "view:requests_all",
+      "create:requests",
+      "manage:requests",
+      "view:suggestions",
+      "create:suggestions",
+      "vote:suggestions",
+      "manage:suggestions",
+      "view:calendar",
+      "create:calendar",
+      "manage:calendar",
+      "delete:calendar",
+      "view:notifications",
+      "manage:notifications",
+      "view:changelog",
+      "create:changelog",
+      "manage:changelog",
+      "delete:changelog",
+      "view:applications",
+      "manage:applications",
+      "view:application_submissions",
+      "manage:application_submissions",
+      "manage:application_privacy",
+      "view:dashboard",
+      "view:search",
+      "view:analytics",
+      "view:analytics_sensitive",
+      "view:settings",
+      "manage:own_profile",
+      "manage:profile_links",
+      "manage:appearance",
+      "manage:other_profiles",
+      "view:backgrounds",
+      "upload:media",
+      "manage:backgrounds",
+      "delete:backgrounds",
+      "view:audit",
+      "view:audit_sensitive",
+      "view:sessions",
+      "manage:sessions",
+      "view:admin_sessions",
+      "manage:admin_sessions",
+      "view:ip_details",
+      "view:login_history",
+      "view:health",
+      "view:permissions",
+      "manage:permissions",
+      "manage:admins",
+      "manage:portal",
+      "view:impersonation",
+      "use:impersonation",
+      "view:master_impersonation",
+      "use:master_impersonation",
+      "view:profile_links",
+      "view:staff_directory",
+      "export:data",
+      "view:profile",
+      "view:directory",
+      "view:birthdays",
+      "view:handbook",
+      "view:resources",
+      "view:moderation",
+      "view:standing",
+      "view:activity",
+      "view:management",
+      "view:mentorship",
+      "view:tools",
+      "view:training_builder",
+      "view:team_training",
+      "view:team_evaluations",
+      "view:team_standings",
+      "view:sensitive_info",
+      "view:staff_records",
+      "view:staff_applications",
+      "view:staff_applications_bypass",
+      "view:application_forms",
+      "view:handbook_manager",
+      "view:resource_manager",
+      "view:article_manager",
+      "view:calendar_manager",
+      "create:resources",
+      "create:staff_records",
+      "create:staff_history",
+      "create:training_tracks",
+      "create:training_modules",
+      "create:application_forms",
+      "edit:staff_records",
+      "edit:staff_history",
+      "edit:training_tracks",
+      "edit:training_modules",
+      "edit:application_forms",
+      "archive:staff_records",
+      "archive:staff_history",
+      "archive:training_tracks",
+      "archive:training_modules",
+      "delete:staff_records",
+      "delete:staff_history",
+      "resolve:staff_records",
+      "publish:handbook",
+      "publish:own_resources",
+      "publish:training_tracks",
+      "publish:training_modules",
+      "publish:application_forms",
+      "restore:handbook_versions",
+      "restore:resource_versions",
+      "restore:application_versions",
+      "unassign:training",
+      "manage:standing",
+      "manage:warnings",
+      "manage:mentorship",
+      "manage:handbook",
+      "manage:resources",
+      "manage:other_authors_articles",
+      "manage:calendar_events",
+      "manage:account_status",
+      "manage:staff_records",
+      "manage:animated_backgrounds",
+      "manage:application_availability",
+      "manage:application_versions",
+      "team:change_rank",
+      "team:edit_profile",
+      "team:issue_warning",
+      "team:commend",
+      "team:post_bulletin",
+      "team:assign_training",
+      "team:schedule_evaluation",
+      "team:publish_evaluation"
+    ]
+  },
+  "aliases": {
+    "view:staff_profile": [
+      "view:staff_profile"
+    ],
+    "view:staff_notes": [
+      "view:staff_notes"
+    ],
+    "view:staff": [
+      "view:staff"
+    ],
+    "view:staff_private": [
+      "view:staff_private",
+      "view:sensitive_info"
+    ],
+    "view:staff_contact": [
+      "view:staff_contact"
+    ],
+    "manage:staff": [
+      "manage:staff",
+      "view:management"
+    ],
+    "create:staff": [
+      "create:staff"
+    ],
+    "manage:staff_status": [
+      "manage:staff_status",
+      "manage:account_status"
+    ],
+    "manage:staff_standing": [
+      "manage:staff_standing",
+      "manage:standing"
+    ],
+    "manage:staff_rank": [
+      "manage:staff_rank",
+      "team:change_rank"
+    ],
+    "manage:staff_termination": [
+      "manage:staff_termination"
+    ],
+    "view:staff_history": [
+      "view:staff_history",
+      "view:mentorship",
+      "view:team_standings",
+      "manage:mentorship"
+    ],
+    "manage:staff_history": [
+      "manage:staff_history",
+      "create:staff_history",
+      "edit:staff_history",
+      "archive:staff_history",
+      "delete:staff_history"
+    ],
+    "view:staff_activity": [
+      "view:staff_activity",
+      "view:activity"
+    ],
+    "view:staff_activity_all": [
+      "view:staff_activity_all"
+    ],
+    "view:records": [
+      "view:records"
+    ],
+    "view:records_private": [
+      "view:records_private",
+      "view:staff_records"
+    ],
+    "create:records": [
+      "create:records",
+      "create:staff_records",
+      "team:issue_warning"
+    ],
+    "manage:records": [
+      "manage:records",
+      "edit:staff_records",
+      "resolve:staff_records",
+      "manage:staff_records"
+    ],
+    "delete:records": [
+      "delete:records",
+      "archive:staff_records",
+      "delete:staff_records"
+    ],
+    "view:evaluations": [
+      "view:evaluations"
+    ],
+    "view:evaluations_all": [
+      "view:evaluations_all",
+      "view:team_evaluations"
+    ],
+    "create:evaluations": [
+      "create:evaluations"
+    ],
+    "manage:evaluations": [
+      "manage:evaluations",
+      "team:publish_evaluation"
+    ],
+    "view:evaluation_schedules": [
+      "view:evaluation_schedules"
+    ],
+    "manage:evaluation_schedules": [
+      "manage:evaluation_schedules",
+      "team:schedule_evaluation"
+    ],
+    "view:training": [
+      "view:training"
+    ],
+    "view:training_all": [
+      "view:training_all",
+      "view:team_training"
+    ],
+    "manage:training": [
+      "manage:training"
+    ],
+    "manage:training_catalog": [
+      "manage:training_catalog",
+      "view:training_builder",
+      "create:training_tracks",
+      "create:training_modules",
+      "edit:training_tracks",
+      "edit:training_modules",
+      "archive:training_tracks",
+      "archive:training_modules",
+      "publish:training_tracks",
+      "publish:training_modules"
+    ],
+    "assign:training": [
+      "assign:training",
+      "unassign:training",
+      "team:assign_training"
+    ],
+    "complete:training": [
+      "complete:training"
+    ],
+    "view:documents": [
+      "view:documents",
+      "view:handbook",
+      "view:resources"
+    ],
+    "view:documents_drafts": [
+      "view:documents_drafts"
+    ],
+    "create:documents": [
+      "create:documents",
+      "create:resources"
+    ],
+    "manage:documents": [
+      "manage:documents",
+      "view:handbook_manager",
+      "view:resource_manager",
+      "view:article_manager",
+      "manage:handbook",
+      "manage:resources",
+      "manage:other_authors_articles"
+    ],
+    "publish:documents": [
+      "publish:documents",
+      "publish:handbook",
+      "publish:own_resources"
+    ],
+    "delete:documents": [
+      "delete:documents"
+    ],
+    "manage:document_collaborators": [
+      "manage:document_collaborators"
+    ],
+    "manage:document_order": [
+      "manage:document_order"
+    ],
+    "view:document_revisions": [
+      "view:document_revisions"
+    ],
+    "restore:document_revisions": [
+      "restore:document_revisions",
+      "restore:handbook_versions",
+      "restore:resource_versions"
+    ],
+    "view:moderation_procedures": [
+      "view:moderation_procedures",
+      "view:moderation"
+    ],
+    "manage:moderation_procedures": [
+      "manage:moderation_procedures"
+    ],
+    "view:punishment_guidelines": [
+      "view:punishment_guidelines"
+    ],
+    "manage:punishment_guidelines": [
+      "manage:punishment_guidelines"
+    ],
+    "view:teams": [
+      "view:teams"
+    ],
+    "manage:teams": [
+      "manage:teams"
+    ],
+    "manage:team_members": [
+      "manage:team_members"
+    ],
+    "view:team_bulletins": [
+      "view:team_bulletins"
+    ],
+    "manage:team_bulletins": [
+      "manage:team_bulletins",
+      "team:post_bulletin"
+    ],
+    "view:commendations": [
+      "view:commendations"
+    ],
+    "create:commendations": [
+      "create:commendations",
+      "team:commend"
+    ],
+    "manage:commendations": [
+      "manage:commendations"
+    ],
+    "view:announcements": [
+      "view:announcements"
+    ],
+    "create:announcements": [
+      "create:announcements"
+    ],
+    "manage:announcements": [
+      "manage:announcements"
+    ],
+    "delete:announcements": [
+      "delete:announcements"
+    ],
+    "view:requests": [
+      "view:requests"
+    ],
+    "view:requests_all": [
+      "view:requests_all"
+    ],
+    "create:requests": [
+      "create:requests"
+    ],
+    "manage:requests": [
+      "manage:requests"
+    ],
+    "view:suggestions": [
+      "view:suggestions"
+    ],
+    "create:suggestions": [
+      "create:suggestions"
+    ],
+    "vote:suggestions": [
+      "vote:suggestions"
+    ],
+    "manage:suggestions": [
+      "manage:suggestions"
+    ],
+    "view:calendar": [
+      "view:calendar"
+    ],
+    "create:calendar": [
+      "create:calendar"
+    ],
+    "manage:calendar": [
+      "manage:calendar",
+      "view:calendar_manager",
+      "manage:calendar_events"
+    ],
+    "delete:calendar": [
+      "delete:calendar"
+    ],
+    "view:notifications": [
+      "view:notifications"
+    ],
+    "manage:notifications": [
+      "manage:notifications"
+    ],
+    "view:changelog": [
+      "view:changelog"
+    ],
+    "create:changelog": [
+      "create:changelog"
+    ],
+    "manage:changelog": [
+      "manage:changelog"
+    ],
+    "delete:changelog": [
+      "delete:changelog"
+    ],
+    "view:applications": [
+      "view:applications",
+      "view:application_forms"
+    ],
+    "manage:applications": [
+      "manage:applications",
+      "create:application_forms",
+      "edit:application_forms",
+      "publish:application_forms",
+      "restore:application_versions",
+      "manage:application_availability",
+      "manage:application_versions"
+    ],
+    "view:application_submissions": [
+      "view:application_submissions"
+    ],
+    "manage:application_submissions": [
+      "manage:application_submissions"
+    ],
+    "manage:application_privacy": [
+      "manage:application_privacy"
+    ],
+    "view:dashboard": [
+      "view:dashboard"
+    ],
+    "view:search": [
+      "view:search"
+    ],
+    "view:analytics": [
+      "view:analytics"
+    ],
+    "view:analytics_sensitive": [
+      "view:analytics_sensitive"
+    ],
+    "view:settings": [
+      "view:settings"
+    ],
+    "manage:own_profile": [
+      "manage:own_profile"
+    ],
+    "manage:profile_links": [
+      "manage:profile_links"
+    ],
+    "manage:appearance": [
+      "manage:appearance"
+    ],
+    "manage:other_profiles": [
+      "manage:other_profiles",
+      "team:edit_profile"
+    ],
+    "view:backgrounds": [
+      "view:backgrounds"
+    ],
+    "upload:media": [
+      "upload:media"
+    ],
+    "manage:backgrounds": [
+      "manage:backgrounds",
+      "manage:animated_backgrounds"
+    ],
+    "delete:backgrounds": [
+      "delete:backgrounds"
+    ],
+    "view:audit": [
+      "view:audit"
+    ],
+    "view:audit_sensitive": [
+      "view:audit_sensitive"
+    ],
+    "view:sessions": [
+      "view:sessions"
+    ],
+    "manage:sessions": [
+      "manage:sessions"
+    ],
+    "view:admin_sessions": [
+      "view:admin_sessions"
+    ],
+    "manage:admin_sessions": [
+      "manage:admin_sessions"
+    ],
+    "view:ip_details": [
+      "view:ip_details"
+    ],
+    "view:login_history": [
+      "view:login_history"
+    ],
+    "view:health": [
+      "view:health"
+    ],
+    "view:permissions": [
+      "view:permissions"
+    ],
+    "manage:permissions": [
+      "manage:permissions"
+    ],
+    "manage:admins": [
+      "manage:admins"
+    ],
+    "manage:portal": [
+      "manage:portal"
+    ],
+    "view:impersonation": [
+      "view:impersonation"
+    ],
+    "use:impersonation": [
+      "use:impersonation"
+    ],
+    "view:master_impersonation": [
+      "view:master_impersonation"
+    ],
+    "use:master_impersonation": [
+      "use:master_impersonation"
+    ],
+    "view:profile_links": [
+      "view:profile_links"
+    ],
+    "view:staff_directory": [
+      "view:staff_directory",
+      "view:directory"
+    ],
+    "export:data": [
+      "export:data"
+    ],
+    "view:profile": [
+      "view:profile"
+    ],
+    "view:directory": [
+      "view:directory",
+      "view:staff_directory"
+    ],
+    "view:birthdays": [
+      "view:birthdays"
+    ],
+    "view:handbook": [
+      "view:handbook",
+      "view:documents",
+      "view:resources"
+    ],
+    "view:resources": [
+      "view:resources",
+      "view:documents",
+      "view:handbook"
+    ],
+    "view:moderation": [
+      "view:moderation",
+      "view:moderation_procedures"
+    ],
+    "view:standing": [
+      "view:standing"
+    ],
+    "view:activity": [
+      "view:activity",
+      "view:staff_activity"
+    ],
+    "view:management": [
+      "view:management",
+      "manage:staff"
+    ],
+    "view:mentorship": [
+      "view:mentorship",
+      "view:staff_history",
+      "view:team_standings",
+      "manage:mentorship"
+    ],
+    "view:tools": [
+      "view:tools"
+    ],
+    "view:training_builder": [
+      "view:training_builder",
+      "manage:training_catalog",
+      "create:training_tracks",
+      "create:training_modules",
+      "edit:training_tracks",
+      "edit:training_modules",
+      "archive:training_tracks",
+      "archive:training_modules",
+      "publish:training_tracks",
+      "publish:training_modules"
+    ],
+    "view:team_training": [
+      "view:team_training",
+      "view:training_all"
+    ],
+    "view:team_evaluations": [
+      "view:team_evaluations",
+      "view:evaluations_all"
+    ],
+    "view:team_standings": [
+      "view:team_standings",
+      "view:staff_history",
+      "view:mentorship",
+      "manage:mentorship"
+    ],
+    "view:sensitive_info": [
+      "view:sensitive_info",
+      "view:staff_private"
+    ],
+    "view:staff_records": [
+      "view:staff_records",
+      "view:records_private"
+    ],
+    "view:staff_applications": [
+      "view:staff_applications"
+    ],
+    "view:staff_applications_bypass": [
+      "view:staff_applications_bypass"
+    ],
+    "view:application_forms": [
+      "view:application_forms",
+      "view:applications"
+    ],
+    "view:handbook_manager": [
+      "view:handbook_manager",
+      "manage:documents",
+      "view:resource_manager",
+      "view:article_manager",
+      "manage:handbook",
+      "manage:resources",
+      "manage:other_authors_articles"
+    ],
+    "view:resource_manager": [
+      "view:resource_manager",
+      "manage:documents",
+      "view:handbook_manager",
+      "view:article_manager",
+      "manage:handbook",
+      "manage:resources",
+      "manage:other_authors_articles"
+    ],
+    "view:article_manager": [
+      "view:article_manager",
+      "manage:documents",
+      "view:handbook_manager",
+      "view:resource_manager",
+      "manage:handbook",
+      "manage:resources",
+      "manage:other_authors_articles"
+    ],
+    "view:calendar_manager": [
+      "view:calendar_manager",
+      "manage:calendar",
+      "manage:calendar_events"
+    ],
+    "create:resources": [
+      "create:resources",
+      "create:documents"
+    ],
+    "create:staff_records": [
+      "create:staff_records",
+      "create:records",
+      "team:issue_warning"
+    ],
+    "create:staff_history": [
+      "create:staff_history",
+      "manage:staff_history",
+      "edit:staff_history",
+      "archive:staff_history",
+      "delete:staff_history"
+    ],
+    "create:training_tracks": [
+      "create:training_tracks",
+      "manage:training_catalog",
+      "view:training_builder",
+      "create:training_modules",
+      "edit:training_tracks",
+      "edit:training_modules",
+      "archive:training_tracks",
+      "archive:training_modules",
+      "publish:training_tracks",
+      "publish:training_modules"
+    ],
+    "create:training_modules": [
+      "create:training_modules",
+      "manage:training_catalog",
+      "view:training_builder",
+      "create:training_tracks",
+      "edit:training_tracks",
+      "edit:training_modules",
+      "archive:training_tracks",
+      "archive:training_modules",
+      "publish:training_tracks",
+      "publish:training_modules"
+    ],
+    "create:application_forms": [
+      "create:application_forms",
+      "manage:applications",
+      "edit:application_forms",
+      "publish:application_forms",
+      "restore:application_versions",
+      "manage:application_availability",
+      "manage:application_versions"
+    ],
+    "edit:staff_records": [
+      "edit:staff_records",
+      "manage:records",
+      "resolve:staff_records",
+      "manage:staff_records"
+    ],
+    "edit:staff_history": [
+      "edit:staff_history",
+      "manage:staff_history",
+      "create:staff_history",
+      "archive:staff_history",
+      "delete:staff_history"
+    ],
+    "edit:training_tracks": [
+      "edit:training_tracks",
+      "manage:training_catalog",
+      "view:training_builder",
+      "create:training_tracks",
+      "create:training_modules",
+      "edit:training_modules",
+      "archive:training_tracks",
+      "archive:training_modules",
+      "publish:training_tracks",
+      "publish:training_modules"
+    ],
+    "edit:training_modules": [
+      "edit:training_modules",
+      "manage:training_catalog",
+      "view:training_builder",
+      "create:training_tracks",
+      "create:training_modules",
+      "edit:training_tracks",
+      "archive:training_tracks",
+      "archive:training_modules",
+      "publish:training_tracks",
+      "publish:training_modules"
+    ],
+    "edit:application_forms": [
+      "edit:application_forms",
+      "manage:applications",
+      "create:application_forms",
+      "publish:application_forms",
+      "restore:application_versions",
+      "manage:application_availability",
+      "manage:application_versions"
+    ],
+    "archive:staff_records": [
+      "archive:staff_records",
+      "delete:records",
+      "delete:staff_records"
+    ],
+    "archive:staff_history": [
+      "archive:staff_history",
+      "manage:staff_history",
+      "create:staff_history",
+      "edit:staff_history",
+      "delete:staff_history"
+    ],
+    "archive:training_tracks": [
+      "archive:training_tracks",
+      "manage:training_catalog",
+      "view:training_builder",
+      "create:training_tracks",
+      "create:training_modules",
+      "edit:training_tracks",
+      "edit:training_modules",
+      "archive:training_modules",
+      "publish:training_tracks",
+      "publish:training_modules"
+    ],
+    "archive:training_modules": [
+      "archive:training_modules",
+      "manage:training_catalog",
+      "view:training_builder",
+      "create:training_tracks",
+      "create:training_modules",
+      "edit:training_tracks",
+      "edit:training_modules",
+      "archive:training_tracks",
+      "publish:training_tracks",
+      "publish:training_modules"
+    ],
+    "delete:staff_records": [
+      "delete:staff_records",
+      "delete:records",
+      "archive:staff_records"
+    ],
+    "delete:staff_history": [
+      "delete:staff_history",
+      "manage:staff_history",
+      "create:staff_history",
+      "edit:staff_history",
+      "archive:staff_history"
+    ],
+    "resolve:staff_records": [
+      "resolve:staff_records",
+      "manage:records",
+      "edit:staff_records",
+      "manage:staff_records"
+    ],
+    "publish:handbook": [
+      "publish:handbook",
+      "publish:documents",
+      "publish:own_resources"
+    ],
+    "publish:own_resources": [
+      "publish:own_resources",
+      "publish:documents",
+      "publish:handbook"
+    ],
+    "publish:training_tracks": [
+      "publish:training_tracks",
+      "manage:training_catalog",
+      "view:training_builder",
+      "create:training_tracks",
+      "create:training_modules",
+      "edit:training_tracks",
+      "edit:training_modules",
+      "archive:training_tracks",
+      "archive:training_modules",
+      "publish:training_modules"
+    ],
+    "publish:training_modules": [
+      "publish:training_modules",
+      "manage:training_catalog",
+      "view:training_builder",
+      "create:training_tracks",
+      "create:training_modules",
+      "edit:training_tracks",
+      "edit:training_modules",
+      "archive:training_tracks",
+      "archive:training_modules",
+      "publish:training_tracks"
+    ],
+    "publish:application_forms": [
+      "publish:application_forms",
+      "manage:applications",
+      "create:application_forms",
+      "edit:application_forms",
+      "restore:application_versions",
+      "manage:application_availability",
+      "manage:application_versions"
+    ],
+    "restore:handbook_versions": [
+      "restore:handbook_versions",
+      "restore:document_revisions",
+      "restore:resource_versions"
+    ],
+    "restore:resource_versions": [
+      "restore:resource_versions",
+      "restore:document_revisions",
+      "restore:handbook_versions"
+    ],
+    "restore:application_versions": [
+      "restore:application_versions",
+      "manage:applications",
+      "create:application_forms",
+      "edit:application_forms",
+      "publish:application_forms",
+      "manage:application_availability",
+      "manage:application_versions"
+    ],
+    "unassign:training": [
+      "unassign:training",
+      "assign:training",
+      "team:assign_training"
+    ],
+    "manage:standing": [
+      "manage:standing",
+      "manage:staff_standing"
+    ],
+    "manage:warnings": [
+      "manage:warnings"
+    ],
+    "manage:mentorship": [
+      "manage:mentorship",
+      "view:staff_history",
+      "view:mentorship",
+      "view:team_standings"
+    ],
+    "manage:handbook": [
+      "manage:handbook",
+      "manage:documents",
+      "view:handbook_manager",
+      "view:resource_manager",
+      "view:article_manager",
+      "manage:resources",
+      "manage:other_authors_articles"
+    ],
+    "manage:resources": [
+      "manage:resources",
+      "manage:documents",
+      "view:handbook_manager",
+      "view:resource_manager",
+      "view:article_manager",
+      "manage:handbook",
+      "manage:other_authors_articles"
+    ],
+    "manage:other_authors_articles": [
+      "manage:other_authors_articles",
+      "manage:documents",
+      "view:handbook_manager",
+      "view:resource_manager",
+      "view:article_manager",
+      "manage:handbook",
+      "manage:resources"
+    ],
+    "manage:calendar_events": [
+      "manage:calendar_events",
+      "manage:calendar",
+      "view:calendar_manager"
+    ],
+    "manage:account_status": [
+      "manage:account_status",
+      "manage:staff_status"
+    ],
+    "manage:staff_records": [
+      "manage:staff_records",
+      "manage:records",
+      "edit:staff_records",
+      "resolve:staff_records"
+    ],
+    "manage:animated_backgrounds": [
+      "manage:animated_backgrounds",
+      "manage:backgrounds"
+    ],
+    "manage:application_availability": [
+      "manage:application_availability",
+      "manage:applications",
+      "create:application_forms",
+      "edit:application_forms",
+      "publish:application_forms",
+      "restore:application_versions",
+      "manage:application_versions"
+    ],
+    "manage:application_versions": [
+      "manage:application_versions",
+      "manage:applications",
+      "create:application_forms",
+      "edit:application_forms",
+      "publish:application_forms",
+      "restore:application_versions",
+      "manage:application_availability"
+    ],
+    "team:change_rank": [
+      "team:change_rank",
+      "manage:staff_rank"
+    ],
+    "team:edit_profile": [
+      "team:edit_profile",
+      "manage:other_profiles"
+    ],
+    "team:issue_warning": [
+      "team:issue_warning",
+      "create:records",
+      "create:staff_records"
+    ],
+    "team:commend": [
+      "team:commend",
+      "create:commendations"
+    ],
+    "team:post_bulletin": [
+      "team:post_bulletin",
+      "manage:team_bulletins"
+    ],
+    "team:assign_training": [
+      "team:assign_training",
+      "assign:training",
+      "unassign:training"
+    ],
+    "team:schedule_evaluation": [
+      "team:schedule_evaluation",
+      "manage:evaluation_schedules"
+    ],
+    "team:publish_evaluation": [
+      "team:publish_evaluation",
+      "manage:evaluations"
+    ]
+  }
+}
