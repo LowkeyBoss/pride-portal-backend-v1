@@ -287,4 +287,5 @@ try {
 
 const failed = results.filter((result) => result.status === "FAIL").length;
 console.log(`=== ${results.length - failed} passed, ${failed} failed ===`);
+console.log(`::notice::Bootstrap browser assertions: ${results.length - failed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

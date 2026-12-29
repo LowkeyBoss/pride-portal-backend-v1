@@ -279,6 +279,7 @@ try {
 const failed = results.filter((r) => r.status === "FAIL");
 const passed = results.filter((r) => r.status === "PASS").length;
 console.log(`\n=== ${passed} passed, ${failed.length} failed, ${results.filter((r) => r.status === "INFO").length} info ===`);
+console.log(`::notice::Chrome browser assertions: ${passed} passed, ${failed.length} failed, ${results.filter((r) => r.status === "INFO").length} info`);
 for (const f of failed) console.log(`  FAIL ${f.id} ${f.title} — ${f.detail}`);
 
 writeFileSync(REPORT_JSON, JSON.stringify({ api: API, allowed: ALLOWED, hostile: FOREIGN, results }, null, 2));

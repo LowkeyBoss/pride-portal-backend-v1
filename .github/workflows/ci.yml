@@ -54,9 +54,15 @@ jobs:
 
       - name: Test
         shell: bash
-        # Keep the disposable-test output: it provides the full counts and
-        # actionable failure diagnostics. CI only uses synthetic loopback data.
-        run: npm test
+        # Keep the disposable-test output for diagnostics and publish only a
+        # count summary as an API-readable annotation. CI uses synthetic data.
+        run: |
+          set +e
+          npm test 2>&1 | tee /tmp/pride-vitest.log
+          status=${PIPESTATUS[0]}
+          summary=$(node -e 'const fs=require("node:fs"); const text=fs.readFileSync("/tmp/pride-vitest.log","utf8").replace(/\x1b\[[0-9;]*m/g,""); const lines=text.split(/\r?\n/).filter((line)=>/Test Files|Tests\s+/.test(line)); process.stdout.write(lines.slice(-2).join(" | "));')
+          echo "::notice::Vitest ${summary:-summary unavailable}"
+          exit "$status"
 
       - name: Start disposable standalone MongoDB
         run: |
@@ -76,7 +82,9 @@ jobs:
           TEST_MONGODB_URI: mongodb://127.0.0.1:27018/?directConnection=true
           TEST_MONGODB_DB: pridehaven-standalone-test
           REQUIRE_STANDALONE_TEST: "true"
-        run: npx vitest run src/bootstrap-standalone.integration.test.ts
+        run: |
+          npx vitest run src/bootstrap-standalone.integration.test.ts
+          echo "::notice::Standalone transaction refusal: passed"
 
       - name: Build
         run: npm run build
@@ -149,6 +157,7 @@ jobs:
           # Only emit assertion identifiers. Never forward free-form verifier output.
           node scripts/live-verify.mjs 2>/dev/null | awk '
             $1 == "[FAIL]" && $2 ~ /^[A-Z][0-9]+[a-z]?$/ { print "HTTP E2E failed assertion: " $2; failures++ }
+            $1 == "===" { print "::notice::HTTP E2E " $0 }
             END { print "HTTP E2E reported assertion failures: " failures+0 }
           '
 

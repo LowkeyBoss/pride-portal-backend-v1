@@ -40,7 +40,7 @@ Only a separately authorized, read-only Atlas inventory can establish the actual
 
 `planInitialization()` uses read operations (`hello`, `listCollections`, `listIndexes`, `countDocuments`, and a projected Owner query). It deliberately does **not** use `getDb()`, because the normal DAL calls `ensureIndexes()` as a side effect. A plan request therefore cannot create an application collection or index. Unexpected driver failures are converted to safe errors rather than logged with database values.
 
-The plan contains metadata, not document bodies, connection strings, credentials, password hashes, or MFA secrets. Owner responses contain only ID, username, status, and archived state. It includes collection/document inventories, internal bootstrap counts, complete index comparisons, Owner states, transaction status, and the current plan digest.
+The plan contains metadata, not document bodies, connection strings, credentials, password hashes, or MFA secrets. Owner responses contain only ID, username, status, archived state, and `mustChangePassword` (never a password hash). It includes collection/document inventories, internal bootstrap counts, complete index comparisons, Owner states, transaction status, and the current plan digest.
 
 Only the exact collection name **`test`** is preserved and exempted from unexpected-collection evaluation. Its documents and indexes are reported for review but are never reconciled or modified. Every other non-application collection, including one with zero documents, is surfaced as unexpected. Existing `loginEvents` is an expected application collection; its document count is displayed but excluded from the digest because login traffic changes it. Other mutable login/session/rate-limit/audit counts are also excluded from the digest, while collection and index changes still affect it.
 
@@ -70,7 +70,7 @@ For an incomplete recovery, the browser must send both:
 - `originalPlanDigest`: the digest stored in the durable run, proving which reviewed plan created it.
 - `planDigest`: the freshly reviewed current database plan, including any partial schema changes from an interruption.
 
-A missing original/current digest, a mismatched original digest, or a stale current digest is refused before Owner insertion. After a failed or interrupted request, the console re-reads the plan so it shows the durable run instead of offering a second identity. A lost response is retried safely; completed retries are read-only idempotent responses only while the same active Owner still exists. Ambiguous network failures require a plan refresh and review, not a blind retry.
+A missing original/current digest, a mismatched original digest, or a stale current digest is refused before Owner insertion. An older incomplete run without a valid stored digest is shown for manual review and cannot be resumed. After a failed or interrupted request, the console re-reads the plan so it shows the durable run instead of offering a second identity. A lost response is retried safely; completed retries perform no application or Owner write and are idempotent only while the same active Owner still exists. Ambiguous network failures require a plan refresh and review, not a blind retry.
 
 The Owner document follows the existing seed contract: random string ID, allocated `staffCode`, normalized unique username, scrypt hash from `src/lib/password-hasher.js`, `rank: owner`, `status: active`, `mustChangePassword: true`, and `tokenVersion: 1`. The existing `active_owner_uq` partial unique index remains the final race guard. Read-only prechecks refuse an existing Owner or duplicate username before creating a durable run in the ordinary case; transaction checks close the remaining race window. The seed script was not weakened or replaced.
 
@@ -104,7 +104,7 @@ Production additionally requires all of the following, independently verified by
 - `APPROVED_ATLAS_HOST` exactly matching the Atlas hostname (hostname only, not a URI or credential).
 - `APPROVED_ATLAS_DATABASE` exactly matching the application database.
 - `APPROVED_BACKUP_REFERENCE` identifying an independently verified backup and restore point.
-- `CORS_ORIGINS` and the existing cookie settings appropriate for the approved private browser topology; use HTTPS and keep the console same-origin with its API.
+- `CORS_ORIGINS` and `COOKIE_SAMESITE` appropriate for the approved private browser topology; use HTTPS and keep the console same-origin with its API. `COOKIE_DOMAIN` is optional and is not required for the host-only bootstrap access cookie.
 - An Atlas replica set (or another explicitly approved transactional MongoDB deployment), and an approved least-privilege database principal.
 
 Do **not** set `BOOTSTRAP_ALLOW_LOCAL`, `SEED_OWNER_PASSWORD`, or any Owner password as a Production bootstrap variable. The browser flow takes the initial Owner credentials directly from the operator; it does not generate or default a password. `SEED_OWNER_*` belongs only to the separately guarded seed procedure.
@@ -152,7 +152,7 @@ The target checks bind supplied identifiers; they do not prove ownership or that
 
 ## Verification record
 
-The current revision's verification must be recorded from the PR #10 CI run for its exact SHA. Prior green runs predate the reconciliation/recovery changes and are not evidence for this revision. Local MongoDB-backed verification is unavailable in this sandbox because the memory-server binary download is blocked; the CI jobs use disposable MongoDB 7 replica sets and, separately, a disposable standalone container. Real-Chrome coverage is provided by the existing bootstrap browser job.
+The authoritative verification record is the PR #10 CI run for the exact reviewed SHA and its safe summary annotations (Vitest, HTTP E2E, standalone refusal, and both Chrome flows). Prior green runs predate later changes and are not evidence for the current head. Local MongoDB-backed verification is unavailable in this sandbox because the memory-server binary download is blocked; the CI jobs use disposable MongoDB 7 replica sets and, separately, a disposable standalone container. Real-Chrome coverage is provided by the bootstrap browser job, including stale-digest refusal and credential clearing.
 
 Do not infer Production readiness from CI. Live Atlas inventory, Production MFA enrollment, backup verification, private edge controls, deployment, and explicit rollout approval remain separate hold points.
 
