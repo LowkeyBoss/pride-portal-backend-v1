@@ -26,6 +26,16 @@ function check(id, title, ok) {
 function required(id, title, ok) {
   if (!check(id, title, ok)) throw new Error(`bootstrap browser check ${id} failed`);
 }
+async function responseDetails(response) {
+  let code = "unknown";
+  try {
+    const body = await response.json();
+    if (typeof body?.code === "string") code = body.code;
+  } catch {
+    // Non-JSON framework responses still have a useful safe status.
+  }
+  return { status: response.status(), code };
+}
 
 function decodeBase32(secret) {
   const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
@@ -108,7 +118,11 @@ try {
   await unlockInput.fill(totp());
   await page.getByRole("button", { name: "Unlock private console" }).click();
   const accessResponse = await accessResponsePromise;
-  required("B3", "a valid authenticator code unlocks private access", accessResponse.status() === 200);
+  const accessDetails = await responseDetails(accessResponse);
+  if (accessDetails.status !== 200) {
+    console.error(`::error::Bootstrap access HTTP ${accessDetails.status} code ${accessDetails.code}`);
+  }
+  required("B3", "a valid authenticator code unlocks private access", accessDetails.status === 200);
   await page.locator(".plan-summary").waitFor();
   check("B4", "the unlocked view contains a read-only reconciliation plan",
     await page.getByText("Read-only reconciliation plan", { exact: true }).isVisible());
