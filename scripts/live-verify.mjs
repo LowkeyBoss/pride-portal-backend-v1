@@ -193,10 +193,19 @@ const PREFLIGHT_PATHS = [
   "/api/staff/staff_x", "/api/teams/team_x/members",
 ];
 const UNAVAILABLE = [
-  "/api/setup", "/api/bootstrap", "/api/init", "/api/seed", "/api/register", "/api/auth/register",
+  "/api/setup", "/api/bootstrap", "/api/bootstrap/access", "/api/bootstrap/plan", "/api/bootstrap/execute",
+  "/api/init", "/api/seed", "/api/register", "/api/auth/register",
   "/api/auth/reset", "/api/auth/forgot-password", "/api/debug", "/api/admin/seed", "/api/test",
   "/api/applications/public",
 ];
+// New bootstrap routes intentionally export only their documented method. The
+// legacy unavailable paths are still probed with both GET and POST; do not
+// mistake a framework 405 for an enabled route or weaken the legacy 404 check.
+const UNAVAILABLE_METHODS = {
+  "/api/bootstrap/access": ["POST"],
+  "/api/bootstrap/plan": ["GET"],
+  "/api/bootstrap/execute": ["POST"],
+};
 
 /* --------------------------------- checks ------------------------------- */
 
@@ -331,13 +340,13 @@ async function unavailableRoutes() {
   begin("C. Intentionally unavailable routes stay unavailable");
   const bad = [];
   for (const p of UNAVAILABLE) {
-    for (const method of ["GET", "POST"]) {
+    for (const method of UNAVAILABLE_METHODS[p] ?? ["GET", "POST"]) {
       const r = await http(method, p, { json: method === "POST" ? {} : undefined });
       if (r.status < 400) bad.push(`${method} ${p}:${r.status}`);
       else if (r.status !== 404) bad.push(`${method} ${p}:${r.status}(expected 404)`);
     }
   }
-  check("C1", `${UNAVAILABLE.length} setup/seed/register/reset/debug paths all return 404`, bad.length === 0, bad.join(", "));
+  check("C1", `${UNAVAILABLE.length} setup/seed/register/reset/debug paths return 404 for their reviewed methods`, bad.length === 0, bad.join(", "));
 }
 
 async function unauthenticatedProtection() {

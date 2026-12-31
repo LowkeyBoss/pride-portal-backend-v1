@@ -11,6 +11,22 @@ Scope: this repository (`LowkeyBoss/pride-portal-backend-v1`), **backend only** 
 
 This document claims only what was actually exercised. **"Code is implemented" and "the live deployment is verified" are different things and are kept apart below.**
 
+## Private bootstrap status (2026-12-29)
+
+The feature branch contains a disabled-by-default private browser initialization
+planner and Owner workflow. It is **not approved for Production execution** and
+does not alter the historical live-deployment evidence below. See
+[`docs/bootstrap.md`](./docs/bootstrap.md) for configuration, exact browser
+steps, CI verification evidence, residual operational blockers, and the separate
+security review. The current revision requires a new exact-SHA PR #10 CI run;
+older green runs are not evidence for the revised planner/recovery code. No
+live Atlas inventory was performed for this revision, so the reported login
+initialization/events remain a code-derived hypothesis rather than a verified
+Production finding. Production routes remain disabled until MFA, durable
+execution, the revised audit, and explicit rollout approval are complete; no
+Production MongoDB, Vercel, or deployment operation is authorized by this
+document.
+
 ---
 
 ## 0. Verdict
@@ -150,7 +166,7 @@ Each item is CI-verified (§2.2–2.4) but **not deployed**, so not LIVE-verifie
 By design (kept unavailable on purpose — all return 404 and are asserted):
 
 - Password recovery: **no** forgot-password, reset, or self-registration endpoint. Recovery is manual (an owner/admin creates a replacement account, or an operator edits the database).
-- Any unauthenticated way to create an Owner/Admin. The only owner-creation path is the offline `npm run seed` script; the API cannot create an owner and an admin cannot create an admin.
+- Any unauthenticated way to create an Owner/Admin. The offline `npm run seed` script remains guarded. The private bootstrap API routes return 404 by default and, when separately enabled, require target approval, MFA, origin checks, durable recovery, and a separate execution switch; they are not public registration or admin-created Owner endpoints.
 
 Gaps (real, not hidden):
 

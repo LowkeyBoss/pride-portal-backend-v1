@@ -10,45 +10,60 @@
  *   same uniqueness the relational composite keys provided.
  */
 
-export type CollectionName =
-  | "staffAccounts"
-  | "staffSessions"
-  | "loginEvents"
-  | "rateLimitHits"
-  | "permissionOverrides"
-  | "permissionRevisions"
-  | "auditLogs"
-  | "staffActivity"
-  | "staffRecords"
-  | "staffHistory"
-  | "evaluationTemplates"
-  | "evaluations"
-  | "evaluationSchedules"
-  | "trainingTracks"
-  | "trainingModules"
-  | "trainingProgress"
-  | "trainingAssignments"
-  | "documents"
-  | "documentRevisions"
-  | "documentCollaborators"
-  | "documentBookmarks"
-  | "teams"
-  | "teamMembers"
-  | "teamBulletins"
-  | "commendations"
-  | "announcements"
-  | "announcementReads"
-  | "requests"
-  | "suggestions"
-  | "suggestionVotes"
-  | "calendarEvents"
-  | "notifications"
-  | "changelogs"
-  | "applications"
-  | "applicationSubmissions"
-  | "applicationManagerSettings"
-  | "profileLinks"
-  | "backgrounds";
+/**
+ * Runtime catalog of application collections. Keeping the names in one array
+ * lets the read-only initialization planner compare the real catalog with the
+ * same source used by the typed data-access layer.
+ *
+ * Internal bootstrap bookkeeping collections are deliberately NOT listed here:
+ * they are created only by the explicitly enabled bootstrap workflow and must
+ * never become an implicit runtime schema requirement.
+ */
+export const COLLECTION_NAMES = [
+  "staffAccounts",
+  "staffSessions",
+  "loginEvents",
+  "rateLimitHits",
+  "permissionOverrides",
+  "permissionRevisions",
+  "auditLogs",
+  "staffActivity",
+  "staffRecords",
+  "staffHistory",
+  "evaluationTemplates",
+  "evaluations",
+  "evaluationSchedules",
+  "trainingTracks",
+  "trainingModules",
+  "trainingProgress",
+  "trainingAssignments",
+  "documents",
+  "documentRevisions",
+  "documentCollaborators",
+  "documentBookmarks",
+  "teams",
+  "teamMembers",
+  "teamBulletins",
+  "commendations",
+  "announcements",
+  "announcementReads",
+  "requests",
+  "suggestions",
+  "suggestionVotes",
+  "calendarEvents",
+  "notifications",
+  "changelogs",
+  "applications",
+  "applicationSubmissions",
+  "applicationManagerSettings",
+  "profileLinks",
+  "backgrounds",
+] as const;
+
+export type CollectionName = (typeof COLLECTION_NAMES)[number];
+
+/** The application catalog used by initialization planning and reconciliation. */
+export const APPLICATION_COLLECTION_NAMES: readonly CollectionName[] = COLLECTION_NAMES;
 
 /** Stored shape (has `_id`). */
 // Domain types after ISO hydration; the persistence boundary supplies both stamps.

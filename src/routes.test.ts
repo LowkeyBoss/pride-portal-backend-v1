@@ -13,6 +13,14 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 const ENV = process.env as Record<string, string | undefined>;
 const saved = { ...ENV };
 const FRONTEND = "https://staff-portal-dev-v1.vercel.app";
+const BOOTSTRAP_ENV_KEYS = [
+  "BOOTSTRAP_ENABLED",
+  "BOOTSTRAP_EXECUTION_ENABLED",
+  "BOOTSTRAP_APPROVAL_REFERENCE",
+  "BOOTSTRAP_MFA_SECRET",
+  "BOOTSTRAP_ALLOW_PRODUCTION",
+  "BOOTSTRAP_ALLOW_LOCAL",
+] as const;
 
 beforeAll(() => {
   ENV.NODE_ENV = "production";
@@ -20,15 +28,16 @@ beforeAll(() => {
   ENV.CORS_ORIGINS = FRONTEND;
   delete ENV.CORS_PUBLIC_OPEN;
   delete ENV.MONGODB_URI;
+  for (const key of BOOTSTRAP_ENV_KEYS) delete ENV[key];
 });
 afterAll(() => {
-  for (const k of ["NODE_ENV", "AUTH_SECRET", "CORS_ORIGINS", "CORS_PUBLIC_OPEN", "MONGODB_URI"]) {
+  for (const k of ["NODE_ENV", "AUTH_SECRET", "CORS_ORIGINS", "CORS_PUBLIC_OPEN", "MONGODB_URI", ...BOOTSTRAP_ENV_KEYS]) {
     if (saved[k] === undefined) delete ENV[k];
     else ENV[k] = saved[k];
   }
 });
 
-type Access = "session" | "public";
+type Access = "session" | "public" | "disabled";
 /** [url pattern, exported methods, access] — the authoritative route table. */
 const ROUTES: [string, string, Access][] = [
   ["/api/[...path]", "GET,POST,PUT,PATCH,DELETE", "public"], // JSON 404 for unknown paths
@@ -53,6 +62,9 @@ const ROUTES: [string, string, Access][] = [
   ["/api/auth/session/renew", "POST", "session"],
   ["/api/auth/sessions", "GET,POST,PATCH,DELETE", "session"],
   ["/api/backgrounds", "GET,POST", "session"],
+  ["/api/bootstrap/access", "POST", "disabled"],
+  ["/api/bootstrap/execute", "POST", "disabled"],
+  ["/api/bootstrap/plan", "GET", "disabled"],
   ["/api/calendar-events", "GET,POST,PATCH,DELETE", "session"],
   ["/api/changelogs", "GET,POST,PATCH,DELETE", "session"],
   ["/api/commendations", "GET,POST", "session"],
@@ -113,7 +125,7 @@ const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
 describe("route inventory", () => {
   it("matches the reviewed route table exactly (no route appears or disappears silently)", () => {
     expect(routeFiles.map(urlOf).sort()).toEqual(ROUTES.map(([u]) => u).sort());
-    expect(ROUTES).toHaveLength(63);
+    expect(ROUTES).toHaveLength(66);
   });
 
   it("implements every method+path pair in the authoritative frontend contract", () => {
@@ -141,11 +153,42 @@ describe("route inventory", () => {
     }
   });
 
-  it("contains no setup / seed / register / reset / debug style routes", () => {
+  it("contains no enabled setup / seed / register / reset / debug style routes", () => {
     const forbidden = /^(setup|bootstrap|init|initialize|install|seed|register|signup|sign-up|reset|forgot-password|forgot|recover|debug|test|dev|migrate|migration|admin-create|create-owner|create-admin)$/i;
+    // These three routes are an explicit, tested exception: they are disabled
+    // by default and have their own fail-closed tests below. No other
+    // provisioning route may appear.
+    const disabledBootstrapRoutes = new Set([
+      "/api/bootstrap/access",
+      "/api/bootstrap/execute",
+      "/api/bootstrap/plan",
+    ]);
     for (const file of routeFiles) {
-      const segments = urlOf(file).split("/").filter(Boolean);
-      for (const seg of segments) expect(seg, urlOf(file)).not.toMatch(forbidden);
+      const url = urlOf(file);
+      if (disabledBootstrapRoutes.has(url)) continue;
+      const segments = url.split("/").filter(Boolean);
+      for (const seg of segments) expect(seg, url).not.toMatch(forbidden);
+    }
+  });
+
+  it("keeps the bootstrap exception unavailable without explicit approval", async () => {
+    for (const [url, methods, access] of ROUTES.filter(([, , access]) => access === "disabled")) {
+      const mod = (await import(/* @vite-ignore */ fileOf(url))) as Record<
+        string,
+        (r: Request, c?: unknown) => Promise<Response>
+      >;
+      for (const method of methods.split(",")) {
+        const res = await mod[method](
+          new Request(`https://api.example.test${url}`, {
+            method,
+            headers: { origin: FRONTEND, "content-type": "application/json" },
+            body: method === "GET" ? undefined : "{}",
+          }),
+          { params: Promise.resolve({}) },
+        );
+        expect(res.status, `${method} ${url}`).toBe(404);
+        expect(await res.json(), `${method} ${url}`).toEqual({ error: "No such API route.", code: "not_found" });
+      }
     }
   });
 

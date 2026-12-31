@@ -54,8 +54,37 @@ jobs:
 
       - name: Test
         shell: bash
-        run: npm test >/dev/null 2>&1
+        # Keep the disposable-test output for diagnostics and publish only a
+        # count summary as an API-readable annotation. CI uses synthetic data.
+        run: |
+          set +e
+          npm test 2>&1 | tee /tmp/pride-vitest.log
+          status=${PIPESTATUS[0]}
+          summary=$(node -e 'const fs=require("node:fs"); const text=fs.readFileSync("/tmp/pride-vitest.log","utf8").replace(/\x1b\[[0-9;]*m/g,""); const lines=text.split(/\r?\n/).filter((line)=>/^\s*Test Files\s+|^\s*Tests\s+/.test(line)); process.stdout.write(lines.slice(-2).join(" | "));')
+          echo "::notice::Vitest ${summary:-summary unavailable}"
+          exit "$status"
 
+      - name: Start disposable standalone MongoDB
+        run: |
+          docker run -d --name mongo-standalone -p 127.0.0.1:27018:27017 mongo:7 --bind_ip_all
+          for i in $(seq 1 40); do
+            if docker exec mongo-standalone mongosh --quiet --eval 'db.runCommand({ping:1}).ok' >/dev/null 2>&1; then
+              echo "Standalone MongoDB is ready"
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs mongo-standalone | tail -50
+          exit 1
+
+      - name: Verify standalone transaction refusal
+        env:
+          TEST_MONGODB_URI: mongodb://127.0.0.1:27018/?directConnection=true
+          TEST_MONGODB_DB: pridehaven-standalone-test
+          REQUIRE_STANDALONE_TEST: "true"
+        run: |
+          npx vitest run src/bootstrap-standalone.integration.test.ts
+          echo "::notice::Standalone transaction refusal: passed"
 
       - name: Build
         run: npm run build
@@ -128,6 +157,7 @@ jobs:
           # Only emit assertion identifiers. Never forward free-form verifier output.
           node scripts/live-verify.mjs 2>/dev/null | awk '
             $1 == "[FAIL]" && $2 ~ /^[A-Z][0-9]+[a-z]?$/ { print "HTTP E2E failed assertion: " $2; failures++ }
+            $1 == "===" { print "::notice::HTTP E2E " $0 }
             END { print "HTTP E2E reported assertion failures: " failures+0 }
           '
 
@@ -198,4 +228,78 @@ jobs:
           REPORT_JSON: /dev/null
           REPORT_MD: /dev/null
         shell: bash
-        run: node scripts/browser-e2e.mjs >/dev/null 2>&1
+        run: |
+          set +e
+          # Keep response details suppressed; forward only safe count and ID lines.
+          node scripts/browser-e2e.mjs 2>&1 | awk '
+            /^::notice::Chrome browser assertions:/ &&
+              $0 ~ /^::notice::Chrome browser assertions: [0-9]+ passed, [0-9]+ failed, [0-9]+ info$/ {
+              print
+              summary = 1
+            }
+            /^\[FAIL\] [A-Z][0-9]+ / { print }
+            END { if (!summary) print "Chrome browser assertion summary unavailable" }
+          '
+          status=${PIPESTATUS[0]}
+          exit "$status"
+
+  bootstrap-browser:
+    name: Private bootstrap browser flow (disposable MongoDB only)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      MONGODB_URI: mongodb://127.0.0.1:27017/?directConnection=true
+      MONGODB_DB: pridehaven-bootstrap-browser-test
+      CORS_ORIGINS: http://127.0.0.1:3000
+      BOOTSTRAP_ENABLED: "true"
+      BOOTSTRAP_EXECUTION_ENABLED: "true"
+      BOOTSTRAP_APPROVAL_REFERENCE: disposable-ci-browser-test
+      # Public RFC test key for a synthetic authenticator, never a real secret.
+      BOOTSTRAP_MFA_SECRET: GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: ./.github/actions/start-mongo
+
+      - run: npm ci
+
+      - name: Generate a throwaway server signing secret
+        run: |
+          value=$(openssl rand -hex 24)
+          echo "::add-mask::$value"
+          echo "AUTH_SECRET=$value" >> "$GITHUB_ENV"
+
+      # Use the development server deliberately: next start sets NODE_ENV=production,
+      # and the safety gate correctly refuses a loopback target in that mode. The
+      # production build is covered by the other jobs; this job tests the browser UI
+      # against an empty, disposable replica set without calling /api/health (which
+      # would initialize the application catalog before the plan is reviewed).
+      - name: Start the disposable development server
+        run: |
+          nohup npm run dev -- --hostname 127.0.0.1 -p 3000 > /tmp/bootstrap-browser-next.log 2>&1 &
+          for i in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:3000/bootstrap >/dev/null 2>&1; then
+              echo "bootstrap development server up"
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
+
+      - name: Install Playwright (test tooling only)
+        run: |
+          npm install --no-save --no-audit --no-fund playwright-core@1.63.0
+          npx playwright-core install chromium
+
+      - name: Verify the private bootstrap flow in Chrome
+        env:
+          API_URL: http://127.0.0.1:3000
+        shell: bash
+        run: node scripts/bootstrap-browser-e2e.mjs

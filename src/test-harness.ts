@@ -12,9 +12,12 @@ import { utcDay } from "@/lib/dates";
  *  2. mongodb-memory-server (downloads a mongod binary on first run;
  *     environments blocking fastdl.mongodb.org cannot use this path).
  *  3. Not ready: `ready` is false and the caller's `describe.runIf(ready)`
- *     blocks are skipped, so unit tests always run.
+ *     blocks are skipped, so unit tests always run. Transactional suites can
+ *     request `requireTransactions`; bootstrap suites also require a loopback
+ *     external target and fail in CI rather than silently skipping.
  */
 import { randomBytes } from "crypto";
+import { MongoClient } from "mongodb";
 import { MongoMemoryReplSet, MongoMemoryServer } from "mongodb-memory-server";
 import { hashPassword } from "@/lib/auth";
 import { insertDoc, isDupKeyError } from "@/db/mongo";
@@ -31,8 +34,45 @@ export type Handler = (req: Request, ctx?: any) => Promise<Response>;
 
 export type TestDatabase = { ready: boolean; stop: () => Promise<void> };
 
+function isLoopbackMongoUri(uri: string): boolean {
+  try {
+    const parsed = new URL(uri.replace(/^mongodb\+srv:/, "https:").replace(/^mongodb:/, "https:"));
+    return parsed.protocol === "https:" &&
+      uri.startsWith("mongodb:") &&
+      !parsed.host.includes(",") &&
+      ["127.0.0.1", "[::1]"].includes(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+async function assertReplicaSet(uri: string): Promise<void> {
+  const client = new MongoClient(uri, { serverSelectionTimeoutMS: 5_000 });
+  try {
+    const hello = await client.db("admin").command({ hello: 1 });
+    if (typeof hello.setName !== "string" || !hello.setName) {
+      throw new Error("TEST_MONGODB_URI must identify a replica set for transactional tests.");
+    }
+  } finally {
+    await client.close().catch(() => undefined);
+  }
+}
+
+export type TestDatabaseOptions = {
+  /** Use a fresh in-memory replica set and ignore TEST_MONGODB_URI. */
+  isolatedReplicaSet?: boolean;
+  /** Require a replica set; useful for suites that need multi-document transactions. */
+  requireTransactions?: boolean;
+  /** Refuse remote TEST_MONGODB_URI hosts before opening a connection. */
+  requireLoopback?: boolean;
+};
+
 /** The isolated replica set always owns a fresh mongod, never an external URI. */
-export async function startTestDatabase({ isolatedReplicaSet = false } = {}): Promise<TestDatabase> {
+export async function startTestDatabase({
+  isolatedReplicaSet = false,
+  requireTransactions = false,
+  requireLoopback = false,
+}: TestDatabaseOptions = {}): Promise<TestDatabase> {
   const env = process.env as Record<string, string | undefined>;
   env.NODE_ENV = "test";
   env.AUTH_SECRET = "integration-test-secret-long-enough";
@@ -42,10 +82,15 @@ export async function startTestDatabase({ isolatedReplicaSet = false } = {}): Pr
 
   let memory: MongoMemoryServer | MongoMemoryReplSet | undefined;
   let external = false;
+  let externalUriSelected = false;
   let ready = false;
   try {
     const uri = isolatedReplicaSet ? undefined : env.TEST_MONGODB_URI?.trim();
     if (uri) {
+      externalUriSelected = true;
+      if (requireLoopback && !isLoopbackMongoUri(uri)) {
+        throw new Error("Refusing a remote test database; use a loopback disposable replica set.");
+      }
       const prefix = env.TEST_MONGODB_DB?.trim() || "pridehaven-integration-test";
       // Every test file DROPS its database when it finishes, so the name must
       // be recognisably disposable: refuse anything that could collide with a
@@ -55,11 +100,12 @@ export async function startTestDatabase({ isolatedReplicaSet = false } = {}): Pr
           `TEST_MONGODB_DB="${prefix}" is not obviously disposable; refusing to run a destructive suite against it. Use a name containing "test".`,
         );
       }
+      if (requireTransactions) await assertReplicaSet(uri);
       env.MONGODB_URI = uri;
       env.MONGODB_DB = `${prefix}-${randomBytes(4).toString("hex")}`;
       external = true;
     } else {
-      memory = isolatedReplicaSet
+      memory = isolatedReplicaSet || requireTransactions
         ? await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: "wiredTiger" } })
         : await MongoMemoryServer.create();
       env.MONGODB_URI = memory.getUri();
@@ -67,9 +113,12 @@ export async function startTestDatabase({ isolatedReplicaSet = false } = {}): Pr
     }
     ready = true;
   } catch (err) {
-    console.warn(
-      `[integration] Skipping MongoDB-backed tests: ${err instanceof Error ? err.message : String(err)}`,
-    );
+    // Driver errors can include a connection string. Never echo one from an
+    // external test target into CI logs; retain diagnostics for local memory.
+    const detail = externalUriSelected
+      ? "external test database target validation or connection failed"
+      : err instanceof Error ? err.message : String(err);
+    console.warn(`[integration] Skipping MongoDB-backed tests: ${detail}`);
   }
 
   return {
@@ -82,10 +131,8 @@ export async function startTestDatabase({ isolatedReplicaSet = false } = {}): Pr
           await (await getMongoClient()).close();
           (globalThis as Record<string, unknown>).__prideMongoClientPromise = undefined;
           (globalThis as Record<string, unknown>).__prideMongoIndexesPromise = undefined;
-        } catch (err) {
-          console.warn(
-            `[integration] Cleanup failed: ${err instanceof Error ? err.message : String(err)}`,
-          );
+        } catch {
+          console.warn("[integration] Cleanup failed; the disposable database may require manual cleanup.");
         }
       }
       await memory?.stop();

@@ -35,6 +35,15 @@ npm run seed
 their password on first login. The script is idempotent — it exits quietly if
 an owner already exists.
 
+### Private browser initialization (disabled by default)
+
+A private, MFA-bound browser console and read-only initialization planner are
+implemented in [`docs/bootstrap.md`](./docs/bootstrap.md), but their API routes
+remain disabled unless the explicit approval gates are configured. The console
+is not a Production approval or a substitute for the guarded seed procedure.
+No Production initialization, Vercel change, or deployment is performed by this
+repository change.
+
 ### Useful commands
 
 | Command           | Purpose                                              |
