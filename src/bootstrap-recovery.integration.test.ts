@@ -1,6 +1,6 @@
 /** Disposable interrupted-recovery and transaction-failure coverage. */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { MongoClient, type Db, type Document } from "mongodb";
+import { ClientSession, type Db, type Document } from "mongodb";
 import { getMongoClient } from "@/db/mongo";
 import { getCatalogDigest } from "@/db/initialization";
 import {
@@ -249,20 +249,16 @@ describe.runIf(mongoReady)("staged bootstrap recovery", () => {
 
     // Force the real transaction boundary to fail once. The route must return
     // a safe error, release its lease, and leave no Owner behind.
-    const originalStartSession = MongoClient.prototype.startSession;
-    vi.spyOn(MongoClient.prototype, "startSession").mockImplementationOnce(function (this: MongoClient) {
-      const session = originalStartSession.call(this);
-      vi.spyOn(session, "withTransaction").mockImplementationOnce((() => {
-        throw new Error("synthetic transaction failure");
-      }) as typeof session.withTransaction);
-      return session;
-    });
+    const transactionSpy = vi.spyOn(ClientSession.prototype, "withTransaction").mockImplementationOnce((() => {
+      throw new Error("synthetic transaction failure");
+    }) as typeof ClientSession.prototype.withTransaction);
     let failed: Awaited<ReturnType<typeof execute>>;
     try {
       failed = await execute(cookies, ownerBody);
     } finally {
       vi.restoreAllMocks();
     }
+    expect(transactionSpy).toHaveBeenCalled();
     expect(failed.status, describeResult(failed)).toBe(503);
     expect(failed.text).not.toContain(password);
     expect(await database.collection("staffAccounts").countDocuments({ rank: "owner" })).toBe(0);
