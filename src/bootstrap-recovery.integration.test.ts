@@ -1,6 +1,6 @@
 /** Disposable interrupted-recovery and transaction-failure coverage. */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { ClientSession, type Db, type Document } from "mongodb";
+import type { Db, Document, MongoClient } from "mongodb";
 import { getMongoClient } from "@/db/mongo";
 import { getCatalogDigest } from "@/db/initialization";
 import {
@@ -249,16 +249,35 @@ describe.runIf(mongoReady)("staged bootstrap recovery", () => {
 
     // Force the real transaction boundary to fail once. The route must return
     // a safe error, release its lease, and leave no Owner behind.
-    const transactionSpy = vi.spyOn(ClientSession.prototype, "withTransaction").mockImplementationOnce((() => {
-      throw new Error("synthetic transaction failure");
-    }) as typeof ClientSession.prototype.withTransaction);
+    const mongo = await import("@/db/mongo");
+    const actualGetMongoClient = mongo.getMongoClient;
+    await actualGetMongoClient();
+    let transactionAttempts = 0;
+    vi.spyOn(mongo, "getMongoClient").mockImplementation(async () => {
+      const client = await actualGetMongoClient();
+      return new Proxy(client, {
+        get(target, property) {
+          if (property === "startSession") {
+            return () => ({
+              withTransaction: async () => {
+                transactionAttempts += 1;
+                throw new Error("synthetic transaction failure");
+              },
+              endSession: async () => undefined,
+            });
+          }
+          const value = Reflect.get(target, property, target) as unknown;
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      }) as MongoClient;
+    });
     let failed: Awaited<ReturnType<typeof execute>>;
     try {
       failed = await execute(cookies, ownerBody);
     } finally {
       vi.restoreAllMocks();
     }
-    expect(transactionSpy).toHaveBeenCalled();
+    expect(transactionAttempts).toBe(1);
     expect(failed.status, describeResult(failed)).toBe(503);
     expect(failed.text).not.toContain(password);
     expect(await database.collection("staffAccounts").countDocuments({ rank: "owner" })).toBe(0);
