@@ -1,6 +1,6 @@
 /** Disposable interrupted-recovery and transaction-failure coverage. */
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import type { Db, Document } from "mongodb";
+import { MongoClient, type Db, type Document } from "mongodb";
 import { getMongoClient } from "@/db/mongo";
 import { getCatalogDigest } from "@/db/initialization";
 import {
@@ -249,10 +249,9 @@ describe.runIf(mongoReady)("staged bootstrap recovery", () => {
 
     // Force the real transaction boundary to fail once. The route must return
     // a safe error, release its lease, and leave no Owner behind.
-    const client = await getMongoClient();
-    const originalStartSession = client.startSession.bind(client);
-    vi.spyOn(client, "startSession").mockImplementationOnce(() => {
-      const session = originalStartSession();
+    const originalStartSession = MongoClient.prototype.startSession;
+    vi.spyOn(MongoClient.prototype, "startSession").mockImplementationOnce(function (this: MongoClient) {
+      const session = originalStartSession.call(this);
       vi.spyOn(session, "withTransaction").mockImplementationOnce((() => {
         throw new Error("synthetic transaction failure");
       }) as typeof session.withTransaction);
@@ -321,6 +320,7 @@ describe.runIf(mongoReady)("staged bootstrap recovery", () => {
     await database.collection("staffAccounts").deleteOne({ _id: owner!._id });
     const staleCompleted = await execute(cookies, {
       runId,
+      catalogDigest,
       mfaCode: generateTotp(TEST_SECRET),
     });
     expect(staleCompleted.status).toBe(409);

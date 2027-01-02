@@ -317,6 +317,7 @@ describe.runIf(mongoReady)("separated private bootstrap workflow", () => {
 
     const retried = await execute(cookies, {
       runId: createdRun.id,
+      catalogDigest: initial.body.catalogDigest,
       mfaCode: generateTotp(TEST_SECRET),
     });
     expect(retried.status, describeResult(retried)).toBe(200);
@@ -360,6 +361,7 @@ describe.runIf(mongoReady)("separated private bootstrap workflow", () => {
     });
     const additionalOwner = await execute(cookies, {
       runId: createdRun.id,
+      catalogDigest: initial.body.catalogDigest,
       mfaCode: generateTotp(TEST_SECRET),
     });
     expect(additionalOwner.status).toBe(409);
