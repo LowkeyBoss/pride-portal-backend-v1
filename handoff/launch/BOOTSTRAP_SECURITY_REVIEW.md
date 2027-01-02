@@ -60,14 +60,14 @@ Production security certification or approval.
 
 ## Residual risks / blockers
 
-- The previous CI run `52502589003` predates this reconciliation/recovery
-  revision and is not current evidence. The current revision requires a new
-  exact-SHA PR #10 run covering disposable replica-set tests, a separate
-  standalone refusal test, production build, and real Chrome. The sandbox itself
-  still cannot download the MongoDB memory-server binary, so no local
-  database-backed run is claimed. Local execution using a supplied disposable
-  loopback replica set is supported and refuses standalone, remote, or
-  Production targets.
+- PR #11 CI run `53240306490` for SHA `e2c9069581d400d8570000bdcf05980c68f2bf67`
+  is the current disposable verification record: 374 tests passed with one
+  skipped, standalone refusal passed, the production build passed, HTTP E2E
+  passed 88 assertions, general Chrome passed 34, and bootstrap Chrome passed
+  14. The sandbox itself still cannot download the MongoDB memory-server
+  binary, so no local database-backed run is claimed. Local execution using a
+  supplied disposable loopback replica set is supported and refuses standalone,
+  remote, or Production targets.
 - No live Atlas inventory was performed for this revision. The two reported
   login attempts could cause ordinary DAL index initialization and two
   `loginEvents` writes by code inspection, but their actual live cause and
