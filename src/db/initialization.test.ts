@@ -126,6 +126,23 @@ describe("read-only database inventory", () => {
     expect(result.canInitialize).toBe(false);
   });
 
+  it("keeps schema verification stable across Owner changes while blocking a new Owner", async () => {
+    const empty = fakeDatabase({ names: ["staffAccounts"], owners: [] });
+    const existing = fakeDatabase({
+      names: ["staffAccounts"],
+      owners: [{ _id: "owner_1", username: "existing", status: "active", archivedAt: null }],
+    });
+    const a = await planInitialization(empty.db, target);
+    const b = await planInitialization(existing.db, target);
+    expect(a.schemaDigest).toBe(b.schemaDigest);
+    expect(a.planDigest).not.toBe(b.planDigest);
+    expect(a.canInitialize).toBe(true);
+    expect(b.canInitialize).toBe(true);
+    expect(b.canCreateOwner).toBe(false);
+    expect(b.ownerBlockingReasons).toContain("owner_accounts_present");
+    expect(b.schemaBlockingReasons).not.toContain("owner_accounts_present");
+  });
+
   it("keeps the plan digest stable when index listing order changes", async () => {
     const definitions = INDEX_DEFINITIONS.filter((def) => def.collection === "staffAccounts").slice(0, 2);
     const rows: Document[] = definitions.map((def) => ({

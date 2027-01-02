@@ -6,7 +6,7 @@ This is an implementation and review package for a **disabled-by-default**, priv
 
 No Production MongoDB was accessed or changed while preparing this revision, no Production secret was retrieved, and no Vercel configuration was changed or deployed. `scripts/seed.mjs` and its explicit-target and hosted-environment safeguards are unchanged. All verification uses disposable databases and synthetic identities.
 
-The three API routes return the normal `404` when their feature gates are not explicitly configured. The `/bootstrap` page remains available as a disabled-status page and does not contact MongoDB in that state.
+The four API routes return the normal `404` when their feature gates are not explicitly configured. The `/bootstrap` page remains available as a disabled-status page and does not contact MongoDB in that state. Schema initialization and Owner creation are separate operations; neither is authorized by this implementation package.
 
 ## What the two reported login attempts can and cannot explain
 
@@ -29,10 +29,11 @@ Only a separately authorized, read-only Atlas inventory can establish the actual
 | Reconciliation | The planner reports exact/missing/conflicting/unexpected indexes, missing collections, unexpected collections/data, Owner states, and proposed missing-only actions. |
 | MFA | `src/lib/bootstrap-mfa.ts` implements RFC 6238 TOTP verification and target-bound, expiring HMAC access tokens. There is deliberately no secret-returning enrollment endpoint. |
 | Private browser access | `src/lib/bootstrap-target.ts` binds targets and requests, checks origin/non-simple mutation headers, and issues a host-only HttpOnly SameSite=Strict cookie. |
-| Durable execution | `src/lib/bootstrap-execution.ts` persists prepared/running/completed/failed runs, leases, MFA-step replay protection, recovery state, and original/current plan digests. |
-| Owner creation | `src/lib/bootstrap-execution.ts` performs read-only duplicate/Owner prechecks, creates only missing catalog objects, and inserts one Owner in a mandatory MongoDB transaction. |
-| Browser console | `src/app/bootstrap/page.tsx` and `BootstrapConsole.tsx` provide same-origin MFA, detailed plan review, user-supplied credentials, and run recovery. |
-| Routes | `POST /api/bootstrap/access`, `GET /api/bootstrap/plan`, and `POST /api/bootstrap/execute`. |
+| Durable execution | `src/lib/bootstrap-execution.ts` persists separate initialization and Owner runs, leases, MFA-step replay protection, recovery state, and catalog/plan/schema digests. |
+| Database initialization | `POST /api/bootstrap/initialize` creates only missing application collections/indexes, checks the transition and final inventory, and records a verified schema without creating an Owner. |
+| Owner creation | `POST /api/bootstrap/execute` requires a completed verified initialization, performs read-only duplicate/Owner prechecks, and inserts one Owner in a mandatory MongoDB transaction. |
+| Browser console | `src/app/bootstrap/page.tsx` and `BootstrapConsole.tsx` provide same-origin MFA, detailed plan review, separate initialization/Owner steps, user-supplied credentials, and run recovery. |
+| Routes | `POST /api/bootstrap/access`, `GET /api/bootstrap/plan`, `POST /api/bootstrap/initialize`, and `POST /api/bootstrap/execute`. |
 
 ## Safety model
 
@@ -44,7 +45,7 @@ The plan contains metadata, not document bodies, connection strings, credentials
 
 Only the exact collection name **`test`** is preserved and exempted from unexpected-collection evaluation. Its documents and indexes are reported for review but are never reconciled or modified. Every other non-application collection, including one with zero documents, is surfaced as unexpected. Existing `loginEvents` is an expected application collection; its document count is displayed but excluded from the digest because login traffic changes it. Other mutable login/session/rate-limit/audit counts are also excluded from the digest, while collection and index changes still affect it.
 
-The plan digest is canonicalized with sorted object keys and sorted index metadata. It binds execution to the reviewed catalog/state. Missing collections and indexes are proposed actions. Conflicting indexes, unexpected collections/indexes, data in unexpected collections, existing Owners, and unavailable/unsupported transactions are blocking conditions. Document counts for expected collections are reported for operator review; they are not document bodies.
+The plan digest is canonicalized with sorted object keys and sorted index metadata. It binds execution to the reviewed catalog/state. The schema digest covers collections/indexes without Owner or ordinary document changes. Missing collections and indexes are proposed actions. Conflicting indexes, unexpected collections/indexes, data in unexpected collections, and unavailable/unsupported transactions block schema initialization; any existing Owner additionally blocks a new initialization or Owner run. Document counts for expected collections are reported for operator review; they are not document bodies.
 
 ### MFA provisioning and enrollment
 
@@ -59,20 +60,17 @@ The plan digest is canonicalized with sorted object keys and sorted index metada
 
 ### Durable execution, recovery, and Owner invariants
 
-A deterministic run ID is bound to the target fingerprint and catalog digest. The run record contains a scrypt password hash only while recovery is needed; plaintext passwords are never persisted or logged. The hash is cleared when the Owner transaction commits. Run records have a 24-hour TTL, and execution leases have a five-minute recovery timeout.
+Initialization and Owner creation have separate deterministic run IDs bound to the target fingerprint and catalog digest. Initialization records contain no Owner credential. Owner run records contain a scrypt password hash only while recovery is needed; plaintext passwords are never persisted or logged, and the hash is cleared when the Owner transaction commits. Both kinds of records have a 24-hour TTL and five-minute execution leases.
 
-The state machine is `prepared -> running -> completed` (or `failed` after a reported attempt failure). A compare-and-set lease prevents concurrent workers. Expired leases can be reclaimed; a valid lease causes a conflict rather than a concurrent write. Owner insertion and run completion commit together with snapshot read concern and majority write concern.
+Each state machine is `prepared -> running -> completed` (or `failed` after a reported attempt failure). Compare-and-set leases prevent concurrent workers. Expired leases can be reclaimed; a valid lease causes a conflict rather than a concurrent write. MFA steps are retained for incomplete-run replay protection. Owner insertion and Owner run completion commit together with snapshot read concern and majority write concern.
 
-Before any internal or application schema write, execution checks transaction support. It then re-reads the plan immediately before collection creation, creates only the planned missing collections, re-reads the plan before index creation, creates only missing index definitions, and checks again before the Owner transaction. It never drops collections, resets the database, or rebuilds matching indexes.
+Before any internal or application schema write, initialization checks transaction support. It re-reads the plan immediately before collection creation, creates only planned missing collections, re-reads before index creation, creates only missing index definitions, and performs a fresh final inventory. A transition check rejects changes beyond the reviewed missing-only work, including changes to pre-existing documents/indexes and the exact `test` collection. It never drops collections, resets the database, or rebuilds matching indexes. Only after that verification does it mark the initialization completed and store the verified schema/plan digests.
 
-For an incomplete recovery, the browser must send both:
+Owner execution never creates application collections or indexes. It requires the completed initialization record, the matching verified schema digest, the deployment catalog digest, and a freshly reviewed current plan digest. The transaction rechecks the initialization binding and every Owner record immediately before insertion.
 
-- `originalPlanDigest`: the digest stored in the durable run, proving which reviewed plan created it.
-- `planDigest`: the freshly reviewed current database plan, including any partial schema changes from an interruption.
+For an incomplete recovery, the browser sends the stored `originalPlanDigest` and the freshly reviewed current `planDigest`; Owner recovery also sends the verified `schemaDigest` and initialization ID. Initialization recovery uses its own original/current digests. Missing, mismatched, or stale digests are refused. An older incomplete run without a valid stored digest is shown for manual review and cannot be resumed. Completed initialization retries are read-only with respect to application schema; completed Owner retries are idempotent only while the same single active Owner and verification binding still exist. Ambiguous network failures require a plan refresh and review, not a blind retry.
 
-A missing original/current digest, a mismatched original digest, or a stale current digest is refused before Owner insertion. An older incomplete run without a valid stored digest is shown for manual review and cannot be resumed. After a failed or interrupted request, the console re-reads the plan so it shows the durable run instead of offering a second identity. A lost response is retried safely; completed retries perform no application or Owner write and are idempotent only while the same active Owner still exists. Ambiguous network failures require a plan refresh and review, not a blind retry.
-
-The Owner document follows the existing seed contract: random string ID, allocated `staffCode`, normalized unique username, scrypt hash from `src/lib/password-hasher.js`, `rank: owner`, `status: active`, `mustChangePassword: true`, and `tokenVersion: 1`. The existing `active_owner_uq` partial unique index remains the final race guard. Read-only prechecks refuse an existing Owner or duplicate username before creating a durable run in the ordinary case; transaction checks close the remaining race window. The seed script was not weakened or replaced.
+The Owner document follows the existing seed contract: random string ID, allocated `staffCode`, normalized unique username, scrypt hash from `src/lib/password-hasher.js`, `rank: owner`, `status: active`, `mustChangePassword: true`, and `tokenVersion: 1`. No other staff account is created. The existing `active_owner_uq` partial unique index remains a race guard, while the transaction counts every Owner, including archived records. Read-only prechecks refuse an existing Owner or duplicate username before creating a durable run in the ordinary case; transaction checks close the remaining race window. The seed script was not weakened or replaced.
 
 Standalone MongoDB is a hard stop for browser writes and for the access throttling writes described above. The application's non-transactional fallback is intentionally not used. A transactional replica set/Atlas deployment is required for the normal browser workflow.
 
@@ -119,17 +117,18 @@ The target checks bind supplied identifiers; they do not prove ownership or that
 2. Enroll a test authenticator through the approved local process using a synthetic secret. Open the backend origin's `/bootstrap` page in a browser; do not use Postman or a shell to enter the Owner password.
 3. Enter the current six-digit authenticator code and choose **Unlock private console**. The access cookie is HttpOnly and is not readable by JavaScript.
 4. Review the read-only plan: all collections and counts, exact `test` preservation, existing `loginEvents`, existing/missing/conflicting/unexpected indexes, Owner states, transaction status, and both current/original digests when a run exists. `GET /api/bootstrap/plan` makes no schema changes.
-5. When execution is explicitly enabled, enter a synthetic username, display name, email, a temporary password of at least 24 characters with letters and numbers, its confirmation, and a **fresh** six-digit code. Use an approved password manager for the temporary password. Choose **Create Owner**.
-6. Confirm the completion message and synthetic `staffCode`. Use the normal login route with that temporary password, then use the normal password-change route/frontend flow to set a new password. The first login must change the temporary password; bootstrap does not create a bootstrap-only login path.
-7. Do not create a second Owner. Verify the existing `test` and `loginEvents` fixtures through the approved read-only procedure after the run.
+5. When execution is explicitly enabled, choose **Initialize database** with a **fresh** six-digit code. Review the verified schema result; this step does not request or create Owner credentials.
+6. After the fresh plan shows completed initialization, enter a synthetic username, display name, email, a temporary password of at least 24 characters with letters and numbers, its confirmation, and a separate **fresh** six-digit code. Use an approved password manager for the temporary password. Choose **Create Owner**.
+7. Confirm the Owner completion message and synthetic `staffCode`. Use the normal login route with that temporary password, then use the normal password-change route/frontend flow to set a new password. The first login must change the temporary password; bootstrap does not create a bootstrap-only login path.
+8. Do not create a second Owner. Verify the existing `test` and `loginEvents` fixtures through the approved read-only procedure after both stages.
 
 ### Recovery after an interrupted attempt
 
 1. Reload `/bootstrap` and unlock with MFA if the short-lived cookie expired.
 2. Refresh the plan and inspect the durable run status, current inventory, original digest, and current digest. Do not start a different Owner identity.
-3. Choose **Resume run** and enter a fresh authenticator code. The browser automatically sends `originalPlanDigest` from the run and the current `planDigest`; it does not resend the password. If either digest is missing or stale, refresh/review before retrying.
-4. If another worker holds a valid lease, wait for it to expire or for the active attempt to finish. An expired lease may be reclaimed. If the run is completed, verify the existing Owner through the approved read-only procedure rather than creating another one.
-5. If the result is ambiguous, refresh the plan and review the durable run before any retry. Never blindly submit the same Owner form again.
+3. Choose **Resume initialization** or **Resume Owner run**, as shown by the plan, and enter a fresh authenticator code. The browser sends the stored original/current digests and, for Owner recovery, the verified schema digest and initialization ID; it does not resend the password. If a digest is missing or stale, refresh/review before retrying.
+4. If another worker holds a valid lease, wait for it to expire or for the active attempt to finish. An expired lease may be reclaimed. If a run is completed, verify the existing state through the approved read-only procedure rather than creating another object or Owner.
+5. If the result is ambiguous, refresh the plan and review the durable run before any retry. Never blindly submit the same form again.
 
 ### Production manual operating procedure (separate authorization required)
 
@@ -137,9 +136,10 @@ The target checks bind supplied identifiers; they do not prove ownership or that
 2. With planning enabled only under that authorization, use the private HTTPS console to perform the read-only inventory before any initialization. Record UTC time, exact target identifiers, collection/document counts, Owner states, index comparison, transaction status, catalog digest, and current plan digest in the private change record. Do not record rows, secrets, or credentials.
 3. Preserve the exact `test` collection and existing `loginEvents`; review every other unexpected collection and every conflicting/missing index. Do not drop/recreate collections, delete records, reset the database, or unnecessarily recreate indexes. Stop for a separate migration decision if conflicts or unexpected data exist.
 4. Confirm transaction support and independently verify the backup/restore point again immediately before writing. Enable `BOOTSTRAP_EXECUTION_ENABLED` only after the separate write approval; keep Production initialization disabled otherwise.
-5. Provision a unique Production MFA secret out of band and enroll it privately. Open the private same-origin HTTPS `/bootstrap` page, unlock with MFA, review the fresh plan, and enter the user-supplied, confirmed Owner credentials. Never generate/default an Owner password or use test credentials.
-6. After creation, verify exactly one intended active Owner and no duplicate identity. Use the normal login and password-change flow with the temporary password; do not use a bootstrap-only authentication path.
-7. For interruption, follow the recovery steps above and re-check both digests and lease state. Disable the execution switch after the approved operation. Record the exact SHA, deployment ID if separately authorized, redacted counts, preservation evidence, and unresolved limitations.
+5. Provision a unique Production MFA secret out of band and enroll it privately. Open the private same-origin HTTPS `/bootstrap` page, unlock with MFA, review the fresh plan, and separately authorize and perform **Initialize database**. Do not enter Owner credentials during this stage.
+6. Only after the plan shows verified initialization, separately authorize and perform Owner creation. The user must personally enter/confirm the initial Owner identity and password in the private console. Never generate/default an Owner password or use test credentials.
+7. After creation, verify exactly one intended active Owner and no duplicate identity. Use the normal login and password-change flow with the temporary password; do not use a bootstrap-only authentication path.
+8. For interruption, follow the recovery steps above and re-check the relevant digests and lease state. Disable the execution switch after the separately approved operation. Record the exact SHA, deployment ID if separately authorized, redacted counts, preservation evidence, and unresolved limitations.
 
 ## Infrastructure and privacy requirements
 
@@ -147,7 +147,7 @@ The target checks bind supplied identifiers; they do not prove ownership or that
 - A working backup and restore point must be verified before any Production write. Never drop a database as a rollback strategy.
 - The existing database principal must already have only the required read/write/index privileges. If it cannot perform the approved operation, stop and report the blocker; do not widen privileges as a workaround.
 - Restrict `/bootstrap` and `/api/bootstrap/*` with the approved private network or edge access layer. MFA is an additional control, not a substitute for making the console private. Keep the console same-origin with its API.
-- `bootstrapRuns` temporarily contains a scrypt hash, not plaintext. Database read access and backups must be protected accordingly; the hash is cleared on completion and the run record expires after 24 hours.
+- `bootstrapRuns` temporarily contains a scrypt hash, not plaintext. `bootstrapInitializations` contains only non-credential verification/recovery metadata. Database read access and backups must be protected accordingly; the Owner hash is cleared on completion and both run records expire after 24 hours.
 - No paid service or new external infrastructure is required by the code.
 
 ## Verification record
@@ -158,7 +158,7 @@ Do not infer Production readiness from CI. Live Atlas inventory, Production MFA 
 
 ## Review checklist for the pull request
 
-- [ ] Review the default-deny gates and the three explicitly allowed route exceptions; no other provisioning route is allowed.
+- [ ] Review the default-deny gates and the four explicitly allowed route exceptions; no other provisioning route is allowed.
 - [ ] Review planner read-only behavior, exact `test` preservation, existing `loginEvents`, and conflict/unexpected-data handling.
 - [ ] Review transaction preflight before every bootstrap schema write and missing-only reconciliation.
 - [ ] Review MFA secret handling, offline enrollment, cookie attributes, origin checks, replay protection, and attempt limits.

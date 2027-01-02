@@ -28,13 +28,29 @@ type RunSummary = {
   expiresAt: string;
 };
 
+type InitializationSummary = {
+  id: string;
+  status: "prepared" | "running" | "completed" | "failed";
+  originalPlanDigest: string | null;
+  verifiedSchemaDigest: string | null;
+  verifiedPlanDigest: string | null;
+  createdAt: string;
+  updatedAt: string;
+  completedAt: string | null;
+  expiresAt: string;
+};
+
 type Plan = {
   readOnly: true;
   target: { database: string };
   generatedAt: string;
   catalogDigest: string;
   planDigest: string;
+  schemaDigest: string;
   canInitialize: boolean;
+  canCreateOwner: boolean;
+  schemaBlockingReasons: string[];
+  ownerBlockingReasons: string[];
   expectedCollections: string[];
   actualCollections: string[];
   preservedCollections: string[];
@@ -62,6 +78,7 @@ type Plan = {
   actions: string[];
   blockingReasons: string[];
   run: RunSummary | null;
+  initialization: InitializationSummary | null;
 };
 
 type Props = { planning: boolean; execution: boolean };
@@ -97,6 +114,7 @@ function Empty({ children }: { children: string }) {
 
 export default function BootstrapConsole({ planning, execution }: Props) {
   const [mfaCode, setMfaCode] = useState("");
+  const [initializeMfaCode, setInitializeMfaCode] = useState("");
   const [executeMfaCode, setExecuteMfaCode] = useState("");
   const [unlocked, setUnlocked] = useState(false);
   const [plan, setPlan] = useState<Plan | null>(null);
@@ -163,11 +181,74 @@ export default function BootstrapConsole({ planning, execution }: Props) {
     }
   }
 
+  async function initialize(event: FormEvent) {
+    event.preventDefault();
+    if (!plan) return;
+    const initialization = plan.initialization;
+    const resume = Boolean(initialization && initialization.status !== "completed");
+    if (resume && !initialization?.originalPlanDigest) {
+      setError("This initialization run has no valid original plan digest. Manual review is required.");
+      return;
+    }
+    setBusy(true);
+    setError("");
+    setNotice("");
+    let completed = false;
+    const body = resume
+      ? {
+          runId: initialization?.id,
+          originalPlanDigest: initialization?.originalPlanDigest,
+          planDigest: plan.planDigest,
+          schemaDigest: plan.schemaDigest,
+          catalogDigest: plan.catalogDigest,
+          mfaCode: initializeMfaCode,
+        }
+      : {
+          planDigest: plan.planDigest,
+          schemaDigest: plan.schemaDigest,
+          catalogDigest: plan.catalogDigest,
+          mfaCode: initializeMfaCode,
+        };
+    try {
+      const res = await fetch("/api/bootstrap/initialize", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: JSON_HEADERS,
+        body: JSON.stringify(body),
+      });
+      const data = await responseJson(res);
+      if (!res.ok) throw new Error(errorMessage(data, "Database initialization did not complete."));
+      completed = true;
+      setNotice("Database initialization completed and passed verification. Review the fresh plan before creating the Owner.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Database initialization did not complete.");
+    } finally {
+      setInitializeMfaCode("");
+      try {
+        await loadPlan();
+      } catch {
+        setNotice(completed
+          ? "Initialization completed, but the plan refresh failed. Verify the existing state before continuing."
+          : "The result is ambiguous. Refresh the plan and review the initialization run before retrying.");
+      }
+      setBusy(false);
+    }
+  }
+
   async function execute(resume: boolean, event: FormEvent) {
     event.preventDefault();
     if (!plan) return;
     if (resume && !plan.run?.planDigest) {
       setError("This durable run has no valid original plan digest. Manual review is required before recovery.");
+      return;
+    }
+    const initialization = plan.initialization;
+    if (
+      !initialization || initialization.status !== "completed" ||
+      !initialization.verifiedSchemaDigest ||
+      plan.schemaDigest !== initialization.verifiedSchemaDigest
+    ) {
+      setError("Complete and verify database initialization before Owner creation.");
       return;
     }
     setBusy(true);
@@ -181,6 +262,9 @@ export default function BootstrapConsole({ planning, execution }: Props) {
           // binds this attempt to the freshly reviewed database state.
           originalPlanDigest: plan.run?.planDigest,
           planDigest: plan.planDigest,
+          schemaDigest: initialization.verifiedSchemaDigest,
+          initializationId: initialization.id,
+          catalogDigest: plan.catalogDigest,
           mfaCode: executeMfaCode,
         }
       : {
@@ -190,6 +274,9 @@ export default function BootstrapConsole({ planning, execution }: Props) {
           password,
           confirmPassword: confirmation,
           planDigest: plan.planDigest,
+          schemaDigest: initialization.verifiedSchemaDigest,
+          initializationId: initialization.id,
+          catalogDigest: plan.catalogDigest,
           mfaCode: executeMfaCode,
         };
     try {
@@ -275,7 +362,10 @@ export default function BootstrapConsole({ planning, execution }: Props) {
                 <p><strong>Read-only plan:</strong> {plan.readOnly ? "yes" : "no"}; database <code>{plan.target.database}</code></p>
                 <p><strong>Generated:</strong> {plan.generatedAt}</p>
                 <p><strong>Catalog digest:</strong> <code>{plan.catalogDigest}</code></p>
-                <p><strong>Status:</strong> {plan.canInitialize ? "Safe to proceed after review" : "Initialization blocked"}</p>
+                <p><strong>Schema status:</strong> {plan.canInitialize ? "Safe to proceed after review" : "Initialization blocked"}</p>
+                <p><strong>Schema digest:</strong> <code>{plan.schemaDigest}</code></p>
+                <p><strong>Initialization:</strong> {plan.initialization?.status ?? "not started"}</p>
+                {plan.initialization?.verifiedSchemaDigest && <p><strong>Verified schema digest:</strong> <code>{plan.initialization.verifiedSchemaDigest}</code></p>}
                 <p><strong>Transactions:</strong> {plan.transactionSupport.supported ? "supported" : `unavailable (${plan.transactionSupport.status})`}</p>
                 <p><strong>Missing collections:</strong> {plan.missingCollections.length}</p>
                 <p><strong>Missing indexes:</strong> {plan.indexes.missing.length}</p>
@@ -388,13 +478,45 @@ export default function BootstrapConsole({ planning, execution }: Props) {
             </>
           )}
 
-          {execution && plan && plan.run?.status === "completed" && (
-            <p className="form-notice">This run is complete. Do not create another Owner.</p>
+          {execution && plan && (!plan.initialization || plan.initialization.status !== "completed") && (
+            <form onSubmit={(event) => void initialize(event)} className="bootstrap-form" autoComplete="off">
+              <h3>3. {plan.initialization ? "Resume database initialization" : "Initialize database schema"}</h3>
+              <p>
+                This stage creates only missing application collections and indexes, preserves existing documents and the exact <code>test</code> collection,
+                and verifies the final schema. It does not create an Owner.
+              </p>
+              {!plan.canInitialize && <p className="form-error">Schema or transaction blockers must be reviewed before initialization.</p>}
+              {plan.owners.totalCount > 0 && <p className="form-error">An existing Owner blocks a new initialization run; manual review is required.</p>}
+              {plan.initialization && !plan.initialization.originalPlanDigest && <p className="form-error">This initialization run has no valid original digest; recovery is disabled.</p>}
+              <label>
+                Fresh six-digit authenticator code
+                <input
+                  value={initializeMfaCode}
+                  onChange={(event) => setInitializeMfaCode(event.target.value)}
+                  inputMode="numeric"
+                  pattern="[0-9]{6}"
+                  maxLength={6}
+                  required
+                />
+              </label>
+              <button
+                type="submit"
+                disabled={busy || !plan.canInitialize || plan.owners.totalCount > 0 || Boolean(plan.initialization && !plan.initialization.originalPlanDigest)}
+              >
+                {plan.initialization ? "Resume initialization" : "Initialize database"}
+              </button>
+            </form>
           )}
-          {execution && plan && plan.run && plan.run.status !== "completed" && (
+          {execution && plan && plan.initialization?.status === "completed" && (
+            <p className="form-notice">Database initialization is complete and verified. Owner creation is a separate step.</p>
+          )}
+          {execution && plan && plan.initialization?.status === "completed" && plan.run?.status === "completed" && (
+            <p className="form-notice">This Owner run is complete. Do not create another Owner.</p>
+          )}
+          {execution && plan && plan.initialization?.status === "completed" && plan.run && plan.run.status !== "completed" && (
             <form onSubmit={(event) => void execute(true, event)} className="bootstrap-form" autoComplete="off">
-              <h3>3. Resume durable run</h3>
-              <p>The server retained the recovery state. Enter a fresh MFA code; the password is not requested again. Refresh the plan first so both digests are current.</p>
+              <h3>4. Resume durable Owner run</h3>
+              <p>The server retained the recovery state. Enter a fresh MFA code; the password is not requested again. Refresh the plan so the current and original digests are current.</p>
               {!plan.run.planDigest && <p className="form-error">This legacy run has no valid original plan digest. Manual review is required; recovery is disabled.</p>}
               <label>
                 Fresh six-digit authenticator code
@@ -407,13 +529,16 @@ export default function BootstrapConsole({ planning, execution }: Props) {
                   required
                 />
               </label>
-              <button type="submit" disabled={busy || plan.blockingReasons.length > 0 || !plan.run.planDigest}>Resume run</button>
+              <button
+                type="submit"
+                disabled={busy || !plan.canCreateOwner || !plan.run.planDigest || plan.schemaDigest !== plan.initialization.verifiedSchemaDigest}
+              >Resume Owner run</button>
             </form>
           )}
-          {execution && plan && !plan.run && (
+          {execution && plan && plan.initialization?.status === "completed" && !plan.run && plan.owners.totalCount === 0 && (
             <form onSubmit={(event) => void execute(false, event)} className="bootstrap-form" autoComplete="off">
-              <h3>3. Create the initial Owner</h3>
-              <p>Review the plan first. Creation is refused if an Owner, unexpected data, a conflicting index, or unavailable transaction support exists.</p>
+              <h3>4. Create the initial Owner</h3>
+              <p>Review the verified plan first. This privately collects one Owner identity and temporary password; no other staff account is created.</p>
               <label>Username<input value={username} onChange={(event) => setUsername(event.target.value)} required maxLength={64} autoComplete="off" /></label>
               <label>Display name<input value={displayName} onChange={(event) => setDisplayName(event.target.value)} required maxLength={120} autoComplete="off" /></label>
               <label>Email<input type="email" value={email} onChange={(event) => setEmail(event.target.value)} required maxLength={254} autoComplete="off" /></label>
@@ -436,10 +561,16 @@ export default function BootstrapConsole({ planning, execution }: Props) {
                   required
                 />
               </label>
-              <button type="submit" disabled={busy || !plan.canInitialize}>Create Owner</button>
+              <button
+                type="submit"
+                disabled={busy || !plan.canCreateOwner || plan.schemaDigest !== plan.initialization.verifiedSchemaDigest}
+              >Create Owner</button>
             </form>
           )}
-          {!execution && <p className="muted">Owner creation is disabled. This console is read-only.</p>}
+          {execution && plan && plan.initialization?.status === "completed" && !plan.run && plan.owners.totalCount > 0 && (
+            <p className="form-error">An existing Owner was detected. Do not create another Owner; review the account through the approved procedure.</p>
+          )}
+          {!execution && <p className="muted">Database initialization and Owner creation are disabled. This console is read-only.</p>}
         </>
       )}
     </div>

@@ -123,6 +123,22 @@ describe.runIf(db.ready && standalone)("standalone transaction refusal", () => {
     expect(accessResult.status).toBe(503);
     expect(await snapshot(database)).toEqual(before);
 
+    const { POST: initialize } = await import("@/app/api/bootstrap/initialize/route");
+    const initializeResult = await call(initialize, "POST", "/api/bootstrap/initialize", {
+      origin: API,
+      cookies,
+      headers: { "X-Requested-With": "XMLHttpRequest" },
+      body: {
+        planDigest: initial.body.planDigest,
+        schemaDigest: initial.body.schemaDigest,
+        catalogDigest: initial.body.catalogDigest,
+        mfaCode: generateTotp(TEST_SECRET),
+      },
+    });
+    expect(initializeResult.status).toBe(503);
+    expect(initializeResult.text).not.toContain("password");
+    expect(await snapshot(database)).toEqual(before);
+
     const identity = {
       username: "standalone-owner",
       displayName: "Standalone Owner",

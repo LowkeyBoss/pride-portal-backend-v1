@@ -17,7 +17,7 @@ function read(name: string): string | undefined {
 export type BootstrapFeatureState = {
   /** Read-only planning and MFA access are available. */
   planning: boolean;
-  /** Owner creation/resumption is available. Never implied by planning. */
+  /** Schema initialization and Owner creation/resumption are available. Never implied by planning. */
   execution: boolean;
   /** Whether the deployment has the separate production approval bindings. */
   productionApproved: boolean;
