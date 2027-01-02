@@ -5,7 +5,7 @@ Production security certification or approval.
 
 ## Reviewed controls
 
-1. **Default denial:** All three bootstrap API operations return the standard
+1. **Default denial:** All four bootstrap API operations return the standard
    404 unless `BOOTSTRAP_ENABLED` and an operator approval reference are set.
    The private page also renders a disabled state. The execution write switch is
    separate and remains unset. CI and standalone-production writes are refused
@@ -24,8 +24,9 @@ Production security certification or approval.
    unexpected collections. Only the exact `test` collection is preserved and
    exempted; existing `loginEvents` remains an expected application collection.
    Plan data includes document/internal counts, Owner states, transaction
-   status, and canonical current/original digests. Existing active, inactive,
-   or archived Owners block automatic creation.
+   status, and canonical current/original/schema digests. Schema blockers are
+   distinguished from Owner blockers; existing active, inactive, or archived
+   Owners block automatic initialization and Owner creation.
 4. **MFA:** Secrets are base32-decoded with canonical validation, consumed bits
    are masked, TOTP permits one adjacent 30-second step, and accepted steps are
    bound to runs and cannot be replayed for incomplete attempts. Access tokens
@@ -42,29 +43,30 @@ Production security certification or approval.
    letters and numbers; confirmation and normalized unique identity checks are
    enforced. Read-only duplicate/Owner prechecks precede durable run creation;
    scrypt hashing is reused without changing `scripts/seed.mjs`.
-7. **Durability/concurrency:** Prepared/running/completed/failed run state is
-   persisted. Leases use compare-and-set with a five-minute recovery window and
-   expiry reclamation. Incomplete recovery requires both the original run plan
-   digest and a freshly reviewed current plan digest. Transaction support is
-   checked before internal or application schema writes; only missing catalog
-   objects are created. Owner creation and run completion use a mandatory
+7. **Durability/concurrency:** Separate initialization and Owner runs persist
+   prepared/running/completed/failed state. Leases use compare-and-set with a
+   five-minute recovery window and expiry reclamation. Incomplete recovery
+   requires the original run plan digest and a freshly reviewed current plan
+   digest; Owner recovery also requires the verified schema binding. Transaction
+   support is checked before internal or application schema writes; only missing
+   catalog objects are created by initialization and verified by a fresh final
+   inventory. Owner creation never creates schema and uses a mandatory
    transaction with snapshot reads and majority writes. Standalone MongoDB and
    non-transactional fallback are refused. The active Owner unique partial
-   index remains a race guard.
+   index and transaction-wide Owner count remain race guards.
 8. **Non-disclosure:** Errors do not return stack traces, URIs, credentials,
    TOTP secrets, password hashes, or raw driver messages. Unexpected failures
    log only a fixed category/timestamp record.
 
 ## Residual risks / blockers
 
-- The previous CI run `52502589003` predates this reconciliation/recovery
-  revision and is not current evidence. The current revision requires a new
-  exact-SHA PR #10 run covering disposable replica-set tests, a separate
-  standalone refusal test, production build, and real Chrome. The sandbox itself
-  still cannot download the MongoDB memory-server binary, so no local
-  database-backed run is claimed. Local execution using a supplied disposable
-  loopback replica set is supported and refuses standalone, remote, or
-  Production targets.
+- The exact-head PR #11 CI run is the current disposable verification record.
+  Its required jobs cover lint/typecheck/tests/build, standalone refusal,
+  production build, HTTP E2E, and both real-browser flows. Older green runs do
+  not certify the current head. The sandbox itself still cannot download the
+  MongoDB memory-server binary, so no local database-backed run is claimed.
+  Local execution using a supplied disposable loopback replica set is supported
+  and refuses standalone, remote, or Production targets.
 - No live Atlas inventory was performed for this revision. The two reported
   login attempts could cause ordinary DAL index initialization and two
   `loginEvents` writes by code inspection, but their actual live cause and

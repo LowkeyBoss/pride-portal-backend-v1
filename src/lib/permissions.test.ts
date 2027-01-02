@@ -8,6 +8,8 @@ import {
   isRank,
   OWNER_ONLY,
   PERMISSION_CATALOG,
+  RANKS,
+  RANK_ORDER,
 } from "@/lib/permissions";
 
 describe("permission catalog", () => {
@@ -23,6 +25,15 @@ describe("permission catalog", () => {
   it("validates ranks", () => {
     expect(isRank("owner")).toBe(true);
     expect(isRank("superadmin")).toBe(false);
+  });
+
+  it("preserves the exact five-rank hierarchy and Owner-only delegation ceiling", () => {
+    expect(RANKS).toEqual(["junior_mod", "moderator", "senior_mod", "admin", "owner"]);
+    expect(RANKS.map((rank) => RANK_ORDER[rank])).toEqual([1, 2, 3, 4, 5]);
+    for (const rank of RANKS) {
+      expect(assignableRanks(rank)).not.toContain("owner");
+    }
+    expect(assignableRanks("owner")).toEqual(["junior_mod", "moderator", "senior_mod", "admin"]);
   });
 });
 

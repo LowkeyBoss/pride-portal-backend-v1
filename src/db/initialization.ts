@@ -52,6 +52,8 @@ export type InitializationPlan = {
   generatedAt: string;
   catalogDigest: string;
   planDigest: string;
+  /** Schema-only digest; Owner and ordinary document changes do not alter it. */
+  schemaDigest: string;
   expectedCollections: string[];
   /** All non-system, non-internal collections, including preserved `test`. */
   actualCollections: string[];
@@ -85,8 +87,13 @@ export type InitializationPlan = {
     accounts: OwnerSummary[];
   };
   actions: string[];
+  /** Schema safety, independent of whether an Owner already exists. */
+  schemaBlockingReasons: string[];
+  /** All conditions that block a new Owner, including schema drift. */
+  ownerBlockingReasons: string[];
   blockingReasons: string[];
   canInitialize: boolean;
+  canCreateOwner: boolean;
 };
 
 const INTERNAL = new Set<string>(BOOTSTRAP_INTERNAL_COLLECTIONS);
@@ -375,22 +382,24 @@ export async function planInitialization(db: Db, target: BootstrapTarget): Promi
     const inactiveCount = owners.filter((owner) => !owner.archived && owner.status !== "active").length;
     const archivedCount = owners.length - activeCount;
 
-    const blockingReasons: string[] = [];
-    if (activeCount > 0) blockingReasons.push("active_owner_exists");
-    // Archived owners are also a review stop: the browser workflow never
-    // replaces or resurrects an existing Owner identity.
-    if (owners.length > 0) blockingReasons.push("owner_accounts_present");
-    if (unexpectedCollections.length > 0) blockingReasons.push("unexpected_collections");
+    const schemaBlockingReasons: string[] = [];
+    if (unexpectedCollections.length > 0) schemaBlockingReasons.push("unexpected_collections");
     if (unexpectedCollections.some((collection) => collection.documentCount > 0)) {
-      blockingReasons.push("unexpected_data");
+      schemaBlockingReasons.push("unexpected_data");
     }
-    if (indexes.conflicting.length > 0) blockingReasons.push("conflicting_indexes");
-    if (indexes.unexpected.length > 0) blockingReasons.push("unexpected_indexes");
+    if (indexes.conflicting.length > 0) schemaBlockingReasons.push("conflicting_indexes");
+    if (indexes.unexpected.length > 0) schemaBlockingReasons.push("unexpected_indexes");
     if (!transactionSupport.supported) {
-      blockingReasons.push(transactionSupport.status === "unavailable"
+      schemaBlockingReasons.push(transactionSupport.status === "unavailable"
         ? "transactions_unavailable"
         : "transactions_unsupported");
     }
+    const ownerBlockingReasons: string[] = [...schemaBlockingReasons];
+    if (activeCount > 0) ownerBlockingReasons.push("active_owner_exists");
+    // Archived owners are also a review stop: the browser workflow never
+    // replaces or resurrects an existing Owner identity.
+    if (owners.length > 0) ownerBlockingReasons.push("owner_accounts_present");
+    const blockingReasons = [...ownerBlockingReasons];
 
     const actions = [
       ...missingCollections.map((name) => `create_collection:${name}`),
@@ -399,16 +408,34 @@ export async function planInitialization(db: Db, target: BootstrapTarget): Promi
     const digestCounts = Object.fromEntries(
       Object.entries(documentCounts).filter(([name]) => !DIGEST_EXCLUDED_COLLECTIONS.has(name)),
     );
+    const actualIndexes = [...actualByCollection.entries()].map(([collection, rows]) => ({
+      collection,
+      indexes: rows
+        .filter((row) => row.name !== "_id_")
+        .map(summary)
+        .sort((a, b) => a.name.localeCompare(b.name)),
+    }));
+    const preserved = preservedCollections.map((name) => ({
+      name,
+      indexes: preservedIndexes
+        .filter((issue) => issue.collection === name)
+        .map((issue) => issue.actual)
+        .sort((a, b) => String(a?.name ?? "").localeCompare(String(b?.name ?? ""))),
+    }));
+    // The schema digest deliberately excludes document counts and Owner rows.
+    // The full plan digest still covers them, and the transition verifier
+    // separately proves that initialization did not change existing data.
+    const schemaDigest = digest({
+      catalogDigest: getCatalogDigest(),
+      actualCollections,
+      actualIndexes,
+      preserved,
+      transactionSupport,
+    });
     const planDigest = digest({
       catalogDigest: getCatalogDigest(),
       actualCollections,
-      actualIndexes: [...actualByCollection.entries()].map(([collection, rows]) => ({
-        collection,
-        indexes: rows
-          .filter((row) => row.name !== "_id_")
-          .map(summary)
-          .sort((a, b) => a.name.localeCompare(b.name)),
-      })),
+      actualIndexes,
       preserved: preservedCollections.map((name) => ({
         name,
         documentCount: documentCounts[name],
@@ -428,6 +455,7 @@ export async function planInitialization(db: Db, target: BootstrapTarget): Promi
       generatedAt: new Date().toISOString(),
       catalogDigest: getCatalogDigest(),
       planDigest,
+      schemaDigest,
       expectedCollections: expected,
       actualCollections,
       preservedCollections,
@@ -447,8 +475,11 @@ export async function planInitialization(db: Db, target: BootstrapTarget): Promi
         accounts: owners,
       },
       actions,
+      schemaBlockingReasons,
+      ownerBlockingReasons,
       blockingReasons,
-      canInitialize: blockingReasons.length === 0,
+      canInitialize: schemaBlockingReasons.length === 0,
+      canCreateOwner: ownerBlockingReasons.length === 0,
     };
   } catch (err) {
     if (err instanceof ApiError) throw err;

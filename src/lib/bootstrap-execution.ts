@@ -20,6 +20,7 @@ import {
   getCatalogDigest,
   missingIndexDefinitions,
   planInitialization,
+  type IndexIssue,
   type InitializationPlan,
 } from "@/db/initialization";
 import { ApiError } from "@/lib/errors";
@@ -37,18 +38,23 @@ import {
   verifyTotp,
 } from "@/lib/bootstrap-mfa";
 import {
+  readOptionalCatalogDigest,
+  readOptionalInitializationId,
   readOptionalOriginalPlanDigest,
   readOptionalPasswordPair,
   readOptionalPlanDigest,
   readOptionalRunId,
+  readOptionalSchemaDigest,
   readOwnerIdentity,
   validateMfaCode,
   validateNewOwnerCredentials,
   type OwnerIdentityInput,
 } from "@/lib/bootstrap-validation";
 import {
+  BOOTSTRAP_INITIALIZATIONS_COLLECTION,
   BOOTSTRAP_RATE_LIMITS_COLLECTION,
   BOOTSTRAP_RUNS_COLLECTION,
+  type BootstrapInitializationRunSummary,
   type BootstrapRunStatus,
   type BootstrapRunSummary,
   type BootstrapTarget,
@@ -64,6 +70,9 @@ type RunDocument = Document & {
   version: 1;
   targetFingerprint: string;
   catalogDigest: string;
+  /** Completed initialization record that authorized this Owner run. */
+  initializationId: string | null;
+  initializationSchemaDigest: string | null;
   planDigest: string;
   status: BootstrapRunStatus;
   identityDigest: string;
@@ -74,6 +83,27 @@ type RunDocument = Document & {
   staffCode: string | null;
   /** Null after completion; never returned by any route. */
   passwordHash: string | null;
+  mfaStep: number | null;
+  mfaVerifiedAt: Date | null;
+  leaseHash: string | null;
+  leaseExpiresAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+  expiresAt: Date;
+  completedAt: Date | null;
+  failedAt: Date | null;
+};
+
+type InitializationRunDocument = Document & {
+  _id: string;
+  version: 1;
+  targetFingerprint: string;
+  catalogDigest: string;
+  originalPlanDigest: string | null;
+  status: BootstrapRunStatus;
+  /** Set only after a fresh final inventory passes every schema check. */
+  verifiedSchemaDigest: string | null;
+  verifiedPlanDigest: string | null;
   mfaStep: number | null;
   mfaVerifiedAt: Date | null;
   leaseHash: string | null;
@@ -100,6 +130,14 @@ export type BootstrapExecutionResult = {
   status: "completed";
   run: BootstrapRunSummary;
   owner: { id: string; staffCode: string; username: string; mustChangePassword: boolean };
+};
+
+export type BootstrapInitializationResult = {
+  ok: true;
+  status: "completed";
+  run: BootstrapInitializationRunSummary;
+  schemaDigest: string;
+  planDigest: string;
 };
 
 function read(name: string): string | undefined {
@@ -130,6 +168,14 @@ function sameIdentity(identity: OwnerIdentityInput, run: RunDocument): boolean {
 /** Deterministic per target+catalog, so a lost response does not lose the run. */
 export function bootstrapRunId(target: BootstrapTarget, catalogDigest = getCatalogDigest()): string {
   return `boot_${hashValue(`${target.fingerprint}:${catalogDigest}`).slice(0, 32)}`;
+}
+
+/** Deterministic schema-run ID; it never contains credentials or target secrets. */
+export function bootstrapInitializationId(
+  target: BootstrapTarget,
+  catalogDigest = getCatalogDigest(),
+): string {
+  return `init_${hashValue(`${target.fingerprint}:${catalogDigest}`).slice(0, 32)}`;
 }
 
 function dateString(value: unknown): string {
@@ -163,7 +209,30 @@ function runSummary(run: RunDocument): BootstrapRunSummary {
   };
 }
 
-function assertRunNotExpired(run: RunDocument): void {
+function initializationSummary(run: InitializationRunDocument): BootstrapInitializationRunSummary {
+  if (!RUN_STATUSES.has(run.status)) {
+    throw new ApiError("service_unavailable", "Bootstrap initialization state is invalid.");
+  }
+  const validDigest = (value: unknown): value is string =>
+    typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+  if (run.status === "completed" &&
+    (!validDigest(run.verifiedSchemaDigest) || !validDigest(run.verifiedPlanDigest))) {
+    throw new ApiError("service_unavailable", "Bootstrap initialization state is invalid.");
+  }
+  return {
+    id: run._id,
+    status: run.status,
+    originalPlanDigest: validDigest(run.originalPlanDigest) ? run.originalPlanDigest : null,
+    verifiedSchemaDigest: validDigest(run.verifiedSchemaDigest) ? run.verifiedSchemaDigest : null,
+    verifiedPlanDigest: validDigest(run.verifiedPlanDigest) ? run.verifiedPlanDigest : null,
+    createdAt: dateString(run.createdAt),
+    updatedAt: dateString(run.updatedAt),
+    completedAt: run.completedAt ? dateString(run.completedAt) : null,
+    expiresAt: dateString(run.expiresAt),
+  };
+}
+
+function assertRunNotExpired(run: { status: BootstrapRunStatus; expiresAt: Date }): void {
   if (run.status === "completed") return;
   const expiresAt = new Date(run.expiresAt);
   if (Number.isNaN(expiresAt.getTime())) {
@@ -179,7 +248,30 @@ async function completedResult(db: Db, run: RunDocument): Promise<BootstrapExecu
   if (!run.staffCode || run.passwordHash !== null) {
     throw new ApiError("service_unavailable", "Bootstrap run state is invalid.");
   }
-  const owner = await db.collection<StaffAccountDoc>("staffAccounts").findOne(
+  if (!run.initializationId || !run.initializationSchemaDigest) {
+    throw new ApiError("conflict", "The completed Owner run has no verified initialization binding.");
+  }
+  const initialization = await db.collection<InitializationRunDocument>(
+    BOOTSTRAP_INITIALIZATIONS_COLLECTION,
+  ).findOne({
+    _id: run.initializationId,
+    status: "completed",
+    targetFingerprint: run.targetFingerprint,
+    catalogDigest: run.catalogDigest,
+  });
+  if (
+    !initialization ||
+    !isDigest(initialization.verifiedPlanDigest) ||
+    initialization.verifiedSchemaDigest !== run.initializationSchemaDigest
+  ) {
+    throw new ApiError("conflict", "The completed Owner run is no longer bound to verified initialization.");
+  }
+  const accounts = db.collection<StaffAccountDoc>("staffAccounts");
+  const ownerCount = await accounts.countDocuments({ rank: "owner" });
+  if (ownerCount !== 1) {
+    throw new ApiError("conflict", "The Owner count changed; review a fresh plan before retrying.");
+  }
+  const owner = await accounts.findOne(
     { _id: run.ownerId, rank: "owner", archivedAt: null },
     { projection: { _id: 1, username: 1, staffCode: 1, status: 1, mustChangePassword: 1 } },
   );
@@ -219,12 +311,33 @@ async function latestRun(
   );
 }
 
+async function findInitialization(
+  db: Db,
+  id: string,
+): Promise<InitializationRunDocument | null> {
+  return db.collection<InitializationRunDocument>(BOOTSTRAP_INITIALIZATIONS_COLLECTION).findOne({ _id: id });
+}
+
+async function latestInitialization(
+  db: Db,
+  target: BootstrapTarget,
+  catalogDigest = getCatalogDigest(),
+): Promise<InitializationRunDocument | null> {
+  return db.collection<InitializationRunDocument>(BOOTSTRAP_INITIALIZATIONS_COLLECTION).findOne(
+    { targetFingerprint: target.fingerprint, catalogDigest },
+    { sort: { createdAt: -1 } },
+  );
+}
+
 /** Internal collections are created only after an explicitly enabled request. */
 export async function ensureBootstrapInternalIndexes(db: Db): Promise<void> {
   const runs = db.collection(BOOTSTRAP_RUNS_COLLECTION);
+  const initializations = db.collection(BOOTSTRAP_INITIALIZATIONS_COLLECTION);
   const limits = db.collection(BOOTSTRAP_RATE_LIMITS_COLLECTION);
   await runs.createIndex({ expiresAt: 1 }, { name: "ttl_expires_at", expireAfterSeconds: 0 });
   await runs.createIndex({ status: 1, updatedAt: -1 }, { name: "status_idx" });
+  await initializations.createIndex({ expiresAt: 1 }, { name: "ttl_expires_at", expireAfterSeconds: 0 });
+  await initializations.createIndex({ status: 1, updatedAt: -1 }, { name: "status_idx" });
   await limits.createIndex({ purgeAt: 1 }, { name: "ttl_purge_at", expireAfterSeconds: 0 });
   await limits.createIndex({ bucket: 1, windowStart: 1 }, { name: "bucket_idx" });
 }
@@ -262,7 +375,11 @@ async function claimRateLimit(
   }
 }
 
-async function enforceBootstrapRateLimit(db: Db, req: Request, action: "access" | "execute"): Promise<void> {
+async function enforceBootstrapRateLimit(
+  db: Db,
+  req: Request,
+  action: "access" | "initialize" | "execute",
+): Promise<void> {
   const ipHash = hashValue(clientIp(req) ?? "unknown").slice(0, 24);
   const now = Date.now();
   await claimRateLimit(db, `bootstrap:${action}:ip:${ipHash}`, 10, now);
@@ -304,16 +421,24 @@ export async function createBootstrapAccess(req: Request): Promise<{ token: stri
 /** GET /api/bootstrap/plan: read-only plan plus a safe durable-run summary. */
 export async function getBootstrapPlan(
   req: Request,
-): Promise<InitializationPlan & { run: BootstrapRunSummary | null }> {
+): Promise<InitializationPlan & {
+  run: BootstrapRunSummary | null;
+  initialization: BootstrapInitializationRunSummary | null;
+}> {
   assertBootstrapFeature("planning");
   const target = getBootstrapTarget("planning");
   requireBootstrapAccess(req, target);
   const db = await getBootstrapDb(target);
-  const [plan, run] = await Promise.all([
+  const [plan, run, initialization] = await Promise.all([
     planInitialization(db, target),
     latestRun(db, target),
+    latestInitialization(db, target),
   ]);
-  return { ...plan, run: run ? runSummary(run) : null };
+  return {
+    ...plan,
+    run: run ? runSummary(run) : null,
+    initialization: initialization ? initializationSummary(initialization) : null,
+  };
 }
 
 /** Create only collections identified as missing by the reviewed plan. */
@@ -408,6 +533,24 @@ async function completeOwnerTransaction(
         if (!current.passwordHash) {
           throw new ApiError("conflict", "The durable Owner credential is unavailable.");
         }
+        if (!current.initializationId || !current.initializationSchemaDigest) {
+          throw new ApiError("conflict", "The Owner run has no verified initialization binding.");
+        }
+        const initialization = await db.collection<InitializationRunDocument>(
+          BOOTSTRAP_INITIALIZATIONS_COLLECTION,
+        ).findOne({
+          _id: current.initializationId,
+          status: "completed",
+          targetFingerprint: current.targetFingerprint,
+          catalogDigest: current.catalogDigest,
+        }, { session });
+        if (
+          !initialization ||
+          !isDigest(initialization.verifiedPlanDigest) ||
+          initialization.verifiedSchemaDigest !== current.initializationSchemaDigest
+        ) {
+          throw new ApiError("conflict", "The verified initialization changed; no Owner was inserted.");
+        }
         const accounts = db.collection<StaffAccountDoc>("staffAccounts");
         // Check every Owner, including archived identities. The planner also
         // blocks them; this transaction check closes the ordinary race window
@@ -498,16 +641,50 @@ async function executeDatabase({
 }): Promise<BootstrapExecutionResult> {
   const code = validateMfaCode(body);
   const suppliedRunId = readOptionalRunId(body);
+  const suppliedInitializationId = readOptionalInitializationId(body);
   const suppliedPlanDigest = readOptionalPlanDigest(body);
   const suppliedOriginalPlanDigest = readOptionalOriginalPlanDigest(body);
-  // This is a read-only hello check and must precede every schema write,
-  // including the application catalog and its indexes.
+  const suppliedCatalogDigest = readOptionalCatalogDigest(body);
+  const suppliedSchemaDigest = readOptionalSchemaDigest(body);
+  // This is a read-only hello check and must precede every write. In
+  // particular, an Owner request cannot create the schema it needs first.
   await assertTransactionSupport(db);
+
+  const catalogDigest = getCatalogDigest();
+  if (!suppliedCatalogDigest || suppliedCatalogDigest !== catalogDigest) {
+    throw new ApiError("conflict", "The reviewed catalog digest does not match this deployment.");
+  }
+  const initializationId = bootstrapInitializationId(target, catalogDigest);
+  if (suppliedInitializationId && suppliedInitializationId !== initializationId) {
+    throw new ApiError("conflict", "The initialization run does not belong to this target and catalog.");
+  }
+  const initialization = await findInitialization(db, initializationId);
+  if (
+    !initialization ||
+    initialization.status !== "completed" ||
+    initialization.targetFingerprint !== target.fingerprint ||
+    initialization.catalogDigest !== catalogDigest ||
+    !initialization.verifiedSchemaDigest ||
+    !initialization.verifiedPlanDigest
+  ) {
+    throw new ApiError(
+      "conflict",
+      "Database initialization must complete and pass verification before Owner creation.",
+    );
+  }
+  const verifiedSchemaDigest = initialization.verifiedSchemaDigest;
+  const initializationPlan = await planInitialization(db, target);
+  if (
+    initializationPlan.schemaDigest !== verifiedSchemaDigest ||
+    initializationPlan.schemaBlockingReasons.length > 0
+  ) {
+    throw new ApiError("conflict", "The verified database schema has changed; review a fresh plan.");
+  }
+
   await ensureBootstrapInternalIndexes(db);
   await enforceBootstrapRateLimit(db, req, "execute");
   const mfa = await verifyRequestTotp(code);
 
-  const catalogDigest = getCatalogDigest();
   const runId = bootstrapRunId(target, catalogDigest);
   if (suppliedRunId && suppliedRunId !== runId) {
     throw new ApiError("conflict", "The durable run does not belong to this target and catalog.");
@@ -516,9 +693,17 @@ async function executeDatabase({
   if (run && (run.targetFingerprint !== target.fingerprint || run.catalogDigest !== catalogDigest)) {
     throw new ApiError("conflict", "The durable run does not belong to this target and catalog.");
   }
+  if (run && (run.initializationId !== initializationId || run.initializationSchemaDigest !== verifiedSchemaDigest)) {
+    throw new ApiError("conflict", "The durable Owner run is not bound to the verified initialization.");
+  }
   if (run) assertRunNotExpired(run);
-  // A completed run is idempotent and performs no write, even if the browser
-  // retries with the same authenticator step after a lost response.
+  const completedIdentity = readOwnerIdentity(body, false);
+  if (run?.status === "completed" && completedIdentity && !sameIdentity(completedIdentity, run)) {
+    throw new ApiError("conflict", "A different Owner identity was requested; no changes were made.");
+  }
+  // A completed run is idempotent and performs no Owner write. The initialization
+  // binding and current schema were checked above, and completedResult rechecks
+  // that the same active Owner still exists.
   if (run?.status === "completed") {
     return completedResult(db, run);
   }
@@ -549,19 +734,24 @@ async function executeDatabase({
   }
 
   const plan = await planInitialization(db, target);
+  if (plan.schemaDigest !== verifiedSchemaDigest) {
+    throw new ApiError("conflict", "The verified database schema changed; review a fresh plan.");
+  }
+  if (suppliedSchemaDigest && suppliedSchemaDigest !== verifiedSchemaDigest) {
+    throw new ApiError("conflict", "The initialization schema digest does not match this request.");
+  }
   if (run) {
-    if (plan.blockingReasons.length > 0) {
+    if (plan.schemaBlockingReasons.length > 0 || plan.owners.totalCount > 0) {
       throw new ApiError("conflict", "The database changed; review a fresh plan before resuming.");
     }
-    if (!suppliedPlanDigest || !suppliedOriginalPlanDigest) {
+    if (!suppliedPlanDigest || !suppliedOriginalPlanDigest || !suppliedSchemaDigest) {
       throw new ApiError(
         "bad_request",
-        "Both planDigest and originalPlanDigest are required when resuming a bootstrap run.",
+        "planDigest, originalPlanDigest, and schemaDigest are required when resuming a bootstrap run.",
       );
     }
-    // The original digest binds the durable run to the identity/review that
-    // created it. The current digest binds this attempt to the freshly reviewed
-    // database state, including any partial schema changes from an interruption.
+    // The Owner run is bound to the verified initialization schema. A fresh
+    // current plan digest is required for every recovery attempt.
     if (suppliedOriginalPlanDigest !== run.planDigest) {
       throw new ApiError("conflict", "The original bootstrap plan does not match this durable run.");
     }
@@ -569,7 +759,12 @@ async function executeDatabase({
       throw new ApiError("conflict", "The reviewed plan is stale; refresh it before resuming.");
     }
   } else {
-    if (!plan.canInitialize || suppliedPlanDigest !== plan.planDigest) {
+    if (
+      !plan.canCreateOwner ||
+      !suppliedPlanDigest ||
+      !suppliedSchemaDigest ||
+      suppliedPlanDigest !== plan.planDigest
+    ) {
       throw new ApiError("conflict", "The database is not ready or the reviewed plan is stale.");
     }
   }
@@ -603,6 +798,8 @@ async function executeDatabase({
       version: 1,
       targetFingerprint: target.fingerprint,
       catalogDigest,
+      initializationId,
+      initializationSchemaDigest: verifiedSchemaDigest,
       planDigest: plan.planDigest,
       status: "prepared",
       identityDigest: expectedIdentityDigest,
@@ -639,11 +836,14 @@ async function executeDatabase({
       // A concurrent creator won the deterministic run ID. It is an existing
       // recovery run, not a new preparation, so the same two digest bindings
       // are mandatory rather than being bypassed by the upsert path.
-      if (!suppliedPlanDigest || !suppliedOriginalPlanDigest) {
+      if (!suppliedPlanDigest || !suppliedOriginalPlanDigest || !suppliedSchemaDigest) {
         throw new ApiError(
           "bad_request",
-          "Both planDigest and originalPlanDigest are required when resuming a bootstrap run.",
+          "planDigest, originalPlanDigest, and schemaDigest are required when resuming a bootstrap run.",
         );
+      }
+      if (run.initializationId !== initializationId || run.initializationSchemaDigest !== verifiedSchemaDigest) {
+        throw new ApiError("conflict", "The durable Owner run has an invalid initialization binding.");
       }
       if (suppliedOriginalPlanDigest !== run.planDigest) {
         throw new ApiError("conflict", "The original bootstrap plan does not match this durable run.");
@@ -713,27 +913,18 @@ async function executeDatabase({
       throw new ApiError("conflict", "Another bootstrap attempt holds the run lease.");
     }
 
-    // Re-read immediately before the first schema write. A non-blocking change
-    // must not silently reuse the plan that was reviewed earlier.
+    // Owner execution is deliberately read-only with respect to application
+    // schema. Re-check the verified schema and freshly reviewed plan immediately
+    // before the transactional Owner insertion; never create schema here.
     await assertTransactionSupport(db);
-    const schemaPlan = await planInitialization(db, target);
-    if (schemaPlan.planDigest !== plan.planDigest || schemaPlan.blockingReasons.length > 0) {
-      throw new ApiError("conflict", "The database changed before initialization; refresh the plan and retry.");
-    }
-    await createMissingCollections(db, schemaPlan);
-
-    // Collection creation changes the plan digest by design. Re-read it and
-    // stop on any new conflict before creating only the remaining indexes.
-    const indexPlan = await planInitialization(db, target);
-    if (indexPlan.blockingReasons.length > 0) {
-      throw new ApiError("conflict", "The database changed during initialization; no Owner was inserted.");
-    }
-    await assertTransactionSupport(db);
-    await createMissingIndexes(db, indexPlan);
-
-    const afterCatalog = await planInitialization(db, target);
-    if (afterCatalog.blockingReasons.length > 0) {
-      throw new ApiError("conflict", "The database changed during initialization; no Owner was inserted.");
+    const ownerPlan = await planInitialization(db, target);
+    if (
+      ownerPlan.schemaDigest !== verifiedSchemaDigest ||
+      ownerPlan.planDigest !== plan.planDigest ||
+      ownerPlan.schemaBlockingReasons.length > 0 ||
+      ownerPlan.owners.totalCount !== 0
+    ) {
+      throw new ApiError("conflict", "The verified database changed before Owner creation; no Owner was inserted.");
     }
     return await completeOwnerTransaction(db, claimed, leaseHash);
   } catch (err) {
@@ -761,4 +952,419 @@ export async function executeBootstrap(req: Request): Promise<BootstrapExecution
   const body = await readJson(req, 8 * 1024);
   const db = await getBootstrapDb(target);
   return executeDatabase({ db, target, req, body });
+}
+
+function isDigest(value: unknown): value is string {
+  return typeof value === "string" && /^[a-f0-9]{64}$/.test(value);
+}
+
+function indexFingerprint(issue: IndexIssue): string {
+  const actual = issue.actual;
+  if (!actual) return "";
+  const options = Object.fromEntries(
+    Object.entries(actual)
+      .filter(([key]) => key !== "name" && key !== "key")
+      .sort(([a], [b]) => a.localeCompare(b)),
+  );
+  // Index key order is significant; only option object keys are sorted.
+  return JSON.stringify({ name: actual.name, key: actual.key, options });
+}
+
+/** Prove that reconciliation only added objects already identified as missing. */
+function assertOnlyExpectedInitializationChanges(
+  before: InitializationPlan,
+  after: InitializationPlan,
+): void {
+  const refuse = (): never => {
+    throw new ApiError(
+      "conflict",
+      "The database changed beyond the reviewed missing-only initialization; review a fresh plan.",
+    );
+  };
+  const beforeCollections = new Set(before.actualCollections);
+  const afterCollections = new Set(after.actualCollections);
+  const allowedNewCollections = new Set(before.missingCollections);
+  for (const name of beforeCollections) {
+    if (!afterCollections.has(name)) refuse();
+  }
+  for (const name of afterCollections) {
+    if (!beforeCollections.has(name) && !allowedNewCollections.has(name)) refuse();
+    if (!beforeCollections.has(name) && (after.documentCounts[name] ?? 0) !== 0) refuse();
+  }
+  for (const name of after.missingCollections) {
+    if (!allowedNewCollections.has(name)) refuse();
+  }
+
+  // Mutable operational logs may receive ordinary traffic during a review.
+  // Every other pre-existing collection, including `test`, must retain its
+  // document count. No document update/drop operation exists in this workflow.
+  const mutable = new Set(["rateLimitHits", "staffSessions", "loginEvents", "auditLogs"]);
+  for (const [name, count] of Object.entries(before.documentCounts)) {
+    if (!beforeCollections.has(name) || mutable.has(name)) continue;
+    if ((after.documentCounts[name] ?? 0) !== count) refuse();
+  }
+
+  for (const previous of before.indexes.existing) {
+    const current = after.indexes.existing.find((issue) =>
+      issue.collection === previous.collection && issue.name === previous.name);
+    if (!current || indexFingerprint(current) !== indexFingerprint(previous)) refuse();
+  }
+  for (const previous of before.indexes.preserved) {
+    const current = after.indexes.preserved.find((issue) =>
+      issue.collection === previous.collection && issue.name === previous.name);
+    if (!current || indexFingerprint(current) !== indexFingerprint(previous)) refuse();
+  }
+  const previouslyMissingIndexes = new Set(
+    before.indexes.missing.map((issue) => `${issue.collection}:${issue.name}`),
+  );
+  for (const issue of after.indexes.missing) {
+    if (!previouslyMissingIndexes.has(`${issue.collection}:${issue.name}`)) refuse();
+  }
+}
+
+function assertInitializationSchemaReady(plan: InitializationPlan): void {
+  if (plan.schemaBlockingReasons.length > 0) {
+    throw new ApiError("conflict", "The database has blocking schema or transaction conditions.");
+  }
+  if (plan.owners.totalCount > 0) {
+    throw new ApiError("conflict", "An Owner already exists; initialization will not replace it.");
+  }
+}
+
+async function releaseInitialization(
+  db: Db,
+  runId: string,
+  leaseHash: string,
+): Promise<void> {
+  try {
+    await db.collection<InitializationRunDocument>(BOOTSTRAP_INITIALIZATIONS_COLLECTION).updateOne(
+      { _id: runId, status: "running", leaseHash },
+      {
+        $set: { status: "failed", failedAt: new Date(), updatedAt: new Date() },
+        $unset: { leaseHash: "", leaseExpiresAt: "" },
+      },
+    );
+  } catch {
+    // The lease expires naturally; preserve the original safe error.
+  }
+}
+
+function completedInitializationResult(
+  run: InitializationRunDocument,
+  plan: InitializationPlan,
+): BootstrapInitializationResult {
+  if (
+    run.status !== "completed" ||
+    !isDigest(run.verifiedSchemaDigest) ||
+    !isDigest(run.verifiedPlanDigest) ||
+    plan.schemaDigest !== run.verifiedSchemaDigest ||
+    plan.schemaBlockingReasons.length > 0
+  ) {
+    throw new ApiError("conflict", "The verified initialization state changed; review a fresh plan.");
+  }
+  return {
+    ok: true,
+    status: "completed",
+    run: initializationSummary(run),
+    schemaDigest: run.verifiedSchemaDigest,
+    planDigest: run.verifiedPlanDigest,
+  };
+}
+
+async function initializeDatabase({
+  db,
+  target,
+  req,
+  body,
+}: {
+  db: Db;
+  target: BootstrapTarget;
+  req: Request;
+  body: Record<string, unknown>;
+}): Promise<BootstrapInitializationResult> {
+  const code = validateMfaCode(body);
+  const suppliedRunId = readOptionalRunId(body);
+  const suppliedPlanDigest = readOptionalPlanDigest(body);
+  const suppliedOriginalPlanDigest = readOptionalOriginalPlanDigest(body);
+  const suppliedCatalogDigest = readOptionalCatalogDigest(body);
+  const suppliedSchemaDigest = readOptionalSchemaDigest(body);
+
+  // No internal or application write is attempted on a standalone/unavailable
+  // target. The target itself was approved and bound by getBootstrapTarget().
+  await assertTransactionSupport(db);
+  const catalogDigest = getCatalogDigest();
+  if (!suppliedCatalogDigest || suppliedCatalogDigest !== catalogDigest) {
+    throw new ApiError("conflict", "The reviewed catalog digest does not match this deployment.");
+  }
+  const runId = bootstrapInitializationId(target, catalogDigest);
+  if (suppliedRunId && suppliedRunId !== runId) {
+    throw new ApiError("conflict", "The initialization run does not belong to this target and catalog.");
+  }
+
+  let run = await findInitialization(db, runId);
+  if (run && (run.targetFingerprint !== target.fingerprint || run.catalogDigest !== catalogDigest)) {
+    throw new ApiError("conflict", "The initialization run does not belong to this target and catalog.");
+  }
+  if (run) assertRunNotExpired(run);
+  const plan = await planInitialization(db, target);
+
+  // These are bootstrap-internal writes only. Application schema is touched
+  // below solely through the missing-only helpers after a fresh review.
+  await ensureBootstrapInternalIndexes(db);
+  await enforceBootstrapRateLimit(db, req, "initialize");
+  const mfa = await verifyRequestTotp(code);
+
+  if (run?.status === "completed") {
+    if (!isDigest(run.verifiedSchemaDigest) || !isDigest(run.verifiedPlanDigest)) {
+      throw new ApiError("conflict", "The completed initialization has no valid verification digests.");
+    }
+    if (
+      (suppliedSchemaDigest && suppliedSchemaDigest !== run.verifiedSchemaDigest) ||
+      (suppliedOriginalPlanDigest && suppliedOriginalPlanDigest !== run.originalPlanDigest)
+    ) {
+      throw new ApiError("conflict", "The initialization digest does not match the durable run.");
+    }
+    if (
+      suppliedPlanDigest &&
+      ![run.originalPlanDigest, run.verifiedPlanDigest, plan.planDigest].includes(suppliedPlanDigest)
+    ) {
+      throw new ApiError("conflict", "The reviewed initialization plan is stale.");
+    }
+    if (!suppliedPlanDigest && !suppliedOriginalPlanDigest && !suppliedSchemaDigest) {
+      throw new ApiError(
+        "bad_request",
+        "A planDigest, originalPlanDigest, or schemaDigest is required for an initialization retry.",
+      );
+    }
+    // A completed retry is read-only with respect to application schema and is
+    // valid even after the separate Owner stage has added its expected row.
+    return completedInitializationResult(run, plan);
+  }
+
+  const wasExisting = Boolean(run);
+  if (run) {
+    if (!isDigest(run.originalPlanDigest)) {
+      throw new ApiError("conflict", "The initialization run has no valid original plan digest.");
+    }
+    if (plan.schemaBlockingReasons.length > 0 || plan.owners.totalCount > 0) {
+      throw new ApiError("conflict", "The database changed during interrupted initialization.");
+    }
+    if (!suppliedPlanDigest || !suppliedOriginalPlanDigest) {
+      throw new ApiError(
+        "bad_request",
+        "planDigest and originalPlanDigest are required when resuming initialization.",
+      );
+    }
+    if (suppliedOriginalPlanDigest !== run.originalPlanDigest) {
+      throw new ApiError("conflict", "The original initialization plan does not match this durable run.");
+    }
+    if (suppliedPlanDigest !== plan.planDigest) {
+      throw new ApiError("conflict", "The reviewed initialization plan is stale.");
+    }
+  } else {
+    if (!suppliedPlanDigest) {
+      throw new ApiError("bad_request", "planDigest and catalogDigest are required for initialization.");
+    }
+    assertInitializationSchemaReady(plan);
+    if (suppliedPlanDigest !== plan.planDigest) {
+      throw new ApiError("conflict", "The reviewed initialization plan is stale.");
+    }
+  }
+  if (suppliedSchemaDigest && suppliedSchemaDigest !== plan.schemaDigest) {
+    throw new ApiError("conflict", "The reviewed schema digest is stale.");
+  }
+  if (typeof run?.mfaStep === "number" && mfa.step <= run.mfaStep) {
+    throw new ApiError("conflict", "That MFA code was already used. Wait for the next code and try again.");
+  }
+
+  const now = new Date();
+  if (!run) {
+    const candidate: InitializationRunDocument = {
+      _id: runId,
+      version: 1,
+      targetFingerprint: target.fingerprint,
+      catalogDigest,
+      originalPlanDigest: plan.planDigest,
+      status: "prepared",
+      verifiedSchemaDigest: null,
+      verifiedPlanDigest: null,
+      mfaStep: null,
+      mfaVerifiedAt: null,
+      leaseHash: null,
+      leaseExpiresAt: null,
+      createdAt: now,
+      updatedAt: now,
+      expiresAt: new Date(now.getTime() + RUN_TTL_MS),
+      completedAt: null,
+      failedAt: null,
+    };
+    const insert = Object.fromEntries(
+      Object.entries(candidate).filter(([key]) => key !== "_id"),
+    ) as Omit<InitializationRunDocument, "_id">;
+    run = await db.collection<InitializationRunDocument>(BOOTSTRAP_INITIALIZATIONS_COLLECTION).findOneAndUpdate(
+      { _id: runId },
+      { $setOnInsert: insert },
+      { upsert: true, returnDocument: "after" },
+    );
+    if (!run) throw new ApiError("service_unavailable", "The durable initialization run could not be created.");
+    if (run.targetFingerprint !== target.fingerprint || run.catalogDigest !== catalogDigest) {
+      throw new ApiError("conflict", "A different initialization run already exists for this target.");
+    }
+    assertRunNotExpired(run);
+    if (run.status === "completed") {
+      if (
+        (suppliedSchemaDigest && suppliedSchemaDigest !== run.verifiedSchemaDigest) ||
+        (suppliedOriginalPlanDigest && suppliedOriginalPlanDigest !== run.originalPlanDigest) ||
+        (suppliedPlanDigest &&
+          ![run.originalPlanDigest, run.verifiedPlanDigest, plan.planDigest].includes(suppliedPlanDigest))
+      ) {
+        throw new ApiError("conflict", "The durable initialization plan does not match this review.");
+      }
+      return completedInitializationResult(run, plan);
+    }
+    if (!isDigest(run.originalPlanDigest)) {
+      throw new ApiError("conflict", "The initialization run has no valid original plan digest.");
+    }
+    if (run.originalPlanDigest !== plan.planDigest) {
+      // A concurrent creator may have won with an older reviewed state. Never
+      // overwrite it or bypass the two digest bindings.
+      if (!suppliedOriginalPlanDigest || !suppliedPlanDigest) {
+        throw new ApiError("bad_request", "Both initialization digests are required for recovery.");
+      }
+      if (suppliedOriginalPlanDigest !== run.originalPlanDigest || suppliedPlanDigest !== plan.planDigest) {
+        throw new ApiError("conflict", "The durable initialization plan does not match this review.");
+      }
+    }
+  }
+
+  if (typeof run.mfaStep === "number" && mfa.step <= run.mfaStep) {
+    throw new ApiError("conflict", "That MFA code was already used. Wait for the next code and try again.");
+  }
+  const leaseHash = hashValue(randomBytes(32).toString("base64url"));
+  const claimNow = new Date();
+  try {
+    const claimed = await db.collection<InitializationRunDocument>(BOOTSTRAP_INITIALIZATIONS_COLLECTION).findOneAndUpdate(
+      {
+        _id: runId,
+        status: { $in: ["prepared", "running", "failed"] },
+        $or: [
+          { leaseHash: null },
+          { leaseHash: { $exists: false } },
+          { leaseExpiresAt: { $lte: claimNow } },
+        ],
+      },
+      {
+        $set: {
+          status: "running",
+          leaseHash,
+          leaseExpiresAt: new Date(claimNow.getTime() + LEASE_TTL_MS),
+          mfaStep: mfa.step,
+          mfaVerifiedAt: claimNow,
+          updatedAt: claimNow,
+        },
+      },
+      { returnDocument: "after" },
+    );
+    if (!claimed) {
+      const current = await findInitialization(db, runId);
+      if (current?.status === "completed") {
+        const currentPlan = await planInitialization(db, target);
+        return completedInitializationResult(current, currentPlan);
+      }
+      throw new ApiError("conflict", "Another initialization attempt holds the run lease.");
+    }
+
+    // Re-read immediately before the first application schema write.
+    await assertTransactionSupport(db);
+    const before = await planInitialization(db, target);
+    if (
+      before.planDigest !== plan.planDigest ||
+      before.schemaBlockingReasons.length > 0 ||
+      before.owners.totalCount > 0 ||
+      !isDigest(claimed.originalPlanDigest)
+    ) {
+      throw new ApiError("conflict", "The database changed before initialization; refresh the plan and retry.");
+    }
+    if (
+      (wasExisting || claimed.originalPlanDigest !== before.planDigest) &&
+      (!suppliedOriginalPlanDigest || suppliedOriginalPlanDigest !== claimed.originalPlanDigest)
+    ) {
+      throw new ApiError("conflict", "The original initialization plan does not match this recovery.");
+    }
+
+    await createMissingCollections(db, before);
+    const afterCollections = await planInitialization(db, target);
+    assertInitializationSchemaReady(afterCollections);
+    assertOnlyExpectedInitializationChanges(before, afterCollections);
+
+    await assertTransactionSupport(db);
+    await createMissingIndexes(db, afterCollections);
+
+    const after = await planInitialization(db, target);
+    assertInitializationSchemaReady(after);
+    assertOnlyExpectedInitializationChanges(before, after);
+    if (after.missingCollections.length > 0 || after.indexes.missing.length > 0) {
+      throw new ApiError("service_unavailable", "The application schema is not fully initialized.");
+    }
+    // A second fresh read makes the completion record a verification boundary,
+    // not merely a claim that the write calls returned successfully.
+    const verified = await planInitialization(db, target);
+    if (
+      verified.schemaDigest !== after.schemaDigest ||
+      verified.planDigest !== after.planDigest ||
+      verified.schemaBlockingReasons.length > 0 ||
+      verified.owners.totalCount > 0 ||
+      verified.missingCollections.length > 0 ||
+      verified.indexes.missing.length > 0
+    ) {
+      throw new ApiError("conflict", "The final initialization verification changed; review a fresh plan.");
+    }
+
+    const completed = await db.collection<InitializationRunDocument>(BOOTSTRAP_INITIALIZATIONS_COLLECTION).findOneAndUpdate(
+      { _id: runId, status: "running", leaseHash },
+      {
+        $set: {
+          status: "completed",
+          verifiedSchemaDigest: verified.schemaDigest,
+          verifiedPlanDigest: verified.planDigest,
+          completedAt: new Date(),
+          updatedAt: new Date(),
+        },
+        $unset: { leaseHash: "", leaseExpiresAt: "" },
+      },
+      { returnDocument: "after" },
+    );
+    if (!completed) throw new ApiError("conflict", "The initialization run changed during verification.");
+    return {
+      ok: true,
+      status: "completed",
+      run: initializationSummary(completed),
+      schemaDigest: verified.schemaDigest,
+      planDigest: verified.planDigest,
+    };
+  } catch (err) {
+    await releaseInitialization(db, runId, leaseHash);
+    if (err instanceof ApiError) throw err;
+    // Driver errors can contain database values. Log only a safe category.
+    console.error(JSON.stringify({
+      level: "error",
+      category: "bootstrap_initialization_failed",
+      timestamp: new Date().toISOString(),
+    }));
+    throw new ApiError(
+      "service_unavailable",
+      "Database initialization did not complete; re-read the plan before retrying.",
+    );
+  }
+}
+
+/** POST /api/bootstrap/initialize: initialize and verify only missing schema. */
+export async function initializeBootstrap(req: Request): Promise<BootstrapInitializationResult> {
+  assertBootstrapFeature("execution");
+  assertBootstrapMutationRequest(req);
+  const target = getBootstrapTarget("execution");
+  requireBootstrapAccess(req, target);
+  const body = await readJson(req, 8 * 1024);
+  const db = await getBootstrapDb(target);
+  return initializeDatabase({ db, target, req, body });
 }

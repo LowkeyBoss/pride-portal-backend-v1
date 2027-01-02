@@ -174,6 +174,20 @@ try {
     Boolean(rawCookie) && !/Domain=/i.test(rawCookie) &&
       /HttpOnly/i.test(rawCookie) && /SameSite=Strict/i.test(rawCookie));
 
+  stage = "database initialization";
+  const initializeMfaInput = page.getByLabel("Fresh six-digit authenticator code", { exact: true });
+  await enterCode(initializeMfaInput, totp());
+  const initializeResponsePromise = page.waitForResponse((response) =>
+    response.url().endsWith("/api/bootstrap/initialize") && response.request().method() === "POST");
+  await page.getByRole("button", { name: "Initialize database", exact: true }).click();
+  const initializeResponse = await initializeResponsePromise;
+  const initializeDetails = await responseDetails(initializeResponse);
+  required("B6A", "the browser initializes and verifies schema before requesting Owner credentials",
+    initializeDetails.status === 200);
+  await page.getByText(/Database initialization is complete and verified/).waitFor();
+  check("B6B", "schema verification does not create an Owner or expose credentials",
+    await page.getByRole("button", { name: "Create Owner", exact: true }).isVisible());
+
   stage = "credential entry";
   await page.getByLabel("Username", { exact: true }).fill(username);
   await page.getByLabel("Display name", { exact: true }).fill("Disposable Browser Owner");
@@ -266,7 +280,7 @@ try {
   await page.locator(".plan-summary").waitFor();
   const summary = await page.locator(".plan-summary").innerText();
   const bodyText = await page.locator("body").innerText();
-  const completeMessage = /This run is complete/.test(bodyText);
+  const completeMessage = /This (?:Owner )?run is complete/.test(bodyText);
   const ownerCount = /Existing Owners:\s*1/.test(summary);
   const createVisible = await page.getByRole("button", { name: "Create Owner", exact: true }).isVisible();
   const runStatus = /Durable run:\s*([a-z]+)/.exec(summary)?.[1] || "missing";

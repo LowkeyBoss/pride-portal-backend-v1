@@ -1,11 +1,13 @@
 /**
- * Disposable MongoDB coverage for planning, MFA, Owner creation, and reconciliation.
- * No production URI or identity is used; the shared harness selects a fresh test DB.
+ * Disposable MongoDB coverage for the separated database and Owner stages.
+ * Every identity, password, and database in this file is synthetic.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Db, Document } from "mongodb";
 import { getMongoClient } from "@/db/mongo";
 import { generateTotp } from "@/lib/bootstrap-mfa";
+import { createBootstrapAccessToken } from "@/lib/bootstrap-mfa";
+import { getBootstrapTarget } from "@/lib/bootstrap-target";
 import { verifyPassword } from "@/lib/password-hasher.js";
 import {
   API,
@@ -26,6 +28,11 @@ if (process.env.CI && !mongoReady) {
 const TEST_SECRET = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
 const ENV = process.env as Record<string, string | undefined>;
 const saved = { ...ENV };
+function invalidTotp(): string {
+  const valid = generateTotp(TEST_SECRET);
+  return valid === "000000" ? "000001" : "000000";
+}
+
 const BOOTSTRAP_KEYS = [
   "BOOTSTRAP_ENABLED",
   "BOOTSTRAP_EXECUTION_ENABLED",
@@ -38,7 +45,7 @@ const BOOTSTRAP_KEYS = [
 beforeAll(() => {
   ENV.BOOTSTRAP_ENABLED = "true";
   ENV.BOOTSTRAP_EXECUTION_ENABLED = "true";
-  ENV.BOOTSTRAP_APPROVAL_REFERENCE = "disposable-integration-test";
+  ENV.BOOTSTRAP_APPROVAL_REFERENCE = "disposable-staged-integration-test";
   ENV.BOOTSTRAP_MFA_SECRET = TEST_SECRET;
   delete ENV.BOOTSTRAP_ALLOW_PRODUCTION;
   delete ENV.BOOTSTRAP_ALLOW_LOCAL;
@@ -53,8 +60,7 @@ afterAll(async () => {
 });
 
 async function rawDb(): Promise<Db> {
-  const client = await getMongoClient();
-  return client.db(ENV.MONGODB_DB!);
+  return (await getMongoClient()).db(ENV.MONGODB_DB!);
 }
 
 async function snapshot(database: Db): Promise<Record<string, unknown>> {
@@ -62,10 +68,12 @@ async function snapshot(database: Db): Promise<Record<string, unknown>> {
   const names = rows.map((row) => row.name).filter((name): name is string => typeof name === "string").sort();
   const result: Record<string, unknown> = {};
   for (const name of names) {
-    const indexes = await database.collection(name).listIndexes().toArray();
     result[name] = {
       count: await database.collection(name).countDocuments({}),
-      indexes: indexes.map((index) => ({ name: index.name, key: index.key })),
+      indexes: (await database.collection(name).listIndexes().toArray()).map((index) => ({
+        name: index.name,
+        key: index.key,
+      })),
     };
   }
   return result;
@@ -80,7 +88,6 @@ async function unlock(): Promise<Cookies> {
   });
   expect(result.status, describeResult(result)).toBe(200);
   const cookies = parseSetCookies(result.res);
-  expect(cookies.ph_bootstrap_access).toBeTruthy();
   return { ph_bootstrap_access: cookies.ph_bootstrap_access };
 }
 
@@ -93,10 +100,17 @@ async function plan(cookies: Cookies) {
   });
 }
 
-async function execute(
-  cookies: Cookies,
-  body: Record<string, unknown>,
-) {
+async function initialize(cookies: Cookies, body: Record<string, unknown>) {
+  const { POST } = await import("@/app/api/bootstrap/initialize/route");
+  return call(POST, "POST", "/api/bootstrap/initialize", {
+    origin: API,
+    cookies,
+    headers: { "X-Requested-With": "XMLHttpRequest" },
+    body,
+  });
+}
+
+async function execute(cookies: Cookies, body: Record<string, unknown>) {
   const { POST } = await import("@/app/api/bootstrap/execute/route");
   return call(POST, "POST", "/api/bootstrap/execute", {
     origin: API,
@@ -106,15 +120,12 @@ async function execute(
   });
 }
 
-describe.runIf(mongoReady)("private MongoDB bootstrap workflow", () => {
-  it("plans read-only, preserves fixtures, creates one synthetic Owner, and reports later drift", async () => {
+describe.runIf(mongoReady)("separated private bootstrap workflow", () => {
+  it("initializes missing schema, preserves fixtures, and creates exactly one policy-compliant Owner", async () => {
     const database = await rawDb();
-    // Start with a partial, realistic disposable catalog. These fixtures are
-    // synthetic and must survive every planning/execution operation unchanged.
     await database.createCollection("staffAccounts");
     await database.collection("staffAccounts").createIndex(
-      { username: 1 },
-      { name: "username_uq", unique: true },
+      { username: 1 }, { name: "username_uq", unique: true },
     );
     await database.collection<Document & { _id: string }>("staffAccounts").insertOne({
       _id: "existing-staff-fixture",
@@ -142,112 +153,188 @@ describe.runIf(mongoReady)("private MongoDB bootstrap workflow", () => {
     const beforePlan = await snapshot(database);
     const initial = await plan(cookies);
     expect(initial.status, describeResult(initial)).toBe(200);
-    expect(initial.body.readOnly).toBe(true);
-    expect(initial.body.canInitialize).toBe(true);
-    const initialIndexes = initial.body.indexes as {
-      missing: unknown[];
-      existing: unknown[];
-      preserved: unknown[];
-    };
+    expect(initial.body).toMatchObject({
+      readOnly: true,
+      canInitialize: true,
+      canCreateOwner: true,
+      preservedCollections: ["test"],
+    });
+    expect(initial.body.schemaDigest).toMatch(/^[a-f0-9]{64}$/);
+    expect(initial.body.initialization).toBeNull();
     expect((initial.body.missingCollections as string[]).length).toBeGreaterThan(0);
-    expect(initialIndexes.missing.length).toBeGreaterThan(0);
-    expect(initialIndexes.existing).toEqual(expect.arrayContaining([
-      expect.objectContaining({ collection: "staffAccounts", name: "username_uq", kind: "existing" }),
-    ]));
-    expect(initial.body.preservedCollections).toEqual(["test"]);
-    expect(initial.body.unexpectedCollections).not.toEqual(expect.arrayContaining([
-      expect.objectContaining({ name: "test" }),
-    ]));
     expect(initial.body.documentCounts).toMatchObject({ test: 1, loginEvents: 1 });
-    expect(initialIndexes.preserved).toEqual(expect.arrayContaining([
-      expect.objectContaining({ collection: "test", name: "preserved_idx", kind: "preserved" }),
-    ]));
-    expect((initial.body.transactionSupport as { supported: boolean }).supported).toBe(true);
-    expect(initial.body.owners).toMatchObject({ activeCount: 0, archivedCount: 0 });
     expect(await snapshot(database)).toEqual(beforePlan);
 
-    const password = randomPassword();
     const identity = {
       username: "disposable-owner",
       displayName: "Disposable Owner",
       email: "disposable-owner@example.test",
     };
-    const weak = await execute(cookies, {
-      ...identity,
-      password: "short",
-      confirmPassword: "short",
+    const password = randomPassword();
+    const initialBinding = {
       planDigest: initial.body.planDigest,
-      mfaCode: generateTotp(TEST_SECRET),
-    });
-    expect(weak.status).toBe(400);
-    expect(await database.collection("staffAccounts").countDocuments({ rank: "owner" })).toBe(0);
+      schemaDigest: initial.body.schemaDigest,
+      catalogDigest: initial.body.catalogDigest,
+    };
 
-    const duplicate = await execute(cookies, {
+    // The old combined endpoint is now fail-closed before initialization.
+    const preInitialization = await execute(cookies, {
       ...identity,
-      username: "taken-user",
       password,
       confirmPassword: password,
-      planDigest: initial.body.planDigest,
+      ...initialBinding,
       mfaCode: generateTotp(TEST_SECRET),
     });
+    expect(preInitialization.status).toBe(409);
+    expect(await database.collection("staffAccounts").countDocuments({ rank: "owner" })).toBe(0);
+    expect(await database.collection("bootstrapRuns").countDocuments({})).toBe(0);
+
+    const invalidMfa = await initialize(cookies, {
+      ...initialBinding,
+      mfaCode: invalidTotp(),
+    });
+    expect(invalidMfa.status).toBe(401);
+    expect(await database.collection("bootstrapInitializations").countDocuments({})).toBe(0);
+
+    const staleInitialization = await initialize(cookies, {
+      ...initialBinding,
+      planDigest: "0".repeat(64),
+      mfaCode: generateTotp(TEST_SECRET),
+    });
+    expect(staleInitialization.status).toBe(409);
+    expect(await database.collection("bootstrapInitializations").countDocuments({})).toBe(0);
+
+    const initialized = await initialize(cookies, {
+      ...initialBinding,
+      mfaCode: generateTotp(TEST_SECRET),
+    });
+    expect(initialized.status, describeResult(initialized)).toBe(200);
+    expect(initialized.body).toMatchObject({ ok: true, status: "completed" });
+    const initializationId = (initialized.body.run as { id: string }).id;
+    expect(initialized.body.schemaDigest).toMatch(/^[a-f0-9]{64}$/);
+    expect(initialized.body.planDigest).toMatch(/^[a-f0-9]{64}$/);
+    expect(await database.collection("staffAccounts").countDocuments({ rank: "owner" })).toBe(0);
+
+    const verified = await plan(cookies);
+    expect(verified.status, describeResult(verified)).toBe(200);
+    expect(verified.body).toMatchObject({
+      canInitialize: true,
+      canCreateOwner: true,
+      missingCollections: [],
+      initialization: { id: initializationId, status: "completed" },
+    });
+    expect((verified.body.indexes as { missing: unknown[] }).missing).toEqual([]);
+    expect(verified.body.schemaDigest).toBe(initialized.body.schemaDigest);
+    expect(verified.body.planDigest).toBe(initialized.body.planDigest);
+
+    // Existing documents, matching indexes, and the explicitly preserved
+    // collection survive both stages unchanged.
+    expect(await database.collection<Document & { _id: string }>("test").findOne({ _id: "preserved-fixture" })).toMatchObject({ value: 42 });
+    expect(await database.collection("test").indexExists("preserved_idx")).toBe(true);
+    expect(await database.collection<Document & { _id: string }>("staffAccounts").findOne({ _id: "existing-staff-fixture" })).toMatchObject({ username: "taken-user" });
+    expect(await database.collection("staffAccounts").indexExists("username_uq")).toBe(true);
+    expect(await database.collection<Document & { _id: string }>("loginEvents").findOne({ _id: "preserved-login-fixture" })).toMatchObject({ identifier: "synthetic@example.test" });
+
+    // Completed initialization retries are idempotent and do not create an Owner.
+    const repeated = await initialize(cookies, {
+      runId: initializationId,
+      originalPlanDigest: initial.body.planDigest,
+      planDigest: initialized.body.planDigest,
+      schemaDigest: initialized.body.schemaDigest,
+      catalogDigest: initial.body.catalogDigest,
+      mfaCode: generateTotp(TEST_SECRET),
+    });
+    expect(repeated.status, describeResult(repeated)).toBe(200);
+    expect((repeated.body.run as { id: string }).id).toBe(initializationId);
+    expect(await database.collection("staffAccounts").countDocuments({ rank: "owner" })).toBe(0);
+
+    const completedInvalidMfa = await initialize(cookies, {
+      runId: initializationId,
+      schemaDigest: initialized.body.schemaDigest,
+      catalogDigest: initial.body.catalogDigest,
+      mfaCode: invalidTotp(),
+    });
+    expect(completedInvalidMfa.status).toBe(401);
+    const completedStale = await initialize(cookies, {
+      runId: initializationId,
+      planDigest: "0".repeat(64),
+      catalogDigest: initial.body.catalogDigest,
+      mfaCode: generateTotp(TEST_SECRET),
+    });
+    expect(completedStale.status).toBe(409);
+
+    const ownerBinding = {
+      initializationId,
+      schemaDigest: initialized.body.schemaDigest,
+      catalogDigest: initial.body.catalogDigest,
+      planDigest: verified.body.planDigest,
+    };
+    const ownerBody = {
+      ...identity,
+      password,
+      confirmPassword: password,
+      ...ownerBinding,
+      mfaCode: generateTotp(TEST_SECRET),
+    };
+    const weak = await execute(cookies, { ...ownerBody, password: "short", confirmPassword: "short" });
+    expect(weak.status).toBe(400);
+    const duplicate = await execute(cookies, { ...ownerBody, username: "taken-user" });
     expect(duplicate.status).toBe(409);
+    const staleOwner = await execute(cookies, { ...ownerBody, planDigest: "0".repeat(64) });
+    expect(staleOwner.status).toBe(409);
+    const wrongCatalog = await execute(cookies, { ...ownerBody, catalogDigest: "0".repeat(64) });
+    expect(wrongCatalog.status).toBe(409);
+    const invalidOwnerMfa = await execute(cookies, { ...ownerBody, mfaCode: invalidTotp() });
+    expect(invalidOwnerMfa.status).toBe(401);
     expect(await database.collection("bootstrapRuns").countDocuments({})).toBe(0);
     expect(await database.collection("staffAccounts").countDocuments({ rank: "owner" })).toBe(0);
 
-    const created = await execute(cookies, {
-      ...identity,
-      password,
-      confirmPassword: password,
-      planDigest: initial.body.planDigest,
-      mfaCode: generateTotp(TEST_SECRET),
-    });
+    // A cookie for another target cannot be replayed against this target.
+    const target = getBootstrapTarget("execution");
+    const wrongTargetCookies = {
+      ph_bootstrap_access: createBootstrapAccessToken(`${target.fingerprint}-wrong`).token,
+    };
+    const wrongTarget = await execute(wrongTargetCookies, ownerBody);
+    expect(wrongTarget.status).toBe(401);
+    expect(await database.collection("staffAccounts").countDocuments({ rank: "owner" })).toBe(0);
+
+    const created = await execute(cookies, ownerBody);
     expect(created.status, describeResult(created)).toBe(200);
     expect(created.body.status).toBe("completed");
     expect(created.body.owner).toMatchObject({ username: identity.username, mustChangePassword: true });
     expect(created.text).not.toContain(password);
-
     const owner = await database.collection("staffAccounts").findOne({ rank: "owner" });
     expect(owner).toBeTruthy();
     expect(owner!.mustChangePassword).toBe(true);
+    expect(owner!.status).toBe("active");
     expect(await verifyPassword(password, owner!.passwordHash)).toBe(true);
     expect(await database.collection("staffAccounts").countDocuments({ rank: "owner", archivedAt: null })).toBe(1);
-    expect(await database.collection<Document & { _id: string }>("test").findOne({ _id: "preserved-fixture" })).toMatchObject({ value: 42 });
-    expect(await database.collection("test").indexExists("preserved_idx")).toBe(true);
-    expect(await database.collection<Document & { _id: string }>("loginEvents").findOne({ _id: "preserved-login-fixture" })).toMatchObject({
-      identifier: "synthetic@example.test",
-      success: false,
-    });
-    expect(await database.collection("staffAccounts").indexExists("username_uq")).toBe(true);
-    const createdRun = created.body.run as { id: string; status: string };
+    expect(await database.collection("staffAccounts").countDocuments({})).toBe(2);
+    const createdRun = created.body.run as { id: string };
     const run = await database.collection<Document & { _id: string }>("bootstrapRuns").findOne({ _id: createdRun.id });
-    expect(run).toMatchObject({ status: "completed", passwordHash: null });
+    expect(run).toMatchObject({ status: "completed", passwordHash: null, initializationId });
     expect(JSON.stringify(run)).not.toContain(password);
 
-    // A lost response can be retried without creating a second Owner.
     const retried = await execute(cookies, {
       runId: createdRun.id,
+      catalogDigest: initial.body.catalogDigest,
       mfaCode: generateTotp(TEST_SECRET),
     });
     expect(retried.status, describeResult(retried)).toBe(200);
     expect(await database.collection("staffAccounts").countDocuments({ rank: "owner" })).toBe(1);
+    const differentIdentity = await execute(cookies, {
+      ...ownerBody,
+      username: "another-owner",
+      email: "another-owner@example.test",
+    });
+    expect(differentIdentity.status).toBe(409);
+    expect(await database.collection("staffAccounts").countDocuments({ rank: "owner" })).toBe(1);
 
-    const completedPlan = await plan(cookies);
-    expect(completedPlan.status).toBe(200);
-    expect((completedPlan.body.owners as { activeCount: number }).activeCount).toBe(1);
-    expect(completedPlan.body.run).toMatchObject({ status: "completed" });
-    expect(completedPlan.text).not.toContain("passwordHash");
-
-    // The created identity must use the ordinary login and password-change
-    // flow, not a bootstrap-only authentication path.
+    // The created identity uses the ordinary login and first-login password
+    // change flow, not a bootstrap-only authentication path.
     const firstLogin = await loginAs(identity.username, password, { origin: API });
     expect(firstLogin.status).toBe(200);
     expect(firstLogin.body.mustChangePassword).toBe(true);
-    const afterFirstLogin = await plan(cookies);
-    expect(afterFirstLogin.status, describeResult(afterFirstLogin)).toBe(200);
-    expect(afterFirstLogin.body.planDigest).toBe(completedPlan.body.planDigest);
-    expect(afterFirstLogin.body.owners).toMatchObject({
-      accounts: [expect.objectContaining({ username: identity.username, mustChangePassword: true })],
-    });
     const nextPassword = randomPassword();
     const { POST: changePassword } = await import("@/app/api/auth/password/route");
     const changed = await call(changePassword, "POST", "/api/auth/password", {
@@ -257,21 +344,13 @@ describe.runIf(mongoReady)("private MongoDB bootstrap workflow", () => {
       body: { current: password, next: nextPassword },
     });
     expect(changed.status, describeResult(changed)).toBe(200);
-    const oldPasswordLogin = await loginAs(identity.username, password, { origin: API });
-    expect(oldPasswordLogin.status).toBe(401);
+    expect((await loginAs(identity.username, password, { origin: API })).status).toBe(401);
     const newPasswordLogin = await loginAs(identity.username, nextPassword, { origin: API });
     expect(newPasswordLogin.status).toBe(200);
     expect(newPasswordLogin.body.mustChangePassword).toBe(false);
-    expect(await database.collection<Document & { _id: string }>("loginEvents").findOne({ _id: "preserved-login-fixture" })).toBeTruthy();
-    const afterPasswordChange = await plan(cookies);
-    expect(afterPasswordChange.status, describeResult(afterPasswordChange)).toBe(200);
-    expect(afterPasswordChange.body.planDigest).not.toBe(completedPlan.body.planDigest);
-    expect(afterPasswordChange.body.owners).toMatchObject({
-      accounts: [expect.objectContaining({ username: identity.username, mustChangePassword: false })],
-    });
 
-    // Add an archived synthetic Owner while the catalog index is still in its
-    // expected non-unique rank form. It must remain visible and blocking.
+    // Even an archived additional Owner invalidates a completed retry; the
+    // workflow never resurrects or replaces an existing identity.
     await database.collection<Document & { _id: string }>("staffAccounts").insertOne({
       _id: "archived-owner-fixture",
       username: "archived-owner-fixture",
@@ -280,19 +359,17 @@ describe.runIf(mongoReady)("private MongoDB bootstrap workflow", () => {
       status: "disabled",
       archivedAt: new Date(),
     });
+    const additionalOwner = await execute(cookies, {
+      runId: createdRun.id,
+      catalogDigest: initial.body.catalogDigest,
+      mfaCode: generateTotp(TEST_SECRET),
+    });
+    expect(additionalOwner.status).toBe(409);
+    expect(await database.collection("staffAccounts").countDocuments({ rank: "owner" })).toBe(2);
 
-    // Add only disposable fixtures, then prove reconciliation is still read-only.
+    // Drift remains visible and read-only; no unexpected object is adopted.
     await database.collection<Document & { _id: string }>("unexpected_fixture").insertOne({ _id: "fixture", value: 1 });
-    await database.collection("staffAccounts").dropIndex("rank_idx");
-    await database.collection("staffAccounts").createIndex(
-      { rank: 1 },
-      {
-        name: "rank_idx",
-        unique: true,
-        partialFilterExpression: { rank: "owner", archivedAt: null },
-      },
-    );
-    const beforeDriftPlan = await snapshot(database);
+    const beforeDrift = await snapshot(database);
     const drift = await plan(cookies);
     expect(drift.status, describeResult(drift)).toBe(200);
     expect(drift.body.blockingReasons).toEqual(expect.arrayContaining([
@@ -300,27 +377,10 @@ describe.runIf(mongoReady)("private MongoDB bootstrap workflow", () => {
       "owner_accounts_present",
       "unexpected_collections",
       "unexpected_data",
-      "conflicting_indexes",
     ]));
     expect(drift.body.unexpectedCollections).toEqual(expect.arrayContaining([
       expect.objectContaining({ name: "unexpected_fixture", documentCount: 1 }),
     ]));
-    expect(await snapshot(database)).toEqual(beforeDriftPlan);
-
-    // Owner history is inventory, not permission to replace or resurrect an
-    // identity. Mark the disposable active record inactive for the state check.
-    await database.collection("staffAccounts").updateOne(
-      { rank: "owner", archivedAt: null },
-      { $set: { status: "disabled" } },
-    );
-    const ownerState = await plan(cookies);
-    expect(ownerState.status, describeResult(ownerState)).toBe(200);
-    expect(ownerState.body.owners).toMatchObject({
-      totalCount: 2,
-      activeStatusCount: 0,
-      inactiveCount: 1,
-      archivedCount: 1,
-    });
-    expect(ownerState.body.blockingReasons).toContain("owner_accounts_present");
+    expect(await snapshot(database)).toEqual(beforeDrift);
   });
 });

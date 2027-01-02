@@ -64,6 +64,7 @@ const ROUTES: [string, string, Access][] = [
   ["/api/backgrounds", "GET,POST", "session"],
   ["/api/bootstrap/access", "POST", "disabled"],
   ["/api/bootstrap/execute", "POST", "disabled"],
+  ["/api/bootstrap/initialize", "POST", "disabled"],
   ["/api/bootstrap/plan", "GET", "disabled"],
   ["/api/calendar-events", "GET,POST,PATCH,DELETE", "session"],
   ["/api/changelogs", "GET,POST,PATCH,DELETE", "session"],
@@ -125,7 +126,7 @@ const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
 describe("route inventory", () => {
   it("matches the reviewed route table exactly (no route appears or disappears silently)", () => {
     expect(routeFiles.map(urlOf).sort()).toEqual(ROUTES.map(([u]) => u).sort());
-    expect(ROUTES).toHaveLength(66);
+    expect(ROUTES).toHaveLength(67);
   });
 
   it("implements every method+path pair in the authoritative frontend contract", () => {
@@ -155,12 +156,13 @@ describe("route inventory", () => {
 
   it("contains no enabled setup / seed / register / reset / debug style routes", () => {
     const forbidden = /^(setup|bootstrap|init|initialize|install|seed|register|signup|sign-up|reset|forgot-password|forgot|recover|debug|test|dev|migrate|migration|admin-create|create-owner|create-admin)$/i;
-    // These three routes are an explicit, tested exception: they are disabled
+    // These four routes are an explicit, tested exception: they are disabled
     // by default and have their own fail-closed tests below. No other
     // provisioning route may appear.
     const disabledBootstrapRoutes = new Set([
       "/api/bootstrap/access",
       "/api/bootstrap/execute",
+      "/api/bootstrap/initialize",
       "/api/bootstrap/plan",
     ]);
     for (const file of routeFiles) {

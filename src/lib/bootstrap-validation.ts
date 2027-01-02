@@ -89,7 +89,10 @@ export function validateMfaCode(body: Record<string, unknown>): string {
   return value.trim();
 }
 
-function readOptionalDigest(body: Record<string, unknown>, key: "planDigest" | "originalPlanDigest"): string | null {
+function readOptionalDigest(
+  body: Record<string, unknown>,
+  key: "planDigest" | "originalPlanDigest" | "catalogDigest" | "schemaDigest",
+): string | null {
   const value = body[key];
   if (value === undefined) return null;
   if (typeof value !== "string" || !/^[a-fA-F0-9]{64}$/.test(value)) {
@@ -106,11 +109,27 @@ export function readOptionalOriginalPlanDigest(body: Record<string, unknown>): s
   return readOptionalDigest(body, "originalPlanDigest");
 }
 
-export function readOptionalRunId(body: Record<string, unknown>): string | null {
-  const value = body.runId;
+export function readOptionalCatalogDigest(body: Record<string, unknown>): string | null {
+  return readOptionalDigest(body, "catalogDigest");
+}
+
+export function readOptionalSchemaDigest(body: Record<string, unknown>): string | null {
+  return readOptionalDigest(body, "schemaDigest");
+}
+
+function readOptionalId(body: Record<string, unknown>, key: "runId" | "initializationId"): string | null {
+  const value = body[key];
   if (value === undefined) return null;
   if (typeof value !== "string" || !/^[A-Za-z0-9_.-]{1,100}$/.test(value)) {
-    bad("`runId` is invalid.");
+    bad(`\`${key}\` is invalid.`);
   }
   return value;
+}
+
+export function readOptionalRunId(body: Record<string, unknown>): string | null {
+  return readOptionalId(body, "runId");
+}
+
+export function readOptionalInitializationId(body: Record<string, unknown>): string | null {
+  return readOptionalId(body, "initializationId");
 }
